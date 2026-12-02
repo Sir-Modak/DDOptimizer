@@ -82,6 +82,30 @@ jobs:
             throw 'Research aborted before producing a verified report.'
           }
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value ('Analyzed from reviewed commit: `' + $head + '`') -Encoding UTF8
+      - name: Publish verified research payload in the Actions log
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $json = Join-Path $env:DD_RESEARCH_REPORT 'research.json'
+          $inputStream = [IO.File]::OpenRead($json)
+          $memory = [IO.MemoryStream]::new()
+          try {
+            if ($inputStream.Length -gt 786432) { throw 'Research payload exceeds its declared limit.' }
+            $gzip = [IO.Compression.GZipStream]::new($memory, [IO.Compression.CompressionMode]::Compress, $true)
+            try { $inputStream.CopyTo($gzip) } finally { $gzip.Dispose() }
+            $payload = [Convert]::ToBase64String($memory.ToArray())
+            $hash = (Get-FileHash -LiteralPath $json -Algorithm SHA256).Hash
+            $count = [int][math]::Ceiling($payload.Length / 2048.0)
+            Write-Output ("DDEVIDENCE1 BEGIN $hash $count")
+            for ($i = 0; $i -lt $count; $i++) {
+              $part = $payload.Substring(2048 * $i, [math]::Min(2048, $payload.Length - 2048 * $i))
+              Write-Output ("DDEVIDENCE1 {0}/{1} {2}" -f ($i + 1), $count, $part)
+            }
+            Write-Output 'DDEVIDENCE1 END'
+          } finally {
+            $inputStream.Dispose()
+            $memory.Dispose()
+          }
       - name: Make the two validated reports available to the curator
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -97,10 +121,22 @@ jobs:
         run: |
           $name = $env:DD_RESEARCH_CHECKOUT
           if ($name -cnotmatch '^ddresearch-[a-f0-9]{32}$') { throw 'Unexpected research directory name.' }
+          function Remove-ResearchTree([IO.DirectoryInfo]$directory) {
+            if ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected link in research directory.' }
+            foreach ($item in $directory.EnumerateFileSystemInfos()) {
+              if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected link in research directory.' }
+              if ($item -is [IO.DirectoryInfo]) { Remove-ResearchTree $item }
+              else {
+                if ($item.IsReadOnly) { $item.IsReadOnly = $false }
+                $item.Delete()
+              }
+            }
+            $directory.Delete()
+          }
           foreach ($parent in @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP)) {
             $target = Join-Path $parent $name
             $item = Get-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
             if ($item -and $item.PSIsContainer -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-              [IO.Directory]::Delete($target, $true)
+              Remove-ResearchTree $item
             }
           }
