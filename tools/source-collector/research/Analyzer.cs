@@ -12,7 +12,7 @@ namespace DDResearch;
 
 internal static class Analyzer
 {
-    internal const int MaxMethods = 20, CandidateLimit = 12, MaxBody = 2048, MaxBlocks = 80, MaxEdges = 180, MaxEvents = 72, MaxIncoming = 16;
+    internal const int MaxMethods = 31, CandidateLimit = 12, MaxBody = 2048, MaxBlocks = 80, MaxEdges = 180, MaxEvents = 72, MaxIncoming = 16;
     private const int ScanLimit = 30000;
     private const string LoadedVideo = "DynamicDungeons.FileHandling.LoadedFiles.LoadedVideoUrl";
     private const string LoadedFile = "DynamicDungeons.FileHandling.LoadedFiles.LoadedFile";
@@ -23,7 +23,18 @@ internal static class Analyzer
         ("PropVideo", "HideFirstFramePlaceholder", Category.Lifetime), ("PropVideo", "FitFirstFrameToVideoQuad", Category.Lifetime),
         ("PropVideo", "ApplySpawnAspect", Category.Lifetime), ("HoverMouseMenu", "SetOverlay", Category.Lifetime),
         ("BasePropInspector", "Bind", Category.Catalog), ("DragableLoadedFile", "OnRefresh", Category.Catalog),
-        ("LoadedFilesVisualizer", "CreateDragable", Category.Catalog)
+        ("LoadedFilesVisualizer", "CreateDragable", Category.Catalog),
+        ("LoadedVideoUrl", "OnPrepareCompleted", Category.VideoPreview),
+        ("LoadedFilesVisualizer", "OnLoadedFileCreated", Category.Catalog),
+        ("LoadedFilesVisualizer", "SetupDragable", Category.Catalog),
+        ("LoadedFilesPanel", "AddDragable", Category.Catalog),
+        ("DragableLoadedFile", "set_LoadedFile", Category.Catalog),
+        ("DragableLoadedFile", "OnDestroy", Category.Catalog),
+        ("FileHandler", "DownscaleTexture", Category.StaticTexture),
+        ("OpenFileHandler", "HandleImageLoading", Category.StaticTexture),
+        ("PropVideo", "BeginOpenMedia", Category.AVPro),
+        ("PropVideo", "OnVideoReady", Category.AVPro),
+        ("PropVideo", "OnDestroy", Category.AVPro)
     };
 
     internal static Report ReadAssembly(string path, SourceKind kind)
@@ -74,11 +85,13 @@ internal static class Analyzer
                     case Effect.CreateTexture:
                     case Effect.ReadPixels:
                     case Effect.DecodeImage:
+                    case Effect.ReadCpuTexture:
                     case Effect.LoadUnityResource:
                     case Effect.UnloadUnityResource: score[(int)Category.StaticTexture] += 3 + nameBonus; break;
                     case Effect.PublishThumbnail:
                     case Effect.ReadThumbnail: score[(int)Category.Lifetime] += 5; break;
                     case Effect.BindSprite:
+                    case Effect.ConfigureAlphaHitTest:
                     case Effect.CatalogLayout: score[(int)Category.Catalog] += 4; break;
                     case Effect.VideoControl:
                     case Effect.VideoEvent:
@@ -155,7 +168,13 @@ internal static class Analyzer
         if (type != "LoadedVideoUrl") return true;
         if (m.DeclaringType.FullName != LoadedVideo || m.IsStatic || m.ReturnType.MetadataType != MetadataType.Void) return false;
         var types = m.Parameters.Select(p => p.ParameterType.FullName);
-        return types.SequenceEqual(name == "ProcessFrame" ? new[] { "UnityEngine.Video.VideoPlayer", "System.Int64" } : new[] { "System.Boolean" });
+        return name switch
+        {
+            "ProcessFrame" => types.SequenceEqual(new[] { "UnityEngine.Video.VideoPlayer", "System.Int64" }),
+            "Dispose" => types.SequenceEqual(new[] { "System.Boolean" }),
+            "OnPrepareCompleted" => types.SequenceEqual(new[] { "UnityEngine.Video.VideoPlayer" }),
+            _ => false
+        };
     }
 
     private static Method? Describe(PEReader pe, MethodDefinition method, Category category, CallsFrom[] callers, int incomingCount)
@@ -223,6 +242,8 @@ internal static class Analyzer
                     ("UnityEngine.Texture2D", ".ctor") => Effect.CreateTexture,
                     ("UnityEngine.Texture2D", "ReadPixels") => Effect.ReadPixels,
                     ("UnityEngine.Texture2D", "Apply") => Effect.TextureApply,
+                    ("UnityEngine.Texture2D", "GetPixel" or "GetPixelBilinear" or "GetPixels" or "GetPixels32" or "GetRawTextureData" or "GetPixelData") => Effect.ReadCpuTexture,
+                    ("UnityEngine.UI.Image", "set_alphaHitTestMinimumThreshold") => Effect.ConfigureAlphaHitTest,
                     ("UnityEngine.RenderTexture", "GetTemporary") => Effect.AcquireRenderTexture,
                     ("UnityEngine.RenderTexture", "ReleaseTemporary") => Effect.ReleaseRenderTexture,
                     ("UnityEngine.RenderTexture", "get_active") => Effect.ActiveRenderRead,

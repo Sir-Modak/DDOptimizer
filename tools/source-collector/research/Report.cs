@@ -19,7 +19,7 @@ internal enum Effect
     ManagedAllocation, CreateSprite, CreateTexture, AcquireRenderTexture, ReleaseRenderTexture, ActiveRenderRead,
     ActiveRenderWrite, GraphicsCopy, ReadPixels, TextureApply, ReadSpriteTexture, PublishThumbnail, ReadThumbnail,
     DestroyUnityObject, HideOrShowObject, BindSprite, VideoTexture, VideoControl, VideoEvent, AVProOperation,
-    AllocateUnityObject, LoadUnityResource, UnloadUnityResource, DecodeImage, CatalogLayout,
+    AllocateUnityObject, LoadUnityResource, UnloadUnityResource, DecodeImage, CatalogLayout, ReadCpuTexture, ConfigureAlphaHitTest,
     FieldRead, FieldWrite, ManagedCall, ExternalCall, IndirectCall, AddressEscape, MemoryWrite
 }
 
@@ -85,7 +85,7 @@ internal static class ReportFile
         else Check(report.Source.Architecture == "unavailable" && report.Source.Runtime == "fixture");
         Check(Guid.TryParseExact(report.Source.ModuleId, "D", out _) &&
             Version.TryParse(report.Source.AssemblyVersion, out _) && report.Source.AssemblyVersion.Length <= 24);
-        Check(report.DetailsOmittedForSize >= 0 && report.Methods.Length <= Analyzer.MaxMethods && report.Selections.Length <= 5 && report.NamedTargets.Length <= 16);
+        Check(report.DetailsOmittedForSize >= 0 && report.Methods.Length <= Analyzer.MaxMethods && report.Selections.Length <= 5 && report.NamedTargets.Length <= 24);
         foreach (var target in report.NamedTargets)
         {
             Check(Symbols.IsIdentifier(target.Type) && Symbols.IsIdentifier(target.Method));
