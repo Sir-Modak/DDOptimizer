@@ -1,64 +1,106 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][ValidateSet('A1', 'B', 'A2')][string]$Phase,
+    [Parameter(Mandatory)][ValidateRange(1, 1000)][int]$Run,
+    [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9_-]{1,48}$')][string]$Scenario,
+    [Parameter(Mandatory)][ValidateRange(0, 4)][int]$VSync,
+    [Parameter(Mandatory)][ValidateRange(-1, 1000)][int]$TargetFPS,
+    [Parameter(Mandatory)][switch]$ImportComplete,
+    [string]$GameRoot,
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot '../../artifacts/benchmark')
+)
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot 'FindRoot.ps1')
-$root = Find-DDRoot
-$expectedExe = Join-Path $root 'Dynamic Dungeons Editor.exe'
-$processes = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { try { $_.Path -eq $expectedExe } catch { $false } })
-if ($processes.Count -ne 1) { throw 'Start exactly one instance of the editor, load the scene and wait until asset loading is complete.' }
+. (Join-Path $PSScriptRoot '../../scripts/Deployment.ps1')
+. (Join-Path $PSScriptRoot 'Protocol.ps1')
+if (-not $ImportComplete) { throw 'Complete the import and stabilize the editor before sampling.' }
+$installation = Find-DDInstallation $GameRoot
+$root = $installation.Root
+if (Test-DDOtherExtensions $root) { throw 'Use an installation without other plugins or patchers.' }
+$loader = Get-DDLoaderState $root
+if ($loader -eq 'Conflict') { throw 'Unrecognized loader state.' }
+$plugin = Get-DDSafePath $root $script:DDPlugin
+$pluginHash = if (Test-Path -LiteralPath $plugin -PathType Leaf) { Get-DDHash $plugin } else { 'unavailable' }
+if (($Phase -eq 'B') -ne ($pluginHash -ne 'unavailable') -or ($Phase -eq 'B' -and $loader -ne 'Pinned')) {
+    throw 'Expected no DDOptimizer plugin for A1/A2, and the pinned loader plus 0.2.0 for B.'
+}
+$processes = @(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue)
+if ($processes.Count -ne 1 -or $processes[0].Path -ne $installation.Exe) {
+    foreach ($process in $processes) { $process.Dispose() }
+    throw 'Start exactly one editor from the selected Steam installation.'
+}
 $p = $processes[0]
-$pidOfEditor = $p.Id
-$start = $p.StartTime.ToUniversalTime()
-$dll = Join-Path $root 'Dynamic Dungeons Editor_Data\Managed\Assembly-CSharp.dll'
-$plugin = Join-Path $root 'BepInEx\plugins\DDOptimizer.dll'
-$log = Join-Path $root 'BepInEx\LogOutput.log'
-$installed = Test-Path -LiteralPath $plugin -PathType Leaf
-$pluginHash = if ($installed) { (Get-FileHash -LiteralPath $plugin).Hash } else { $null }
-$gameHash = (Get-FileHash -LiteralPath $dll).Hash
-$desktop = [Environment]::GetFolderPath('Desktop')
-$label = if ($installed) { 'mod' } else { 'baseline' }
-$dst = Join-Path $desktop ('DDOptimizer-Benchmark-'+$label+'-'+(Get-Date -Format 'yyyyMMdd-HHmmss')+'.zip')
-$work = Join-Path ([IO.Path]::GetTempPath()) ('DDOptimizerBenchmark-'+[guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $work | Out-Null
 try {
-    Write-Host 'Keep the same scene, library and editor window state. Do not interact during sampling.'
-    $gpuError = $null
-    $samples = @()
+    $editorPid = $p.Id
+    $processStart = $p.StartTime.ToUniversalTime()
+    $log = Get-DDSafePath $root 'BepInEx/LogOutput.log'
+    if ($Phase -eq 'B' -and -not (Test-Path -LiteralPath $log -PathType Leaf)) { throw 'Enable plugin diagnostics and restart before benchmarking.' }
+    Write-Host 'Keep the workload, focus and window state fixed for 60 seconds.'
+    $gpuStatus = 'unavailable'
+    $p.Refresh()
+    $lastCpu = $p.TotalProcessorTime.TotalSeconds
+    $begin = [DateTime]::UtcNow
     $watch = [Diagnostics.Stopwatch]::StartNew()
-    $p.Refresh(); $lastCpu = $p.TotalProcessorTime.TotalSeconds; $prev = $watch.Elapsed.TotalSeconds
-    $benchmarkStart = [DateTime]::UtcNow
-    for ($i=0; $i -lt 12; $i++) {
-        $delay = 5*($i+1)-$watch.Elapsed.TotalSeconds
-        if ($delay -gt 0) { Start-Sleep -Milliseconds ([int]($delay*1000)) }
-        $dedicated = $null; $shared = $null
-        try {
-            $gpu = @(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUProcessMemory -ErrorAction Stop | Where-Object { $_.Name -match ('^pid_'+$pidOfEditor+'_') })
-            if ($gpu.Count -gt 0) {
-                $dedicated = [math]::Round((($gpu | Measure-Object DedicatedUsage -Sum).Sum / 1MB),1)
-                $shared = [math]::Round((($gpu | Measure-Object SharedUsage -Sum).Sum / 1MB),1)
-            }
-        } catch { $gpuError = $_.Exception.Message }
+    $previous = 0.0
+    $samples = @(for ($i = 1; $i -le 12; $i++) {
+        $delay = [math]::Ceiling(1000 * (5 * $i - $watch.Elapsed.TotalSeconds))
+        if ($delay -gt 0) { Start-Sleep -Milliseconds ([int]$delay) }
         $p.Refresh()
-        if ($p.HasExited) { throw 'Editor exited during the benchmark.' }
-        $cpu = $p.TotalProcessorTime.TotalSeconds; $now = $watch.Elapsed.TotalSeconds
-        $samples += [pscustomobject]@{
-            Seconds=[math]::Round($now,3); IntervalSeconds=[math]::Round($now-$prev,3)
-            CPUPercent=[math]::Round(100*($cpu-$lastCpu)/[math]::Max(.001,$now-$prev)/[Environment]::ProcessorCount,2)
-            RAMPrivateMiB=[math]::Round($p.PrivateMemorySize64/1MB,1); WorkingSetMiB=[math]::Round($p.WorkingSet64/1MB,1)
-            GPUDedicatedMiB=$dedicated; GPUSharedMiB=$shared
+        if ($p.HasExited -or $p.StartTime.ToUniversalTime() -ne $processStart) { throw 'Measured process exited or changed.' }
+        $cpu = $p.TotalProcessorTime.TotalSeconds
+        $now = $watch.Elapsed.TotalSeconds
+        $interval = $now - $previous
+        if ($interval -lt 3 -or $interval -gt 8 -or $cpu -lt $lastCpu) { throw 'Sampling interval or CPU counter was invalid.' }
+        $dedicated = $shared = 'unavailable'
+        if ($gpuStatus -ne 'counter-unavailable') {
+            try {
+                $gpu = @(Get-CimInstance -ClassName Win32_PerfFormattedData_GPUPerformanceCounters_GPUProcessMemory -OperationTimeoutSec 2 -ErrorAction Stop |
+                    Where-Object { $_.Name -match ('^pid_' + $editorPid + '_') })
+                if ($gpu.Count -and @($gpu | Where-Object { $null -eq $_.DedicatedUsage -or $null -eq $_.SharedUsage }).Count -eq 0) {
+                    $dedicated = [math]::Round((($gpu | Measure-Object DedicatedUsage -Sum).Sum / 1MB), 2)
+                    $shared = [math]::Round((($gpu | Measure-Object SharedUsage -Sum).Sum / 1MB), 2)
+                    $gpuStatus = 'available'
+                }
+            } catch { $gpuStatus = 'counter-unavailable' }
         }
-        $lastCpu=$cpu; $prev=$now
-        Write-Host ('Sample '+($i+1)+'/12')
-    }
-    $logCurrent = $false
-    if ($installed -and (Test-Path -LiteralPath $log -PathType Leaf)) {
-        $file = Get-Item -LiteralPath $log
-        # Log may be a preserved log from an earlier installation. Flag the timestamp check explicitly.
-        $logCurrent = $file.LastWriteTimeUtc -ge $start
-        if ($logCurrent) {
-            Get-Content -LiteralPath $log | Where-Object { $_ -match 'DD Optimizer|DDOptimizer|BepInEx|Harmony' } | Set-Content -LiteralPath (Join-Path $work 'Plugin.log') -Encoding UTF8
+        [pscustomobject]@{
+            Seconds = [math]::Round($now, 3); IntervalSeconds = [math]::Round($interval, 3)
+            CPUPercent = [math]::Round(100 * ($cpu - $lastCpu) / $interval / [Environment]::ProcessorCount, 3)
+            RAMPrivateMiB = if ($p.PrivateMemorySize64 -gt 0) { [math]::Round($p.PrivateMemorySize64 / 1MB, 2) } else { 'unavailable' }
+            WorkingSetMiB = if ($p.WorkingSet64 -gt 0) { [math]::Round($p.WorkingSet64 / 1MB, 2) } else { 'unavailable' }
+            GPUDedicatedMiB = $dedicated; GPUSharedMiB = $shared
         }
+        $lastCpu = $cpu
+        $previous = $now
+    })
+    $end = $begin.AddSeconds($previous)
+    $markers = @()
+    if ($Phase -eq 'B') {
+        for ($i = 0; $i -lt 7; $i++) {
+            $records = @(Read-DDMarkers $log)
+            if (@($records | Where-Object { $_.EditorPid -eq $editorPid -and $_.Utc -ge $end }).Count) { break }
+            Start-Sleep -Seconds 1
+        }
+        $markers = @(Confirm-DDMarkers $records $editorPid $processStart $begin $end $installation.GameHash $pluginHash)
+        if ($markers[-1].VSync -ne $VSync -or $markers[-1].TargetFPS -ne $TargetFPS) { throw 'Confirmed plugin settings differ from requested baseline settings.' }
     }
-    # Do not copy entire Player.log, personal paths or assets.
-    @{CollectorVersion='0.2.0'; GameSHA256=$gameHash; PluginInstalled=$installed; PluginSHA256=$pluginHash; PluginLogModifiedDuringProcessLifetime=$logCurrent; EditorProcessStartUtc=$start.ToString('o'); BenchmarkStartUtc=$benchmarkStart.ToString('o'); BenchmarkEndUtc=[DateTime]::UtcNow.ToString('o'); LogicalProcessors=[Environment]::ProcessorCount; GPUCounterError=$gpuError; Samples=$samples} | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $work 'Metrics.json') -Encoding UTF8
-    Compress-Archive -Path (Join-Path $work '*') -DestinationPath $dst
-    Write-Host ('Saved: '+$dst)
-} finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+    $p.Refresh()
+    if ($p.HasExited -or $p.StartTime.ToUniversalTime() -ne $processStart -or
+        (Get-DDHash $installation.Assembly) -ne $installation.GameHash -or (Get-DDLoaderState $root) -ne $loader -or
+        (Test-DDOtherExtensions $root)) { throw 'Editor, installation or loader changed during sampling.' }
+    if (($Phase -eq 'B' -and (Get-DDHash $plugin) -ne $pluginHash) -or
+        ($Phase -ne 'B' -and (Test-Path -LiteralPath $plugin))) { throw 'Plugin state changed during sampling.' }
+    $report = [ordered]@{
+        Schema = 2; Phase = $Phase; Run = $Run; Scenario = $Scenario; ImportComplete = $true
+        SteamBuildId = $installation.BuildId; GameSHA256 = $installation.GameHash; Loader = $loader; PluginSHA256 = $pluginHash
+        EditorPid = $editorPid; ProcessStartUtc = $processStart.ToString('O'); BeginUtc = $begin.ToString('O'); EndUtc = $end.ToString('O')
+        LogicalProcessors = [Environment]::ProcessorCount; VSync = $VSync; TargetFPS = $TargetFPS
+        SettingsEvidence = if ($Phase -eq 'B') { 'plugin' } else { 'operator' }
+        GPUStatus = $gpuStatus; Samples = $samples; Markers = $markers
+    }
+    [IO.Directory]::CreateDirectory([IO.Path]::GetFullPath($OutputDirectory)) | Out-Null
+    $filename = Join-Path $OutputDirectory ("$Scenario-$Run-$Phase.json")
+    $data = [Text.Encoding]::UTF8.GetBytes(($report | ConvertTo-Json -Depth 6))
+    $output = [IO.File]::Open($filename, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try { $output.Write($data, 0, $data.Length) } finally { $output.Dispose() }
+    Write-Host ('Saved ' + [IO.Path]::GetFileName($filename))
+} finally { $p.Dispose() }

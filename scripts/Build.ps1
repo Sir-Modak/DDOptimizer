@@ -1,0 +1,73 @@
+[CmdletBinding()]
+param(
+    [string]$GameRoot,
+    [string]$BepInExZip,
+    [string]$SdkZip,
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot '../artifacts/build'),
+    [switch]$VerifyReproducible
+)
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'Common.ps1')
+$installation = Find-DDInstallation $GameRoot
+$work = New-DDWorkDirectory
+$originalCliHome = $env:DOTNET_CLI_HOME
+$originalTelemetry = $env:DOTNET_CLI_TELEMETRY_OPTOUT
+try {
+    $env:DOTNET_CLI_HOME = $work
+    $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
+    $loader = Expand-DDLoader $work $BepInExZip
+    $sdkArchive = Join-Path $work 'sdk.zip'
+    if ($SdkZip) { Copy-Item -LiteralPath $SdkZip -Destination $sdkArchive }
+    Get-DDArchive $sdkArchive $script:DDDependencies.SdkUrl $script:DDDependencies.SdkHash SHA512
+    $sdk = Join-Path $work 'sdk'
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory($sdkArchive, $sdk)
+    $dotnet = Join-Path $sdk 'dotnet.exe'
+    $compiler = Join-Path $sdk ("sdk/{0}/Roslyn/bincore/csc.dll" -f $script:DDDependencies.SdkVersion)
+    $sources = @('DDOptimizer.cs', 'ThumbnailPatch.cs') | ForEach-Object { Join-Path $PSScriptRoot "../src/$_" }
+    $refs = @('mscorlib.dll', 'System.dll', 'System.Core.dll', 'netstandard.dll', 'UnityEngine.dll',
+        'UnityEngine.CoreModule.dll', 'UnityEngine.VideoModule.dll') | ForEach-Object { Join-Path $installation.Root "$script:DDManaged/$_" }
+    $refs += @('BepInEx.dll', '0Harmony.dll') | ForEach-Object { Join-Path $loader "BepInEx/core/$_" }
+    $referenceHashes = [ordered]@{}
+    foreach ($ref in $refs) { $referenceHashes[[IO.Path]::GetFileName($ref)] = Get-DDHash $ref }
+    $sourceHashes = [ordered]@{}
+    foreach ($source in $sources) { $sourceHashes[[IO.Path]::GetFileName($source)] = Get-DDHash $source }
+    $options = @('/nologo', '/noconfig', '/nostdlib+', '/target:library', '/platform:anycpu', '/langversion:7.3',
+        '/optimize+', '/deterministic+', '/debug-', '/warnaserror+')
+    $options += $refs | ForEach-Object { '/reference:' + $_ }
+    $numberOfBuilds = if ($VerifyReproducible) { 2 } else { 1 }
+    $buildHashes = @()
+    $output = $null
+    for ($i = 0; $i -lt $numberOfBuilds; $i++) {
+        $directory = Join-Path $work "compile-$i"
+        [IO.Directory]::CreateDirectory($directory) | Out-Null
+        $output = Join-Path $directory 'DDOptimizer.dll'
+        # Native diagnostics may include personal paths. Keep them out of runner logs.
+        $diagnostics = @(& $dotnet $compiler @options "/out:$output" @sources 2>&1)
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $output -PathType Leaf)) {
+            $codes = @([regex]::Matches(($diagnostics -join "`n"), '\bCS\d{4}\b') | ForEach-Object Value | Select-Object -Unique)
+            throw ('Compilation failed. Compiler diagnostics: ' + ($codes -join ', '))
+        }
+        $buildHashes += Get-DDHash $output
+    }
+    if ($buildHashes[0] -ne $buildHashes[-1]) { throw 'Deterministic rebuild produced different bytes.' }
+    foreach ($ref in $refs) {
+        if ((Get-DDHash $ref) -ne $referenceHashes[[IO.Path]::GetFileName($ref)]) { throw 'A compile input changed.' }
+    }
+    foreach ($source in $sources) {
+        if ((Get-DDHash $source) -ne $sourceHashes[[IO.Path]::GetFileName($source)]) { throw 'A compile source changed.' }
+    }
+    if ((Get-DDHash $installation.Assembly) -ne $installation.GameHash) { throw 'Game assembly changed during build.' }
+    [IO.Directory]::CreateDirectory([IO.Path]::GetFullPath($OutputDirectory)) | Out-Null
+    Copy-Item -LiteralPath $output -Destination (Join-Path $OutputDirectory 'DDOptimizer.dll') -Force
+    [ordered]@{
+        Version = '0.2.0'; SteamBuildId = $installation.BuildId; GameSHA256 = $installation.GameHash
+        BepInExSHA256 = $script:DDDependencies.BepInExHash; SdkVersion = $script:DDDependencies.SdkVersion
+        SdkSHA512 = $script:DDDependencies.SdkHash; References = $referenceHashes; Sources = $sourceHashes
+        PluginSHA256 = $buildHashes[0]; MatchingBuilds = $numberOfBuilds
+    } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'build.json') -Encoding UTF8
+} finally {
+    $env:DOTNET_CLI_HOME = $originalCliHome
+    $env:DOTNET_CLI_TELEMETRY_OPTOUT = $originalTelemetry
+    Remove-Item -LiteralPath $work -Recurse -Force
+}
