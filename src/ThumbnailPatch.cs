@@ -21,7 +21,8 @@ internal static class ThumbnailPatch
     private static FieldInfo thumbnail, playerObject, disposed;
     private static MethodInfo frameHandler, prepareHandler;
     private static int mainThread, minimumEdge;
-    private static bool installCpuCopy, installDecoderRelease;
+    private static bool installCpuCopy, installDecoderRelease, directAllocation, trackLeases;
+    internal static long DirectAllocations { get; private set; }
     private static volatile bool enabled, decoderEnabled;
 
     internal static bool IsEnabled { get { return enabled; } }
@@ -29,7 +30,7 @@ internal static class ThumbnailPatch
     internal static long DecodersReleased { get; private set; }
     internal static bool DecoderEnabled { get { return decoderEnabled; } }
 
-    internal static void Install(Harmony harmony, Assembly game, int edge, int thread, bool releaseCpuCopy, bool releaseDecoder)
+    internal static void Install(Harmony harmony, Assembly game, int edge, int thread, bool releaseCpuCopy, bool releaseDecoder, bool allocateDirectly, bool trackThumbnails)
     {
         const BindingFlags members = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
         Type owner = game.GetType("DynamicDungeons.FileHandling.LoadedFiles.LoadedVideoUrl", true);
@@ -42,6 +43,8 @@ internal static class ThumbnailPatch
 
         VerifyBody(frame, FrameBodySize, FrameBodyHash);
 
+        directAllocation = allocateDirectly;
+        trackLeases = trackThumbnails;
         if (releaseDecoder)
         {
             MethodInfo dispose = owner.GetMethod("Dispose", members, null, new[] { typeof(bool) }, null);
@@ -68,7 +71,7 @@ internal static class ThumbnailPatch
         decoderEnabled = releaseDecoder;
     }
 
-    private static void VerifyBody(MethodInfo method, int length, string checksum)
+    internal static void VerifyBody(MethodInfo method, int length, string checksum)
     {
         MethodBody body = method.GetMethodBody();
         byte[] code = body == null ? null : body.GetILAsByteArray();
@@ -82,7 +85,8 @@ internal static class ThumbnailPatch
         }
     }
 
-    internal static void Disable() { enabled = decoderEnabled = false; }
+    internal static void Disable() { enabled = decoderEnabled = directAllocation = false; }
+    internal static bool DirectEnabled { get { return directAllocation; } }
 
     public static IEnumerable<CodeInstruction> Transpile(IEnumerable<CodeInstruction> instructions)
     {
@@ -99,7 +103,7 @@ internal static class ThumbnailPatch
 
         // On this verified method the stack here is [owner, sprite]. The call consumes and returns
         // the same Sprite. All original branches, render state, publication and video cleanup execute.
-        if (installDecoderRelease)
+        if (installDecoderRelease || trackLeases)
         {
             MethodInfo removePrepare = typeof(VideoPlayer).GetEvent("prepareCompleted").GetRemoveMethod();
             MethodInfo removeFrame = typeof(VideoPlayer).GetEvent("frameReady").GetRemoveMethod();
@@ -112,11 +116,52 @@ internal static class ThumbnailPatch
 
             // This is after return to the dedicated pool and both unsubscriptions, before refreshed
             // can synchronously lease the same player again.
-            list.Insert(detach + 1, new CodeInstruction(OpCodes.Ldarg_1));
-            list.Insert(detach + 2, new CodeInstruction(OpCodes.Call, typeof(ThumbnailPatch).GetMethod(nameof(ReleaseDecoder))));
+            int after = detach + 1;
+            if (trackLeases)
+            {
+                list.Insert(after++, new CodeInstruction(OpCodes.Ldarg_1));
+                list.Insert(after++, new CodeInstruction(OpCodes.Call, typeof(CatalogTexturePatch).GetMethod(nameof(CatalogTexturePatch.TakenFrame))));
+            }
+            if (installDecoderRelease)
+            {
+                list.Insert(after++, new CodeInstruction(OpCodes.Ldarg_1));
+                list.Insert(after, new CodeInstruction(OpCodes.Call, typeof(ThumbnailPatch).GetMethod(nameof(ReleaseDecoder))));
+            }
         }
         if (installCpuCopy) list.Insert(store, new CodeInstruction(OpCodes.Call, Release));
+        if (directAllocation)
+        {
+            var constructor = typeof(Texture2D).GetConstructor(new[] { typeof(int), typeof(int) });
+            int create = list.FindIndex(i => i.opcode == OpCodes.Newobj && Equals(i.operand, constructor));
+            if (create < 2 || create >= store || list[create].labels.Count != 0 ||
+                list[0].opcode != OpCodes.Ldarg_1 || list[3].opcode != OpCodes.Stloc_0)
+            {
+                directAllocation = false;
+                return list;
+            }
+            list[create] = new CodeInstruction(OpCodes.Ldloc_0);
+            list.Insert(create + 1, new CodeInstruction(OpCodes.Call, typeof(ThumbnailPatch).GetMethod(nameof(AllocateTexture))));
+        }
         return list;
+    }
+
+    public static Texture2D AllocateTexture(int initialWidth, int initialHeight, RenderTexture source)
+    {
+        if (directAllocation && Thread.CurrentThread.ManagedThreadId == mainThread && source != null)
+        {
+            try
+            {
+                int width = source.width, height = source.height;
+                if (width > 0 && height > 0 && (width != initialWidth || height != initialHeight))
+                {
+                    var texture = new Texture2D(width, height);
+                    DirectAllocations++;
+                    return texture;
+                }
+            }
+            catch (Exception) { directAllocation = false; }
+        }
+        return new Texture2D(initialWidth, initialHeight);
     }
 
     public static void BeforeDispose(object __instance, bool __0)

@@ -1,0 +1,77 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
+using HarmonyLib;
+using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.UI;
+
+internal static class CatalogLayoutPatch
+{
+    private sealed class Dirty { public RectTransform Root; public int Frame; }
+    private static readonly ConditionalWeakTable<Component, Dirty> Pending = new ConditionalWeakTable<Component, Dirty>();
+    private static readonly MethodInfo Force = typeof(LayoutRebuilder).GetMethod("ForceRebuildLayoutImmediate");
+    internal static bool Active { get; private set; }
+    internal static long Queued { get; private set; }
+
+    internal static void Install(Harmony harmony, Type type)
+    {
+        var refresh = type.GetMethod("OnRefresh", Type.EmptyTypes);
+        var drag = type.GetMethod("OnBeginDrag", new[] { typeof(PointerEventData) });
+        if (refresh == null || refresh.ReturnType != typeof(void) || drag == null || drag.ReturnType != typeof(void) ||
+            Harmony.GetPatchInfo(refresh) != null || Harmony.GetPatchInfo(drag) != null)
+            throw new InvalidOperationException("Unexpected catalog layout methods.");
+        ThumbnailPatch.VerifyBody(refresh, 56, "B5E0E40C8C6193E98895EFA3F693AC1160C24D76EB79E93603275D3AF7F3CA28");
+        harmony.Patch(refresh, transpiler: new HarmonyMethod(typeof(CatalogLayoutPatch), nameof(Transpile)));
+        harmony.Patch(drag, prefix: new HarmonyMethod(typeof(CatalogLayoutPatch), nameof(Flush)));
+        Active = true;
+    }
+
+    internal static void Disable() { Active = false; }
+
+    public static IEnumerable<CodeInstruction> Transpile(IEnumerable<CodeInstruction> instructions)
+    {
+        var code = instructions.ToList();
+        if (code.Count < 2 || code[code.Count - 1].opcode != OpCodes.Ret ||
+            !Equals(code[code.Count - 2].operand, Force) || code[code.Count - 2].opcode != OpCodes.Call ||
+            code[code.Count - 2].labels.Count != 0 || code[code.Count - 2].blocks.Count != 0)
+            throw new InvalidOperationException("Catalog layout is no longer the final call.");
+        code[code.Count - 2] = new CodeInstruction(OpCodes.Ldarg_0);
+        code.Insert(code.Count - 1, new CodeInstruction(OpCodes.Call, typeof(CatalogLayoutPatch).GetMethod(nameof(Schedule))));
+        return code;
+    }
+
+    public static void Schedule(RectTransform root, Component item)
+    {
+        if (Active)
+        {
+            try
+            {
+                if (root != null && item != null && item.transform.parent == root && root.gameObject.activeInHierarchy &&
+                    !CanvasUpdateRegistry.IsRebuildingLayout())
+                {
+                    LayoutRebuilder.MarkLayoutForRebuild(root);
+                    var dirty = Pending.GetValue(item, key => new Dirty());
+                    dirty.Root = root;
+                    dirty.Frame = Time.frameCount;
+                    Queued++;
+                    return;
+                }
+            }
+            catch (Exception) { Disable(); }
+        }
+        LayoutRebuilder.ForceRebuildLayoutImmediate(root);
+    }
+
+    public static void Flush(Component __instance)
+    {
+        Dirty dirty;
+        if (!Pending.TryGetValue(__instance, out dirty)) return;
+        Pending.Remove(__instance);
+        if (dirty.Root != null && Time.frameCount - dirty.Frame <= 1)
+            LayoutRebuilder.ForceRebuildLayoutImmediate(dirty.Root);
+    }
+}

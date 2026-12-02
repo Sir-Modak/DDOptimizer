@@ -67,6 +67,27 @@ internal static class RealBinding
             Calls(patch.Methods.Single(m => m.Name == "BeforeDispose")).Where(m => m.DeclaringType.FullName == "UnityEngine.Video.VideoPlayer")
                 .Select(m => m.Name).SequenceEqual(new[] { "remove_frameReady", "remove_prepareCompleted" }),
             "The dispose hook no longer detaches both callbacks before returning the player.");
+        var allocate = patch.Methods.Single(m => m.Name == "AllocateTexture");
+        Require(Signature(allocate, "ThumbnailPatch", "AllocateTexture", "UnityEngine.Texture2D",
+            "System.Int32", "System.Int32", "UnityEngine.RenderTexture") && code[0xb].OpCode.Code == Code.Stloc_0 &&
+            CallName(code[0xe]) == ".ctor" && CallName(code[0x3d]) == "Reinitialize" && CallName(code[0x6f]) == "Apply",
+            "Direct allocation requires the original RenderTexture local and Apply boundary.");
+        var constructor = type.Methods.Single(m => m.IsConstructor && !m.IsStatic);
+        var tail = constructor.Body.Instructions.Reverse().Take(5).Reverse().ToArray();
+        Require(tail[1].OpCode.Code == Code.Brfalse_S && ReferenceEquals(tail[1].Operand, tail[4]) &&
+            CallName(tail[3]) == "GenerateThumbnail", "Video thumbnail preference no longer guards eager generation.");
+        var createVideo = type.Methods.Single(m => m.Name == "CreateVideoThumbnail").Body.Instructions.ToDictionary(i => i.Offset);
+        Require(createVideo[0x73].OpCode.Code == Code.Ldnull && createVideo[0x74].OpCode.Code == Code.Stloc_0 &&
+            CallName(createVideo[0x81]) == "RemoveObject" && CallName(createVideo[0x9a]) == "remove_frameReady" &&
+            CallName(createVideo[0xac]) == "remove_prepareCompleted", "Preparation failure cleanup boundary changed.");
+        var row = game.MainModule.GetType("DynamicDungeons.FileHandling.DragableLoadedFile");
+        var refresh = row.Methods.Single(m => m.Name == "OnRefresh");
+        Require(CallName(refresh.Body.Instructions[refresh.Body.Instructions.Count - 2]) == "ForceRebuildLayoutImmediate" &&
+            refresh.Body.Instructions.Last().OpCode.Code == Code.Ret &&
+            row.Methods.Any(m => m.Name == "OnBeginDrag") &&
+            Calls(plugin.MainModule.GetType("CatalogLayoutPatch").Methods.Single(m => m.Name == "Schedule"))
+                .Any(m => m.Name == "MarkLayoutForRebuild"),
+            "The original layout boundary is no longer the final refresh operation.");
         Require(unity.MainModule.GetType("UnityEngine.Texture2D").Methods.Any(m =>
             Signature(m, "UnityEngine.Texture2D", "Apply", "System.Void", "System.Boolean", "System.Boolean")),
             "Unity metadata is missing the texture API.");

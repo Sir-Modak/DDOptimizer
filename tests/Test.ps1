@@ -1,8 +1,9 @@
 [CmdletBinding()]
-param([string]$BepInExZip)
+param([string]$BepInExZip, [switch]$BenchmarkOnly)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../scripts/Deployment.ps1')
 . (Join-Path $PSScriptRoot '../tools/benchmark/Protocol.ps1')
+. (Join-Path $PSScriptRoot '../tools/benchmark/GPU.ps1')
 
 function Assert-True([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw $Message }
@@ -28,94 +29,96 @@ foreach ($directory in @('scripts', 'tools', 'tests')) {
 
 $work = New-DDWorkDirectory
 try {
-    $loader = Expand-DDLoader $work $BepInExZip
-    foreach ($entry in Get-DDLoaderEntries) {
-        Assert-True ((Get-DDHash (Join-Path $loader $entry.Relative)) -eq $entry.SHA256) 'Pinned archive inventory mismatch.'
+    if (-not $BenchmarkOnly) {
+        $loader = Expand-DDLoader $work $BepInExZip
+        foreach ($entry in Get-DDLoaderEntries) {
+            Assert-True ((Get-DDHash (Join-Path $loader $entry.Relative)) -eq $entry.SHA256) 'Pinned archive inventory mismatch.'
+        }
+        $plugin = Join-Path $work 'fixture.dll'
+        [IO.File]::WriteAllText($plugin, 'synthetic fixture only')
+        $hash = Get-DDHash $plugin
+        $root = Join-Path $work 'fake editor'
+        [IO.Directory]::CreateDirectory($root) | Out-Null
+        $original = Join-Path $root 'Original.dll'
+        [IO.File]::WriteAllText($original, 'original')
+        $originalHash = Get-DDHash $original
+        $pluginPath = Get-DDSafePath $root $script:DDPlugin
+        $journal = Get-DDSafePath $root $script:DDJournal
+        $proxy = Join-Path $root 'winhttp.dll'
+
+        $lock = Enter-DDDeploymentLock $root
+        try { Assert-Throws { Enter-DDDeploymentLock $root } '*' }
+        finally { $lock.Dispose() }
+        $lockPath = Join-Path $root 'DDOptimizer-0.2.lock'
+        [IO.File]::WriteAllText($lockPath, 'foreign file')
+        Assert-Throws { Enter-DDDeploymentLock $root } '*'
+        Assert-True ([IO.File]::ReadAllText($lockPath) -eq 'foreign file') 'Foreign lock file changed.'
+        Remove-Item -LiteralPath $lockPath
+        Assert-Throws { Get-DDSafePath $root '../Original.dll' } '*Invalid installation path*'
+        Assert-Throws { Get-DDSafePath $root 'BepInEx//plugins' } '*Empty installation path*'
+        $link = Join-Path $root 'linked'
+        if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+            New-Item -Path $link -ItemType Junction -Target $work | Out-Null
+        } else { New-Item -Path $link -ItemType SymbolicLink -Target $work | Out-Null }
+        Assert-Throws { Get-DDSafePath $root 'linked/file.dll' } '*Reparse points*'
+        [IO.Directory]::Delete($link)
+
+        Invoke-DDInstall $root $plugin $loader $hash
+        Assert-True ((Get-DDLoaderState $root) -eq 'Pinned' -and (Get-DDHash $pluginPath) -eq $hash) 'Fresh install failed.'
+        Assert-Throws { Invoke-DDInstall $root $plugin $loader $hash } '*Existing installation*'
+        [IO.File]::WriteAllText($pluginPath, 'modified')
+        Assert-Throws { Undo-DDInstall $root } '*Plugin differs*'
+        [IO.File]::Copy($plugin, $pluginPath, $true)
+        Undo-DDInstall $root
+        Assert-True ((Get-DDLoaderState $root) -eq 'Absent' -and -not (Test-Path -LiteralPath $journal)) 'Fresh removal failed.'
+
+        [IO.File]::WriteAllText($proxy, 'foreign')
+        Assert-Throws { Invoke-DDInstall $root $plugin $loader $hash } '*incomplete or modified*'
+        Assert-True ([IO.File]::ReadAllText($proxy) -eq 'foreign') 'Foreign proxy was changed.'
+        Remove-Item -LiteralPath $proxy
+        foreach ($entry in Get-DDLoaderEntries) {
+            $path = Get-DDSafePath $root $entry.Relative
+            [IO.Directory]::CreateDirectory((Split-Path -Parent $path)) | Out-Null
+            [IO.File]::Copy((Join-Path $loader $entry.Relative), $path)
+        }
+        Invoke-DDInstall $root $plugin $loader $hash
+        Undo-DDInstall $root
+        Assert-True ((Get-DDLoaderState $root) -eq 'Pinned' -and -not (Test-Path -LiteralPath $pluginPath)) 'Pre-existing loader was affected.'
+
+        foreach ($entry in Get-DDLoaderEntries) { Remove-Item -LiteralPath (Get-DDSafePath $root $entry.Relative) -Force }
+        Assert-Throws { Invoke-DDInstall $root $plugin (Join-Path $work 'missing loader') $hash } '*did not complete*'
+        Assert-True (Test-Path -LiteralPath $journal -PathType Leaf) 'Interrupted installation lost its journal.'
+        Undo-DDInstall $root
+        Assert-True (-not (Test-Path -LiteralPath $journal)) 'An interrupted installation could not recover.'
+        # Model interruption after some promotions and a collision on a later move.
+        $stageName = '.ddoptimizer-stage-' + [guid]::NewGuid().ToString('N')
+        $stage = Join-Path $root $stageName
+        [IO.Directory]::CreateDirectory($stage) | Out-Null
+        $loaderEntries = @(Get-DDLoaderEntries)
+        for ($i = 1; $i -lt $loaderEntries.Count; $i++) {
+            [IO.File]::Copy((Join-Path $loader $loaderEntries[$i].Relative), (Join-Path $stage "$i.new"))
+        }
+        [IO.File]::Copy($plugin, (Join-Path $stage "$($loaderEntries.Count).new"))
+        $firstFile = Get-DDSafePath $root $loaderEntries[0].Relative
+        $colliding = Get-DDSafePath $root $loaderEntries[1].Relative
+        [IO.File]::Copy((Join-Path $loader $loaderEntries[0].Relative), $firstFile)
+        [IO.File]::Copy((Join-Path $loader $loaderEntries[1].Relative), $colliding)
+        [IO.File]::WriteAllText((Join-Path $stage 'ready'), '')
+        @{ Version = '0.2.0'; Stage = $stageName; OwnsLoader = $true; PluginSHA256 = $hash } |
+            ConvertTo-Json | Set-Content -LiteralPath $journal
+        Undo-DDInstall $root
+        Assert-True (-not (Test-Path -LiteralPath $firstFile) -and (Test-Path -LiteralPath $colliding)) 'Recovery removed a same-hash collision or retained a promoted file.'
+        Remove-Item -LiteralPath $colliding
+
+        Invoke-DDInstall $root $plugin $loader $hash
+        $shared = Join-Path $root 'BepInEx/plugins/other-mod.dll'
+        [IO.File]::WriteAllText($shared, 'shared')
+        Undo-DDInstall $root
+        Assert-True ((Get-DDLoaderState $root) -eq 'Pinned' -and (Test-Path -LiteralPath $shared)) 'Shared loader was affected.'
+        Assert-True ((Get-DDHash $original) -eq $originalHash) 'Original file was changed.'
+        Write-Host 'PASS deployment: fresh, existing, conflicts, path containment, interrupted install, and shared loader.'
+
     }
-    $plugin = Join-Path $work 'fixture.dll'
-    [IO.File]::WriteAllText($plugin, 'synthetic fixture only')
-    $hash = Get-DDHash $plugin
-    $root = Join-Path $work 'fake editor'
-    [IO.Directory]::CreateDirectory($root) | Out-Null
-    $original = Join-Path $root 'Original.dll'
-    [IO.File]::WriteAllText($original, 'original')
-    $originalHash = Get-DDHash $original
-    $pluginPath = Get-DDSafePath $root $script:DDPlugin
-    $journal = Get-DDSafePath $root $script:DDJournal
-    $proxy = Join-Path $root 'winhttp.dll'
-
-    $lock = Enter-DDDeploymentLock $root
-    try { Assert-Throws { Enter-DDDeploymentLock $root } '*' }
-    finally { $lock.Dispose() }
-    $lockPath = Join-Path $root 'DDOptimizer-0.2.lock'
-    [IO.File]::WriteAllText($lockPath, 'foreign file')
-    Assert-Throws { Enter-DDDeploymentLock $root } '*'
-    Assert-True ([IO.File]::ReadAllText($lockPath) -eq 'foreign file') 'Foreign lock file changed.'
-    Remove-Item -LiteralPath $lockPath
-    Assert-Throws { Get-DDSafePath $root '../Original.dll' } '*Invalid installation path*'
-    Assert-Throws { Get-DDSafePath $root 'BepInEx//plugins' } '*Empty installation path*'
-    $link = Join-Path $root 'linked'
-    if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
-        New-Item -Path $link -ItemType Junction -Target $work | Out-Null
-    } else { New-Item -Path $link -ItemType SymbolicLink -Target $work | Out-Null }
-    Assert-Throws { Get-DDSafePath $root 'linked/file.dll' } '*Reparse points*'
-    [IO.Directory]::Delete($link)
-
-    Invoke-DDInstall $root $plugin $loader $hash
-    Assert-True ((Get-DDLoaderState $root) -eq 'Pinned' -and (Get-DDHash $pluginPath) -eq $hash) 'Fresh install failed.'
-    Assert-Throws { Invoke-DDInstall $root $plugin $loader $hash } '*Existing installation*'
-    [IO.File]::WriteAllText($pluginPath, 'modified')
-    Assert-Throws { Undo-DDInstall $root } '*Plugin differs*'
-    [IO.File]::Copy($plugin, $pluginPath, $true)
-    Undo-DDInstall $root
-    Assert-True ((Get-DDLoaderState $root) -eq 'Absent' -and -not (Test-Path -LiteralPath $journal)) 'Fresh removal failed.'
-
-    [IO.File]::WriteAllText($proxy, 'foreign')
-    Assert-Throws { Invoke-DDInstall $root $plugin $loader $hash } '*incomplete or modified*'
-    Assert-True ([IO.File]::ReadAllText($proxy) -eq 'foreign') 'Foreign proxy was changed.'
-    Remove-Item -LiteralPath $proxy
-    foreach ($entry in Get-DDLoaderEntries) {
-        $path = Get-DDSafePath $root $entry.Relative
-        [IO.Directory]::CreateDirectory((Split-Path -Parent $path)) | Out-Null
-        [IO.File]::Copy((Join-Path $loader $entry.Relative), $path)
-    }
-    Invoke-DDInstall $root $plugin $loader $hash
-    Undo-DDInstall $root
-    Assert-True ((Get-DDLoaderState $root) -eq 'Pinned' -and -not (Test-Path -LiteralPath $pluginPath)) 'Pre-existing loader was affected.'
-
-    foreach ($entry in Get-DDLoaderEntries) { Remove-Item -LiteralPath (Get-DDSafePath $root $entry.Relative) -Force }
-    Assert-Throws { Invoke-DDInstall $root $plugin (Join-Path $work 'missing loader') $hash } '*did not complete*'
-    Assert-True (Test-Path -LiteralPath $journal -PathType Leaf) 'Interrupted installation lost its journal.'
-    Undo-DDInstall $root
-    Assert-True (-not (Test-Path -LiteralPath $journal)) 'An interrupted installation could not recover.'
-    # Model interruption after some promotions and a collision on a later move.
-    $stageName = '.ddoptimizer-stage-' + [guid]::NewGuid().ToString('N')
-    $stage = Join-Path $root $stageName
-    [IO.Directory]::CreateDirectory($stage) | Out-Null
-    $loaderEntries = @(Get-DDLoaderEntries)
-    for ($i = 1; $i -lt $loaderEntries.Count; $i++) {
-        [IO.File]::Copy((Join-Path $loader $loaderEntries[$i].Relative), (Join-Path $stage "$i.new"))
-    }
-    [IO.File]::Copy($plugin, (Join-Path $stage "$($loaderEntries.Count).new"))
-    $firstFile = Get-DDSafePath $root $loaderEntries[0].Relative
-    $colliding = Get-DDSafePath $root $loaderEntries[1].Relative
-    [IO.File]::Copy((Join-Path $loader $loaderEntries[0].Relative), $firstFile)
-    [IO.File]::Copy((Join-Path $loader $loaderEntries[1].Relative), $colliding)
-    [IO.File]::WriteAllText((Join-Path $stage 'ready'), '')
-    @{ Version = '0.2.0'; Stage = $stageName; OwnsLoader = $true; PluginSHA256 = $hash } |
-        ConvertTo-Json | Set-Content -LiteralPath $journal
-    Undo-DDInstall $root
-    Assert-True (-not (Test-Path -LiteralPath $firstFile) -and (Test-Path -LiteralPath $colliding)) 'Recovery removed a same-hash collision or retained a promoted file.'
-    Remove-Item -LiteralPath $colliding
-
-    Invoke-DDInstall $root $plugin $loader $hash
-    $shared = Join-Path $root 'BepInEx/plugins/other-mod.dll'
-    [IO.File]::WriteAllText($shared, 'shared')
-    Undo-DDInstall $root
-    Assert-True ((Get-DDLoaderState $root) -eq 'Pinned' -and (Test-Path -LiteralPath $shared)) 'Shared loader was affected.'
-    Assert-True ((Get-DDHash $original) -eq $originalHash) 'Original file was changed.'
-    Write-Host 'PASS deployment: fresh, existing, conflicts, path containment, interrupted install, and shared loader.'
-
     $gameHash = 'A' * 64
     $pluginHash = 'B' * 64
     $origin = [datetime]::SpecifyKind([datetime]::new(2026, 1, 1), [DateTimeKind]::Utc)
@@ -133,7 +136,7 @@ try {
                 $lines = @(0..16 | ForEach-Object {
                     $kind = if ($_ -eq 0) { 'start' } else { 'sample' }
                     $utc = $processStart.AddSeconds(5 * $_).ToString('O')
-                    "[Info: DD Optimizer] DDOPT03 $kind $utc $editorPid 0.2.0 $gameHash $pluginHash active 1 -1 4 0 59900"
+                    "[Info: DD Optimizer] DDOPT03 $kind $utc $editorPid 0.2.0 $gameHash $pluginHash active 1 -1 4 0 59900 9 active active active active active 4 12 3 19 18 0 1 0"
                 })
                 @('C:/private path must not be copied') + $lines | Set-Content -LiteralPath $log
                 $markers = @(Read-DDMarkers $log)
@@ -142,6 +145,10 @@ try {
                 Assert-Throws { Confirm-DDMarkers $markers $editorPid $processStart $begin $end ($gameHash.ToLowerInvariant()) $pluginHash } '*startup marker*'
                 Assert-Throws { Confirm-DDMarkers $markers $editorPid $processStart $begin ($end.AddSeconds(30)) $gameHash $pluginHash } '*bracket*'
                 $window = @(Confirm-DDMarkers $markers $editorPid $processStart $begin $end $gameHash $pluginHash)
+                Assert-True (Test-DDSettled $markers $processStart $end) 'Completed import was not recognized.'
+                $markers[14].Features.Pending = 1
+                Assert-True (-not (Test-DDSettled $markers $processStart $end)) 'Pending work was ignored.'
+                $markers[14].Features.Pending = 0
                 $markers[6].Patch = 'fallback'
                 Assert-Throws { Confirm-DDMarkers $markers $editorPid $processStart $begin $end $gameHash $pluginHash } '*patch or frame settings changed*'
                 $markers[6].Patch = 'active'
@@ -169,7 +176,7 @@ try {
                 SteamBuildId = '26266074'; GameSHA256 = $gameHash; Loader = 'Pinned'
                 PluginSHA256 = if ($phase -eq 'B') { $pluginHash } else { 'unavailable' }
                 EditorPid = $editorPid; ProcessStartUtc = $processStart.ToString('O'); BeginUtc = $begin.ToString('O'); EndUtc = $end.ToString('O')
-                LogicalProcessors = 8; VSync = 1; TargetFPS = -1; Samples = $rows; Markers = $window
+                LogicalProcessors = 8; VSync = 1; TargetFPS = -1; Samples = $rows; FullSamples = $rows; Stability = 'stable'; Markers = $window
                 SettingsEvidence = if ($phase -eq 'B') { 'plugin' } else { 'operator' }
             } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $file
             $file
@@ -181,6 +188,35 @@ try {
     $result = Get-Content -LiteralPath $summary -Raw | ConvertFrom-Json
     Assert-True ($result.Summary.RAMPrivateMiB.Median -eq -20 -and $result.Summary.GPUSharedMiB -eq 'unavailable') 'Incorrect comparison aggregation.'
     Assert-Throws { & $compare -Report $reportPaths[0..5] -Output $summary } '*three independent*'
+    foreach ($path in $reportPaths[0..1]) {
+        $item = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+        foreach ($sample in @($item.Samples) + @($item.FullSamples)) {
+            $sample | Add-Member -NotePropertyName GPUSource -NotePropertyValue 'CIM'
+            $sample | Add-Member -NotePropertyName GPUValid -NotePropertyValue $true
+            $sample.GPUDedicatedMiB = if ($item.Phase -eq 'A1') { 100 } else { 75 }
+        }
+        $item | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath $path
+    }
+    & $compare -Pair -Report $reportPaths[0..1] -Output $summary
+    $pair = Get-Content -LiteralPath $summary -Raw | ConvertFrom-Json
+    Assert-True ($pair.Status -eq 'provisional' -and $pair.Summary.GPUDedicatedMiB.RelativePercent -eq -25 -and
+        $pair.Summary.GPUDedicatedMiB.GPUSource -eq 'CIM' -and $pair.Runs[0].FullMetrics.RAMPrivateMiB.RelativePercent -eq -20) 'Incorrect pair or GPU difference.'
+    $wrong = Get-Content -LiteralPath $reportPaths[1] -Raw | ConvertFrom-Json
+    $wrong.Scenario = 'wrong'
+    $wrongFile = Join-Path $work 'wrong.json'
+    $wrong | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath $wrongFile
+    Assert-Throws { & $compare -Pair -Report @($reportPaths[0], $wrongFile) -Output $summary } '*not independent*'
+
+    $script:gpuCalls = 0
+    function Get-CimInstance {
+        $script:gpuCalls++
+        if ($script:gpuCalls -eq 1) { throw 'Synthetic transient CIM failure.' }
+        [pscustomobject]@{ Name = 'pid_2147483647_luid_0x00000000_0x00000001_phys_0'; DedicatedUsage = 1MB; SharedUsage = 2MB }
+    }
+    Assert-True (-not (Get-DDGpuSample 2147483647).Valid) 'Missing GPU counter must be unavailable.'
+    $resumed = Get-DDGpuSample 2147483647
+    Assert-True ($resumed.Valid -and $resumed.Dedicated -eq 1 -and $resumed.Shared -eq 2) 'CIM did not retry after an error.'
+
     foreach ($path in $reportPaths) {
         $item = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
         $item.Profile = 'FPS'

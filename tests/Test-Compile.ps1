@@ -22,11 +22,13 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Unity fixture compilation failed.' }
     $refs += "/reference:$unity"
     $refs += @('BepInEx.dll', '0Harmony.dll') | ForEach-Object { '/reference:' + (Join-Path $loader "BepInEx/core/$_") }
+    $sources = @('DDOptimizer.cs', 'ThumbnailPatch.cs', 'CatalogTexturePatch.cs', 'CatalogLayoutPatch.cs') |
+        ForEach-Object { Join-Path $PSScriptRoot "../src/$_" }
     $hashes = @(foreach ($copy in 1..2) {
         $directory = Join-Path $work "$copy"
         [IO.Directory]::CreateDirectory($directory) | Out-Null
         $plugin = Join-Path $directory 'DDOptimizer.dll'
-        & $Dotnet $compiler @options @refs "/out:$plugin" (Join-Path $PSScriptRoot '../src/DDOptimizer.cs') (Join-Path $PSScriptRoot '../src/ThumbnailPatch.cs') | Out-Host
+        & $Dotnet $compiler @options @refs "/out:$plugin" @sources | Out-Host
         if ($LASTEXITCODE -ne 0) { throw 'Plugin compilation against fixture failed.' }
         Get-DDHash $plugin
     })
@@ -53,7 +55,7 @@ try {
     $runtimeConfig = '{"runtimeOptions":{"tfm":"net8.0","framework":{"name":"Microsoft.NETCore.App","version":"8.0.0"}}}'
     [IO.File]::WriteAllText((Join-Path $work 'FixtureRunner.runtimeconfig.json'), $runtimeConfig)
     $runnerOptions = @($options | Where-Object { $_ -ne '/target:library' }) + '/target:exe'
-    & $Dotnet $compiler @runnerOptions @refs "/out:$runner" (Join-Path $PSScriptRoot '../src/ThumbnailPatch.cs') (Join-Path $PSScriptRoot 'PatchFixture.cs')
+    & $Dotnet $compiler @runnerOptions @refs "/out:$runner" @sources (Join-Path $PSScriptRoot 'PatchFixture.cs')
     if ($LASTEXITCODE -ne 0) { throw 'IL fixture harness compilation failed.' }
     & $Dotnet $runner $hashReport
     if ($LASTEXITCODE -ne 0) { throw 'IL fixture harness failed.' }

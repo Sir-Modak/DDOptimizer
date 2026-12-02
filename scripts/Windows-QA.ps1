@@ -41,6 +41,8 @@ try {
     $unity = Get-DDSafePath $installation.Root "$script:DDManaged/UnityEngine.CoreModule.dll"
     & $dotnet $harness $installation.Assembly $unity (Join-Path $build 'DDOptimizer.dll') *> $null
     if ($LASTEXITCODE -ne 0) { throw 'Real metadata binding probe failed.' }
+    $stage = 'diagnostics'
+    & (Join-Path $PSScriptRoot '../tests/Test.ps1') -BenchmarkOnly
     $stage = 'package-round-trip'
     & (Join-Path $PSScriptRoot '../tests/Test-WindowsPackage.ps1') -RunDirectory $run -BuildDirectory $build -BepInExZip $beZip *> $null
     $stage = 'package'
@@ -50,7 +52,7 @@ try {
         'Install-DDOptimizer.cmd', 'Uninstall-DDOptimizer.cmd', 'Measure-DDOptimizer.cmd',
         'scripts/Setup.ps1', 'scripts/Install.ps1', 'scripts/Uninstall.ps1', 'scripts/Measure.ps1',
         'scripts/Common.ps1', 'scripts/Deployment.ps1', 'scripts/Dependencies.psd1', 'scripts/LoaderFiles.json',
-        'tools/benchmark/Benchmark.ps1', 'tools/benchmark/Protocol.ps1'
+        'tools/benchmark/Benchmark.ps1', 'tools/benchmark/Protocol.ps1', 'tools/benchmark/Compare.ps1', 'tools/benchmark/GPU.ps1'
     )
     foreach ($relative in $packageFiles) {
         $destination = Join-Path $PackageDirectory $relative

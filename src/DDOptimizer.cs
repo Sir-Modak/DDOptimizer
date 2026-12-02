@@ -18,7 +18,8 @@ public sealed class DDOptimizer : BaseUnityPlugin
     internal const string Id = "org.ddoptimizer.core";
     private const string Version = "0.2.0";
     private const string GameHash = "A3416F140BE5EEF52E235E877E0D95219189B62C1CE3135D4461BD9D8900FE2A";
-    private Harmony harmony;
+    private Harmony harmony, layoutHarmony, lazyHarmony;
+    private string layoutState = "disabled", lazyState = "disabled", allocationState = "disabled";
     private bool report, fpsChanged, vsyncChanged, previews, decoders;
     private int pid, previousFps, previousVsync, appliedFps;
     private string pluginHash, gameHash, patchState = "disabled";
@@ -31,10 +32,11 @@ public sealed class DDOptimizer : BaseUnityPlugin
     {
         bool enabled = Config.Bind("General", "Enabled", true, "Enable optimizations.").Value;
         bool trial = Environment.GetCommandLineArgs().Contains("-ddoptimizer-trial", StringComparer.Ordinal);
-        previews = Config.Bind("Thumbnails", "ExperimentalReleaseCpuCopy", false,
-            "Release the CPU copy of large video previews. Enable only for validated workloads without CPU texture reads.").Value || trial;
-        decoders = Config.Bind("Thumbnails", "ExperimentalReleasePooledDecoder", false,
-            "Stop and clear completed APIOnly thumbnail players before they are reused.").Value || trial;
+        previews = Feature("Thumbnails", "ExperimentalReleaseCpuCopy", trial, "-ddoptimizer-no-cpu-copy");
+        decoders = Feature("Thumbnails", "ExperimentalReleasePooledDecoder", trial, "-ddoptimizer-no-decoder");
+        bool direct = Feature("Thumbnails", "ExperimentalDirectAllocation", trial, "-ddoptimizer-no-direct");
+        bool layout = Feature("Catalog", "ExperimentalDeferredLayout", trial, "-ddoptimizer-no-layout");
+        bool lazy = Feature("Catalog", "ExperimentalLazyVideoThumbnails", trial, "-ddoptimizer-no-lazy");
         int edge = Math.Max(128, Math.Min(4096, Config.Bind("Thumbnails", "MinimumEdgeToReleaseCpuCopy", 512,
             "Minimum long edge of a video preview eligible for CPU-copy release.").Value));
         int fps = Config.Bind("Performance", "MaxFPS", 60, "FPS cap when VSync is off. Set 0 to disable.").Value;
@@ -58,21 +60,38 @@ public sealed class DDOptimizer : BaseUnityPlugin
                 return;
             }
             if (!enabled && !trial) return;
-            if (previews || decoders)
+            if (previews || decoders || direct || lazy)
             {
                 harmony = new Harmony(Id);
                 try
                 {
-                    ThumbnailPatch.Install(harmony, game, edge, Thread.CurrentThread.ManagedThreadId, previews, decoders);
-                    patchState = "active";
+                    ThumbnailPatch.Install(harmony, game, edge, Thread.CurrentThread.ManagedThreadId, previews, decoders, direct, lazy);
+                    patchState = previews || decoders ? "active" : "disabled";
+                    if (direct) allocationState = ThumbnailPatch.DirectEnabled ? "active" : "rejected";
                 }
                 catch (Exception)
                 {
                     ThumbnailPatch.Disable();
                     RemovePatch();
                     patchState = "rejected";
+                    if (direct) allocationState = "rejected";
+                    if (lazy) lazyState = "rejected";
                     Logger.LogWarning("Video preview patch rejected by compatibility checks.");
                 }
+            }
+
+            Type row = game.GetType("DynamicDungeons.FileHandling.DragableLoadedFile");
+            if (layout)
+            {
+                layoutHarmony = new Harmony(Id + ".layout");
+                try { CatalogLayoutPatch.Install(layoutHarmony, row); layoutState = "active"; }
+                catch (Exception) { layoutHarmony.UnpatchSelf(); layoutState = "rejected"; }
+            }
+            if (lazy && lazyState != "rejected")
+            {
+                lazyHarmony = new Harmony(Id + ".lazy");
+                try { CatalogTexturePatch.Install(lazyHarmony, game, row); lazyState = "active"; }
+                catch (Exception) { lazyHarmony.UnpatchSelf(); lazyState = "rejected"; }
             }
 
             previousFps = Application.targetFrameRate;
@@ -115,8 +134,15 @@ public sealed class DDOptimizer : BaseUnityPlugin
         }
     }
 
+    private bool Feature(string section, string name, bool trial, string disable)
+    {
+        return !Environment.GetCommandLineArgs().Contains(disable, StringComparer.Ordinal) &&
+            (Config.Bind(section, name, false, "Experimental optimization for validated workloads.").Value || trial);
+    }
+
     private void Update()
     {
+        CatalogTexturePatch.Tick();
         if (!report || Time.realtimeSinceStartup < nextReport) return;
         nextReport = Time.realtimeSinceStartup + 5f;
         double now = frameTimer.Elapsed.TotalSeconds;
@@ -131,17 +157,37 @@ public sealed class DDOptimizer : BaseUnityPlugin
     private void WriteMarker(string kind, int measuredFpsMilli)
     {
         Logger.LogInfo(String.Format(CultureInfo.InvariantCulture,
-            "DDOPT03 {0} {1:O} {2} {3} {4} {5} {6} {7} {8} {9} {10} {11} {12}",
+            "DDOPT03 {0} {1:O} {2} {3} {4} {5} {6} {7} {8} {9} {10} {11} {12} {13} {14} {15} {16} {17} {18} {19} {20} {21} {22} {23} {24} {25}",
             kind, DateTime.UtcNow, pid, Version, gameHash, pluginHash,
             patchState == "active" && ((previews && !ThumbnailPatch.IsEnabled) || (decoders && !ThumbnailPatch.DecoderEnabled))
                 ? "fallback" : patchState,
             QualitySettings.vSyncCount, Application.targetFrameRate, ThumbnailPatch.Released,
             fpsChanged && Application.targetFrameRate == appliedFps && QualitySettings.vSyncCount == 0 ? 1 : 0,
-            measuredFpsMilli, ThumbnailPatch.DecodersReleased));
+            measuredFpsMilli, ThumbnailPatch.DecodersReleased,
+            previews ? (ThumbnailPatch.IsEnabled ? "active" : patchState == "rejected" || patchState == "unsupported" ? patchState : "fallback") : "disabled",
+            decoders ? (ThumbnailPatch.DecoderEnabled ? "active" : patchState == "rejected" || patchState == "unsupported" ? patchState : "fallback") : "disabled",
+            allocationState == "active" && !ThumbnailPatch.DirectEnabled ? "fallback" : allocationState,
+            lazyState == "active" && !CatalogTexturePatch.Active ? "fallback" : lazyState,
+            layoutState == "active" && !CatalogLayoutPatch.Active ? "fallback" : layoutState,
+            ThumbnailPatch.DirectAllocations, CatalogTexturePatch.DeferredCount, CatalogLayoutPatch.Queued,
+            CatalogTexturePatch.TotalStarted, CatalogTexturePatch.TotalCompleted, CatalogTexturePatch.Cancelled,
+            CatalogTexturePatch.TotalFailed, CatalogTexturePatch.Pending));
     }
 
     private void RemovePatch()
     {
+        if (lazyHarmony != null)
+        {
+            CatalogTexturePatch.Disable();
+            lazyHarmony.UnpatchSelf();
+            lazyHarmony = null;
+        }
+        if (layoutHarmony != null)
+        {
+            CatalogLayoutPatch.Disable();
+            layoutHarmony.UnpatchSelf();
+            layoutHarmony = null;
+        }
         if (harmony == null) return;
         try { harmony.UnpatchSelf(); }
         catch (Exception) { Logger.LogWarning("Harmony teardown failed. Preview helper remains disabled."); }
