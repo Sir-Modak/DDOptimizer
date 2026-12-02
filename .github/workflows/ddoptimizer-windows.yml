@@ -4,6 +4,7 @@ on:
     branches:
       - 'codex/ddoptimizer-0.2.0'
     paths:
+      - '*-DDOptimizer.cmd'
       - 'src/**'
       - 'scripts/**.ps1'
       - 'scripts/Dependencies.psd1'
