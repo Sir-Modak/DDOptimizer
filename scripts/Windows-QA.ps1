@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$RunDirectory)
+param([Parameter(Mandatory)][string]$RunDirectory, [Parameter(Mandatory)][string]$PackageDirectory)
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Common.ps1')
@@ -43,7 +43,29 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Real metadata binding probe failed.' }
     $stage = 'package-round-trip'
     & (Join-Path $PSScriptRoot '../tests/Test-WindowsPackage.ps1') -RunDirectory $run -BuildDirectory $build -BepInExZip $beZip *> $null
-    $message = 'QA Windows passed: real thumbnail and decoder boundaries, compiled package install/remove in a Steam fixture.'
+    $stage = 'package'
+    if (Test-Path -LiteralPath $PackageDirectory) { throw 'Package directory already exists.' }
+    $repo = Split-Path -Parent $PSScriptRoot
+    $packageFiles = @(
+        'Install-DDOptimizer.cmd', 'Uninstall-DDOptimizer.cmd', 'Measure-DDOptimizer.cmd',
+        'scripts/Setup.ps1', 'scripts/Install.ps1', 'scripts/Uninstall.ps1', 'scripts/Measure.ps1',
+        'scripts/Common.ps1', 'scripts/Deployment.ps1', 'scripts/Dependencies.psd1', 'scripts/LoaderFiles.json',
+        'tools/benchmark/Benchmark.ps1', 'tools/benchmark/Protocol.ps1'
+    )
+    foreach ($relative in $packageFiles) {
+        $destination = Join-Path $PackageDirectory $relative
+        [IO.Directory]::CreateDirectory((Split-Path -Parent $destination)) | Out-Null
+        [IO.File]::Copy((Join-Path $repo $relative), $destination, $false)
+    }
+    $packageBuild = Join-Path $PackageDirectory 'build'
+    [IO.Directory]::CreateDirectory($packageBuild) | Out-Null
+    foreach ($name in @('DDOptimizer.dll', 'build.json')) {
+        [IO.File]::Copy((Join-Path $build $name), (Join-Path $packageBuild $name), $false)
+    }
+    if ((Get-DDHash (Join-Path $packageBuild 'DDOptimizer.dll')) -cne $proof.PluginSHA256) {
+        throw 'Package plugin hash mismatch.'
+    }
+    $message = 'QA Windows passed: original hook boundaries, compiled package install/remove, and verified package files.'
     Write-Output $message
     if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $message -Encoding UTF8 }
 } catch {

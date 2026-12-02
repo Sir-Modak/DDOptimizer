@@ -48,7 +48,8 @@ jobs:
           $folder = 'ddqa-' + [guid]::NewGuid().ToString('N')
           $checkout = Join-Path $env:GITHUB_WORKSPACE $folder
           $report = Join-Path $env:RUNNER_TEMP $folder
-          if ((Test-Path -LiteralPath $checkout) -or (Test-Path -LiteralPath $report)) {
+          $package = Join-Path $env:GITHUB_WORKSPACE ($folder + '-package')
+          if ((Test-Path -LiteralPath $checkout) -or (Test-Path -LiteralPath $report) -or (Test-Path -LiteralPath $package)) {
             throw 'QA needs a new isolated checkout and report directory.'
           }
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_QA_CHECKOUT=' + $folder) -Encoding UTF8
@@ -71,12 +72,20 @@ jobs:
           $changes = @(git -C $checkout status --porcelain --untracked-files=all --ignored 2>$null)
           if ($LASTEXITCODE -ne 0 -or $changes.Count) { throw 'QA checkout is not clean.' }
           try {
-            & (Join-Path $checkout 'scripts/Windows-QA.ps1') -RunDirectory (Join-Path $env:RUNNER_TEMP $env:DD_QA_CHECKOUT)
+            & (Join-Path $checkout 'scripts/Windows-QA.ps1') -RunDirectory (Join-Path $env:RUNNER_TEMP $env:DD_QA_CHECKOUT) `
+              -PackageDirectory (Join-Path $env:GITHUB_WORKSPACE ($env:DD_QA_CHECKOUT + '-package'))
           } catch {
             $reason = $_.Exception.Message
             if ($reason -cmatch '^qa-[A-Za-z-]+(?: CS[0-9]{4}(?:, CS[0-9]{4})*)?$') { throw $reason }
             throw 'Windows QA aborted.'
           }
+      - name: Publish the verified test ZIP
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: DDOptimizer-0.2.0-test-win-x64
+          path: ${{ env.DD_QA_CHECKOUT }}-package
+          if-no-files-found: error
+          retention-days: 30
       - name: Remove only this job's isolated files
         if: always() && env.DD_QA_CHECKOUT != ''
         shell: powershell
@@ -95,8 +104,12 @@ jobs:
             }
             $directory.Delete()
           }
-          foreach ($parent in @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP)) {
-            $target = Join-Path $parent $name
+          $targets = @(
+            (Join-Path $env:GITHUB_WORKSPACE $name),
+            (Join-Path $env:RUNNER_TEMP $name),
+            (Join-Path $env:GITHUB_WORKSPACE ($name + '-package'))
+          )
+          foreach ($target in $targets) {
             $item = Get-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
             if ($item -and $item.PSIsContainer -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
               Remove-QATree $item
