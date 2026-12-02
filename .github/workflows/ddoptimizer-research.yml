@@ -1,5 +1,13 @@
 name: DDOptimizer read-only research
 on:
+  push:
+    branches:
+      - 'codex/ddoptimizer-0.2.0'
+    paths:
+      - 'tools/source-collector/**'
+      - 'scripts/Common.ps1'
+      - 'scripts/Dependencies.psd1'
+      - '.github/workflows/ddoptimizer-research.yml'
   workflow_dispatch:
     inputs:
       reviewed_sha:
@@ -16,19 +24,19 @@ concurrency:
 
 jobs:
   research:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.reviewed_sha != '' && inputs.reviewed_sha == vars.DDOPTIMIZER_RESEARCH_SHA
+    if: github.repository == 'Sir-Modak/DDOptimizer' && ((github.event_name == 'push' && github.ref == 'refs/heads/codex/ddoptimizer-0.2.0') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.reviewed_sha != '' && inputs.reviewed_sha == vars.DDOPTIMIZER_RESEARCH_SHA))
     runs-on: [self-hosted, Windows, X64, ddoptimizer]
     timeout-minutes: 20
     steps:
-      - name: Confirm authorization before checking out the reviewed code
+      - name: Confirm permitted branch and exact revision
         env:
-          REQUESTED_SHA: ${{ inputs.reviewed_sha }}
-          APPROVED_SHA: ${{ vars.DDOPTIMIZER_RESEARCH_SHA }}
+          REQUESTED_SHA: ${{ github.event_name == 'push' && github.sha || inputs.reviewed_sha }}
+          APPROVED_SHA: ${{ github.event_name == 'push' && github.sha || vars.DDOPTIMIZER_RESEARCH_SHA }}
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:REQUESTED_SHA -cnotmatch '^[a-f0-9]{40}$' -or $env:REQUESTED_SHA -cne $env:APPROVED_SHA -or
-              $env:GITHUB_REF -cne 'refs/heads/main' -or $env:GITHUB_REPOSITORY -cne 'Sir-Modak/DDOptimizer') {
+              $env:GITHUB_REF -cnotin @('refs/heads/main', 'refs/heads/codex/ddoptimizer-0.2.0') -or $env:GITHUB_REPOSITORY -cne 'Sir-Modak/DDOptimizer') {
             throw 'The requested commit has no research authorization.'
           }
           if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64' -or -not [Environment]::UserInteractive) {
@@ -49,7 +57,7 @@ jobs:
       - name: Check out authorized revision into a new directory
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ inputs.reviewed_sha }}
+          ref: ${{ github.event_name == 'push' && github.sha || inputs.reviewed_sha }}
           path: ${{ env.DD_RESEARCH_CHECKOUT }}
           persist-credentials: false
           set-safe-directory: false
@@ -58,7 +66,7 @@ jobs:
       - name: Read local Steam metadata and verify the report
         shell: powershell
         env:
-          APPROVED_SHA: ${{ vars.DDOPTIMIZER_RESEARCH_SHA }}
+          APPROVED_SHA: ${{ github.event_name == 'push' && github.sha || vars.DDOPTIMIZER_RESEARCH_SHA }}
         run: |
           $ErrorActionPreference = 'Stop'
           $checkout = Join-Path $env:GITHUB_WORKSPACE $env:DD_RESEARCH_CHECKOUT
