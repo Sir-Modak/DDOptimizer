@@ -204,6 +204,17 @@ internal sealed class PatchFixture
         if (!CatalogTexturePatch.Active || first.Current != replacement || replacement.Destroyed)
             throw new Exception("A preview borrowed by scene or inspector was evicted.");
 
+        var initiallyDisabled = Asset();
+        var laterRow = new TestRow { File = initiallyDisabled, isActiveAndEnabled = true };
+        CatalogTexturePatch.Attach(laterRow, initiallyDisabled);
+        CatalogTexturePatch.BeforeRefresh(initiallyDisabled);
+        var reloaded = Publish(initiallyDisabled);
+        CatalogTexturePatch.AttachSibling(laterRow);
+        Time.realtimeSinceStartup = 24;
+        CatalogTexturePatch.Tick();
+        if (reloaded.Destroyed || laterRow.Image.sprite != reloaded)
+            throw new Exception("A native reload lost a row created with video thumbnails disabled.");
+
         var wrong = new VideoPlayer { url = "old" };
         wrong.gameObject = new GameObject { AttachedComponent = wrong };
         first.Player = wrong.gameObject;

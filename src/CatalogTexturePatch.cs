@@ -35,7 +35,7 @@ internal static class CatalogTexturePatch
     {
         public readonly List<WeakReference> Rows = new List<WeakReference>();
         public readonly List<WeakReference> Inspectors = new List<WeakReference>();
-        public bool Deferred, Waiting, Escaped, RetryBlocked;
+        public bool Deferred, Waiting, Escaped, RetryBlocked, HasCatalogBinding;
         public float LastVisible;
         public Sprite Owned;
         public Lease Decoder;
@@ -312,7 +312,12 @@ internal static class CatalogTexturePatch
     {
         try
         {
-            if (__0 == null || !Assets.TryGetValue(__0, out var state)) return;
+            if (__0 == null || !prefab.DeclaringType.IsInstanceOfType(__0) ||
+                (!Active && !Assets.TryGetValue(__0, out _))) return;
+            // Bind even when the editor preference skipped constructor generation.
+            // A later native Refresh can publish into those original rows.
+            var state = Track(__0);
+            state.HasCatalogBinding = true;
             state.Rows.Add(new WeakReference(__instance));
             AttachSibling(__instance);
         }
@@ -480,7 +485,7 @@ internal static class CatalogTexturePatch
 
     private static void ReleaseOwned(Preview state, Sprite old, Sprite replacement)
     {
-        if (!Active || old == null || state.Escaped) return;
+        if (!Active || old == null || state.Escaped || !state.HasCatalogBinding) return;
         foreach (var reference in state.Rows)
             ReplaceRowSprite(reference.Target as Component, old, replacement);
         DestroyPair(old);
@@ -527,7 +532,7 @@ internal static class CatalogTexturePatch
                     state.LastVisible = now;
                     if (Pending < 2) TryRequest(owner, state);
                 }
-                else if (!state.Escaped && !state.Waiting && state.Decoder == null && state.Owned != null &&
+                else if (state.HasCatalogBinding && !state.Escaped && !state.Waiting && state.Decoder == null && state.Owned != null &&
                     state.Owned == CatalogThumbnail(owner) && now - state.LastVisible >= 5f)
                 {
                     var old = state.Owned;
@@ -708,7 +713,7 @@ internal static class CatalogTexturePatch
             if (state.Waiting && state.Decoder == null) QueuedCancelled++;
             EndWait(state);
             CancelDecoder(state);
-            if (Active && !state.Escaped && state.Owned != null && state.Owned == CatalogThumbnail(__instance))
+            if (Active && state.HasCatalogBinding && !state.Escaped && state.Owned != null && state.Owned == CatalogThumbnail(__instance))
             {
                 thumbnail.SetValue(__instance, defaultThumbnail.GetValue(__instance));
                 ReleaseOwned(state, state.Owned, CatalogThumbnail(__instance));
