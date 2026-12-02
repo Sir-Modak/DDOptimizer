@@ -20,8 +20,15 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Synthetic research tests failed.' }
     $analyzer = Build-DDResearchAnalyzer $dotnet $loader (Join-Path $work 'prod')
     # The production verifier must refuse synthetic evidence even when its schema is valid.
-    & $dotnet $analyzer verify $work *> $null
-    if ($LASTEXITCODE -ne 1) { throw 'Production verifier did not reject synthetic evidence.' }
+    $previousErrorPreference = $ErrorActionPreference
+    try {
+        # The negative case deliberately writes to stderr. Windows PowerShell 5.1 otherwise
+        # terminates on that native error before the asserted exit code can be checked.
+        $ErrorActionPreference = 'Continue'
+        & $dotnet $analyzer verify $work *> $null
+        $result = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $previousErrorPreference }
+    if ($result -ne 1) { throw 'Production verifier did not reject synthetic evidence.' }
     Write-Host 'PASS production entry point refuses fixture provenance.'
 } finally {
     $env:DOTNET_CLI_HOME = $originalCliHome
