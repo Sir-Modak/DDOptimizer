@@ -133,7 +133,7 @@ try {
                 $lines = @(0..16 | ForEach-Object {
                     $kind = if ($_ -eq 0) { 'start' } else { 'sample' }
                     $utc = $processStart.AddSeconds(5 * $_).ToString('O')
-                    "[Info: DD Optimizer] DDOPT02 $kind $utc $editorPid 0.2.0 $gameHash $pluginHash active 1 -1 4 8192 2048"
+                    "[Info: DD Optimizer] DDOPT03 $kind $utc $editorPid 0.2.0 $gameHash $pluginHash active 1 -1 4 0 59900"
                 })
                 @('C:/private path must not be copied') + $lines | Set-Content -LiteralPath $log
                 $markers = @(Read-DDMarkers $log)
@@ -145,6 +145,16 @@ try {
                 $markers[6].Patch = 'fallback'
                 Assert-Throws { Confirm-DDMarkers $markers $editorPid $processStart $begin $end $gameHash $pluginHash } '*patch or frame settings changed*'
                 $markers[6].Patch = 'active'
+                $capOnly = @($markers | ForEach-Object {
+                    $copy = $_.PSObject.Copy()
+                    $copy.Patch = 'disabled'
+                    $copy.CapApplied = $true
+                    $copy.Released = 0
+                    $copy
+                })
+                Assert-True (@(Confirm-DDMarkers $capOnly $editorPid $processStart $begin $end $gameHash $pluginHash 'FPS').Count -gt 1) 'FPS-only profile was rejected.'
+                Assert-Throws { Confirm-DDMarkers $capOnly $editorPid $processStart $begin $end $gameHash $pluginHash 'Combined' } '*patch or frame settings changed*'
+
             }
             $rows = @(1..12 | ForEach-Object {
                 @{ Seconds = 5 * $_; IntervalSeconds = 5; CPUPercent = $phaseNumber
@@ -153,7 +163,7 @@ try {
             })
             $file = Join-Path $work "$run-$phase.json"
             @{
-                Schema = 2; Phase = $phase; Run = $run; Scenario = 'synthetic'; ImportComplete = $true
+                Schema = 3; Phase = $phase; Run = $run; Scenario = 'synthetic'; Profile = 'Thumbnail'; ImportComplete = $true
                 SteamBuildId = '26266074'; GameSHA256 = $gameHash; Loader = 'Pinned'
                 PluginSHA256 = if ($phase -eq 'B') { $pluginHash } else { 'unavailable' }
                 EditorPid = $editorPid; ProcessStartUtc = $processStart.ToString('O'); BeginUtc = $begin.ToString('O'); EndUtc = $end.ToString('O')

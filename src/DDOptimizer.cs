@@ -23,13 +23,17 @@ public sealed class DDOptimizer : BaseUnityPlugin
     private int pid, previousFps, previousVsync, appliedFps;
     private string pluginHash, gameHash, patchState = "disabled";
     private float nextReport;
+    private readonly Stopwatch frameTimer = Stopwatch.StartNew();
+    private double lastFrameTime;
+    private int lastFrameCount;
 
     private void Awake()
     {
         bool enabled = Config.Bind("General", "Enabled", true, "Enable optimizations.").Value;
-        bool previews = Config.Bind("Thumbnails", "Enabled", false, "Experimental video previews. Enable only after reviewing the local IL and lifetime.").Value;
-        string frameHash = Config.Bind("Thumbnails", "ReviewedProcessFrameSHA256", "", "SHA256 of locally reviewed ProcessFrame IL bytes.").Value;
-        int edge = Math.Max(128, Math.Min(1024, Config.Bind("Thumbnails", "MaxEdge", 384, "Maximum video preview edge.").Value));
+        bool previews = Config.Bind("Thumbnails", "ExperimentalReleaseCpuCopy", false,
+            "Release the CPU copy of large video previews. Enable only for validated workloads without CPU texture reads.").Value;
+        int edge = Math.Max(128, Math.Min(4096, Config.Bind("Thumbnails", "MinimumEdgeToReleaseCpuCopy", 512,
+            "Minimum long edge of a video preview eligible for CPU-copy release.").Value));
         int fps = Config.Bind("Performance", "MaxFPS", 60, "FPS cap when VSync is off. Set 0 to disable.").Value;
         bool overrideVsync = Config.Bind("Performance", "OverrideVSync", false, "Opt in to replacing VSync with the FPS cap.").Value;
         report = Config.Bind("Diagnostics", "Enabled", false, "Write structured local benchmark markers.").Value;
@@ -55,7 +59,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
                 harmony = new Harmony(Id);
                 try
                 {
-                    ThumbnailPatch.Install(harmony, game, frameHash, edge, Thread.CurrentThread.ManagedThreadId);
+                    ThumbnailPatch.Install(harmony, game, edge, Thread.CurrentThread.ManagedThreadId);
                     patchState = "active";
                 }
                 catch (Exception)
@@ -98,7 +102,9 @@ public sealed class DDOptimizer : BaseUnityPlugin
             Logger.LogInfo("Video preview patch: " + patchState);
             if (report && pluginHash != null && gameHash != null && pid > 0)
             {
-                WriteMarker("start");
+                lastFrameCount = Time.frameCount;
+                lastFrameTime = frameTimer.Elapsed.TotalSeconds;
+                WriteMarker("start", -1);
                 nextReport = Time.realtimeSinceStartup + 5f;
             }
             else report = false;
@@ -109,17 +115,24 @@ public sealed class DDOptimizer : BaseUnityPlugin
     {
         if (!report || Time.realtimeSinceStartup < nextReport) return;
         nextReport = Time.realtimeSinceStartup + 5f;
-        WriteMarker("sample");
+        double now = frameTimer.Elapsed.TotalSeconds;
+        int frames = Time.frameCount;
+        int fps = now > lastFrameTime && frames >= lastFrameCount
+            ? (int)Math.Min(1000000, Math.Round(1000 * (frames - lastFrameCount) / (now - lastFrameTime))) : -1;
+        lastFrameCount = frames;
+        lastFrameTime = now;
+        WriteMarker("sample", fps);
     }
 
-    private void WriteMarker(string kind)
+    private void WriteMarker(string kind, int measuredFpsMilli)
     {
         Logger.LogInfo(String.Format(CultureInfo.InvariantCulture,
-            "DDOPT02 {0} {1:O} {2} {3} {4} {5} {6} {7} {8} {9} {10} {11}",
+            "DDOPT03 {0} {1:O} {2} {3} {4} {5} {6} {7} {8} {9} {10} {11}",
             kind, DateTime.UtcNow, pid, Version, gameHash, pluginHash,
             patchState == "active" && !ThumbnailPatch.IsEnabled ? "fallback" : patchState,
-            QualitySettings.vSyncCount, Application.targetFrameRate, ThumbnailPatch.Committed,
-            ThumbnailPatch.SourceBytes, ThumbnailPatch.PreviewBytes));
+            QualitySettings.vSyncCount, Application.targetFrameRate, ThumbnailPatch.Released,
+            fpsChanged && Application.targetFrameRate == appliedFps && QualitySettings.vSyncCount == 0 ? 1 : 0,
+            measuredFpsMilli));
     }
 
     private void RemovePatch()

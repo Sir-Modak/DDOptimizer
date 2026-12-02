@@ -10,6 +10,16 @@
 - `LoadedVideoUrl.Dispose(Boolean)` имеет 107 байт и SHA256 IL `792A034FC9243C2CC55C67C44C4D211973ACFCA09F382EC49459B24EA16EC10C`. В `IL_005E` `DestroyImmediate` получает Sprite, прочитанный из поля `thumbnail`. Явного уничтожения его Texture2D нет. Перезапись поля в `ProcessFrame` также не освобождает прежнюю пару.
 - Семь прямых обращений к `get_Thumbnail` ведут в `PropVideo.ShowFirstFramePlaceholder`, `HoverMouseMenu.SetOverlay`, `BasePropInspector.Bind`, `DragableLoadedFile.OnRefresh` и `LoadedFilesVisualizer.CreateDragable`. Сцена привязывает тот же Sprite к `SpriteRenderer`, передаёт габариты текстуры в `ApplySpawnAspect` и вызывает `FitFirstFrameToVideoQuad`. Скрытие первого кадра вызывает `SetActive` без сброса Sprite. Инспектор и каталог привязывают Sprite к `Image`. Создание элемента каталога инстанцирует префаб, вставляет его в панель и создаёт связи поиска и перетаскивания. `OnRefresh` обновляет два изображения и синхронно перестраивает родительский layout.
 
+## Уточнение по каталогу, статике и AVPro
+
+Второй [отчёт](46907922994.json) добавил разбор до 31 метода. SHA256 отчёта `2FDC86AC9BFD6603B0E7B487BB5F3712FB53E936EEF610EFEE92F9762B779C45`. [Windows job](https://github.com/Sir-Modak/DDOptimizer/actions/runs/46907922994)
+
+- `OnPrepareCompleted` вызывает `VideoPlayer.Pause`. При готовом кадре `ProcessFrame` публикует Sprite и возвращает Unity-плеер в пул. Наличие общей логики остановки декодера внутри AVPro этот путь не подтверждает.
+- `OnLoadedFileCreated` вызывает `CreateDragable` по семи статическим путям. `SetupDragable` инстанцирует ещё один объект и привязывает Sprite к `Image`. `set_LoadedFile` снимает и добавляет обработчик `OnRefresh`. Панель выбирает родителя элементов по тегу. Цепочка объясняет раннее создание объектов и перестройку layout; стоимость этих операций в реальном импорте пока не измерена.
+- `FileHandler.DownscaleTexture` берёт временный RenderTexture, выполняет Blit, ReadPixels и Apply для новой текстуры, освобождает временный RT и на одном пути вызывает Destroy для входной Texture2D. Прямых статических ссылок на этот метод не найдено. Избранный вход `OpenFileHandler.HandleImageLoading` отсутствует под таким именем. Включать модуль статических изображений по этой карте рано.
+- `PropVideo.BeginOpenMedia` показывает сценический первый кадр и открывает AVPro. `OnVideoReady` берёт реальные размеры и текстуру AVPro, затем скрывает первый кадр. `PropVideo.OnDestroy` снимает обработчик AVPro, но в этом теле нет прямого вызова `CloseMedia`. Владение объектом, его дочерние компоненты и нативный декодер требуют отдельного наблюдения.
+- В подробной выборке не найдено прямых CPU-чтений текстуры или выставления порога альфа-тестирования. Метаданные префабов и динамические вызовы остаются вне этого вывода. Патч смены читаемости остаётся явным opt-in.
+
 ## Выбор вмешательства и границы
 
 | Кандидат | Решение | Как проверяется |

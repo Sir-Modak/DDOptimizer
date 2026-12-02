@@ -23,13 +23,20 @@ namespace UnityEngine
     }
     public class Texture2D : Texture
     {
-        public Texture2D(int w, int h, TextureFormat format, bool mipmaps) { }
+        public bool isReadable = true;
+        public bool FailApply;
+        public Texture2D(int w, int h, TextureFormat format, bool mipmaps) { width = w; height = h; }
         public void ReadPixels(Rect rect, int x, int y, bool mipmaps) { }
-        public void Apply(bool mipmaps, bool unreadable) { }
+        public void Apply(bool mipmaps, bool unreadable)
+        {
+            if (FailApply) throw new InvalidOperationException("synthetic Apply failure");
+            if (unreadable) isReadable = false;
+        }
     }
     public class Sprite : Object
     {
-        public static Sprite Create(Texture2D texture, Rect rect, Vector2 pivot, float pixels, uint extrude, SpriteMeshType mesh) { return null; }
+        public Texture2D texture;
+        public static Sprite Create(Texture2D texture, Rect rect, Vector2 pivot) { return new Sprite { texture = texture }; }
     }
     public struct Rect { public Rect(float x, float y, float w, float h) { } }
     public struct Vector2 { public Vector2(float x, float y) { } }
@@ -39,7 +46,11 @@ namespace UnityEngine
     public enum SpriteMeshType { FullRect }
     public static class Graphics { public static void Blit(Texture source, RenderTexture target) { } }
     public static class Application { public static int targetFrameRate; }
-    public static class Time { public static float realtimeSinceStartup; }
+    public static class Time
+    {
+        public static float realtimeSinceStartup;
+        public static int frameCount;
+    }
     public static class QualitySettings { public static int vSyncCount; }
     public static class Mathf
     {

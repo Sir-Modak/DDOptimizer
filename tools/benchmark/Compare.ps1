@@ -23,6 +23,7 @@ $observed = @()
 $intervals = @()
 $baselineLoader = $null
 $modHash = $null
+$settingsByArm = @{}
 $metrics = @('CPUPercent', 'RAMPrivateMiB', 'WorkingSetMiB', 'GPUDedicatedMiB', 'GPUSharedMiB')
 $runs = @(foreach ($group in $groups) {
     $a1 = @($group.Group | Where-Object Phase -eq 'A1')
@@ -36,15 +37,24 @@ $runs = @(foreach ($group in $groups) {
         $begin = Convert-DDUtc $r.BeginUtc
         $end = Convert-DDUtc $r.EndUtc
         $session = "$($r.EditorPid)/$($start.Ticks)"
-        if ($r.Schema -ne 2 -or $r.ImportComplete -ne $true -or $end -lt $begin.AddSeconds(60) -or
+        if ($r.Schema -ne 3 -or $r.Profile -notin @('Thumbnail', 'FPS', 'Combined') -or $r.Profile -ne $first.Profile -or $r.ImportComplete -ne $true -or $end -lt $begin.AddSeconds(60) -or
             $start -gt $begin -or ($previousEnd -and $start -le $previousEnd) -or $session -in $observed -or
             @($intervals | Where-Object { $start -le $_.End -and $end -ge $_.Start }).Count -or
             $r.Samples.Count -ne 12 -or $r.Samples[-1].Seconds -lt 60 -or
             @($r.Samples | Where-Object { $_.IntervalSeconds -lt 3 -or $_.IntervalSeconds -gt 8 }).Count -or
             $r.Scenario -ne $first.Scenario -or $r.GameSHA256 -ne $first.GameSHA256 -or $r.SteamBuildId -ne $first.SteamBuildId -or
-            $r.LogicalProcessors -ne $first.LogicalProcessors -or $r.VSync -ne $first.VSync -or $r.TargetFPS -ne $first.TargetFPS) {
+            $r.LogicalProcessors -ne $first.LogicalProcessors) {
             throw 'Reports are not independent, complete, and comparable.'
         }
+        foreach ($field in @('Images', 'Videos', 'AssetMiB', 'Width', 'Height', 'Displays')) {
+            if ($r.Workload.$field -ne $first.Workload.$field) { throw 'Workload properties differed between reports.' }
+        }
+        $arm = if ($r.Phase -eq 'B' -and $r.Profile -ne 'Thumbnail') { 'optimizer' } else { 'control' }
+        $settings = "$($r.VSync)/$($r.TargetFPS)"
+        if ($settingsByArm.ContainsKey($arm) -and $settingsByArm[$arm] -ne $settings) {
+            throw 'Frame settings varied between reports in the same arm.'
+        }
+        $settingsByArm[$arm] = $settings
         $observed += $session
         $intervals += @{ Start = $start; End = $end }
         $previousEnd = $end
@@ -53,7 +63,7 @@ $runs = @(foreach ($group in $groups) {
                 ($modHash -and $r.PluginSHA256 -ne $modHash)) { throw 'Inconsistent plugin build or evidence.' }
             $modHash = $r.PluginSHA256
             foreach ($marker in $r.Markers) { $marker.Utc = Convert-DDUtc $marker.Utc }
-            $confirmed = @(Confirm-DDMarkers $r.Markers $r.EditorPid $start $begin $end $r.GameSHA256 $modHash)
+            $confirmed = @(Confirm-DDMarkers $r.Markers $r.EditorPid $start $begin $end $r.GameSHA256 $modHash $r.Profile)
             if ($confirmed[-1].VSync -ne $r.VSync -or $confirmed[-1].TargetFPS -ne $r.TargetFPS) {
                 throw 'Frame settings do not match the confirmed measurement.'
             }
@@ -80,7 +90,9 @@ $runs = @(foreach ($group in $groups) {
             else { [math]::Round($phases.B.Median - (($phases.A1.Median + $phases.A2.Median) / 2), 3) }
         $byMetric[$metric] = @{ Phases = $phases; BMinusMeanOfBaselineMedians = $delta }
     }
-    @{ Run = $a1[0].Run; Metrics = $byMetric }
+    @{ Run = $a1[0].Run; Metrics = $byMetric; Workload = $first.Workload; Phases = @($run | ForEach-Object {
+        @{ Phase = $_.Phase; ImportSeconds = $_.Workload.ImportSeconds; ObservedFPS = $_.ObservedFPS }
+    }) }
 })
 $summary = [ordered]@{}
 foreach ($metric in $metrics) {
@@ -91,7 +103,7 @@ foreach ($metric in $metrics) {
     } else { 'unavailable' }
 }
 [ordered]@{
-    Schema = 2; Scenario = $first.Scenario; GameSHA256 = $first.GameSHA256; PluginSHA256 = $modHash
-    BaselineLoader = $baselineLoader; ModifiedLoader = 'Pinned'; VSync = $first.VSync; TargetFPS = $first.TargetFPS
+    Schema = 3; Scenario = $first.Scenario; Profile = $first.Profile; GameSHA256 = $first.GameSHA256; PluginSHA256 = $modHash
+    BaselineLoader = $baselineLoader; ModifiedLoader = 'Pinned'; SettingsByArm = $settingsByArm
     Runs = $runs; Summary = $summary
 } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $Output -Encoding UTF8

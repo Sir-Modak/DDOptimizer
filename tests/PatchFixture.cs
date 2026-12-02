@@ -3,62 +3,81 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Threading;
 using HarmonyLib;
 using UnityEngine;
 
 internal sealed class PatchFixture
 {
-    // A real FieldInfo gives the fixture the same metadata shape as the transpiler.
     public Sprite Thumbnail = null;
 
     private static void Main()
     {
         FieldInfo target = typeof(PatchFixture).GetField(nameof(Thumbnail));
-        typeof(ThumbnailPatch).GetField("thumbnail", BindingFlags.NonPublic | BindingFlags.Static).SetValue(null, target);
+        Set("thumbnail", target);
+        var generator = new DynamicMethod("process_frame_fixture", typeof(void), Type.EmptyTypes).GetILGenerator();
+        Label internalTarget = generator.DefineLabel();
+        var valid = Frame(target, internalTarget);
+        CodeInstruction[] patched = ThumbnailPatch.Transpile(valid).ToArray();
+        if (patched.Length != valid.Count + 1 || !patched.Take(7).SequenceEqual(valid.Take(7)) ||
+            ((MethodInfo)patched[7].operand).Name != nameof(ThumbnailPatch.ReleaseCpuCopy) ||
+            !patched.Skip(8).SequenceEqual(valid.Skip(7)))
+            throw new Exception("Narrow publication hook changed original instructions or branches.");
 
-        var valid = Frame(target);
-        var output = ThumbnailPatch.Transpile(valid, Generator()).ToArray();
-        if (output.Length != valid.Count + 8 || output[4].opcode != OpCodes.Brfalse ||
-            !output[8].labels.Contains((Label)output[4].operand) ||
-            !output[10].labels.Contains((Label)output[7].operand) || output[11].opcode != OpCodes.Ret)
-            throw new Exception("Original fallback or assignment jump was not retained.");
+        var outside = Frame(target, internalTarget);
+        outside[7].labels.Add(generator.DefineLabel());
+        Reject(outside);
+        var wrongCreation = Frame(target, internalTarget);
+        wrongCreation[6] = new CodeInstruction(OpCodes.Nop);
+        Reject(wrongCreation);
+        var duplicate = Frame(target, internalTarget);
+        duplicate.Insert(8, new CodeInstruction(OpCodes.Stfld, target));
+        Reject(duplicate);
 
-        var branch = Frame(target);
-        branch.Insert(1, new CodeInstruction(OpCodes.Br, Generator().DefineLabel()));
-        MustReject(branch);
-        var reusedLocal = Frame(target);
-        reusedLocal.Insert(1, new CodeInstruction(OpCodes.Stloc_0));
-        reusedLocal.Insert(4, new CodeInstruction(OpCodes.Ldloc_0));
-        MustReject(reusedLocal);
-        var duplicate = Frame(target);
-        duplicate.Insert(3, new CodeInstruction(OpCodes.Stfld, target));
-        MustReject(duplicate);
-
-        ThumbnailPatch.Disable();
-        Sprite sprite;
-        if (ThumbnailPatch.TryCreate(new PatchFixture(), null, out sprite) || sprite != null)
-            throw new Exception("Disabled patch did not use the fallback.");
-        Console.WriteLine("PASS synthetic IL guards and disabled fallback.");
+        Set("minimumEdge", 512);
+        Set("mainThread", Thread.CurrentThread.ManagedThreadId);
+        Sprite clip = Sprite.Create(new Texture2D(640, 480, TextureFormat.RGBA32, false), default(Rect), default(Vector2));
+        if (ThumbnailPatch.ReleaseCpuCopy(clip) != clip || !clip.texture.isReadable)
+            throw new Exception("Disabled patch changed the sprite.");
+        Set("enabled", true);
+        Sprite small = Sprite.Create(new Texture2D(384, 200, TextureFormat.RGBA32, false), default(Rect), default(Vector2));
+        if (ThumbnailPatch.ReleaseCpuCopy(small) != small || !small.texture.isReadable)
+            throw new Exception("Below-threshold sprite changed.");
+        Texture2D original = clip.texture;
+        if (ThumbnailPatch.ReleaseCpuCopy(clip) != clip || clip.texture != original || original.isReadable ||
+            clip.texture.width != 640 || clip.texture.height != 480 || ThumbnailPatch.Released != 1)
+            throw new Exception("Publication did not preserve the original texture or failed to release its CPU copy.");
+        clip.texture.isReadable = true;
+        clip.texture.FailApply = true;
+        if (ThumbnailPatch.ReleaseCpuCopy(clip) != clip || !clip.texture.isReadable ||
+            ThumbnailPatch.IsEnabled || ThumbnailPatch.Released != 1)
+            throw new Exception("CPU release exception did not preserve fallback.");
+        Console.WriteLine("PASS synthetic publication guards, unchanged geometry, CPU-copy release and ordinary fallback.");
     }
 
-    private static ILGenerator Generator()
+    private static void Set(string name, object value)
     {
-        return new DynamicMethod("process_frame_fixture", typeof(void), Type.EmptyTypes).GetILGenerator();
+        typeof(ThumbnailPatch).GetField(name, BindingFlags.NonPublic | BindingFlags.Static).SetValue(null, value);
     }
 
-    private static List<CodeInstruction> Frame(FieldInfo field)
+    private static List<CodeInstruction> Frame(FieldInfo field, Label branch)
     {
+        var entry = new CodeInstruction(OpCodes.Ldarg_0);
+        entry.labels.Add(branch);
         return new List<CodeInstruction>
         {
-            new CodeInstruction(OpCodes.Ldarg_1), new CodeInstruction(OpCodes.Ldnull),
+            new CodeInstruction(OpCodes.Ldc_I4_0), new CodeInstruction(OpCodes.Brfalse_S, branch),
+            entry, new CodeInstruction(OpCodes.Ldloc_0), new CodeInstruction(OpCodes.Ldloc_1),
+            new CodeInstruction(OpCodes.Ldloc_2),
+            new CodeInstruction(OpCodes.Call, typeof(Sprite).GetMethod("Create", new[] { typeof(Texture2D), typeof(Rect), typeof(Vector2) })),
             new CodeInstruction(OpCodes.Stfld, field), new CodeInstruction(OpCodes.Ret)
         };
     }
 
-    private static void MustReject(List<CodeInstruction> instructions)
+    private static void Reject(List<CodeInstruction> instructions)
     {
-        try { ThumbnailPatch.Transpile(instructions, Generator()).ToArray(); }
+        try { ThumbnailPatch.Transpile(instructions).ToArray(); }
         catch (InvalidOperationException) { return; }
-        throw new Exception("A bad IL shape was accepted.");
+        throw new Exception("An invalid publication boundary was accepted.");
     }
 }

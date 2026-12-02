@@ -15,18 +15,27 @@ B (с проверенным патчем 0.2.0) и A2 (снова без пла
 редактором с BepInEx и 0.2.0. Существующую альфу используйте для отдельной
 исторической серии. У неё отсутствуют метки процесса протокола 0.2.0.
 
-В конфигурации B включите [Diagnostics] Enabled. Для замера B куратор
-включает [Thumbnails] Enabled, указывает проверенный ReviewedProcessFrameSHA256
-и перезапускает редактор. Сценарий должен создать хотя бы одну уменьшенную
-видеоминиатюру до начала сбора. Для фаз A настройки VSync/FPS подтверждает
-оператор. Для B сборщик проверяет заявленные настройки по меткам плагина.
-TargetFPS означает настройку Unity, а не наблюдавшуюся частоту кадров.
+В конфигурации B включите [Diagnostics] Enabled. Используйте отдельную
+серию для каждого профиля:
+  Thumbnail: ExperimentalReleaseCpuCopy=true, MaxFPS=0.
+  FPS: ExperimentalReleaseCpuCopy=false, MaxFPS задаёт активный предел.
+  Combined: активны оба механизма.
+Профили Thumbnail и Combined требуют хотя бы одного освобождения CPU-копии
+до начала сбора. Для FPS и Combined задайте фактический VSync и TargetFPS
+отдельно для A и B. По умолчанию мод сохраняет VSync, поэтому в профиле с
+ограничением кадра требуется выключенный VSync или проверенное явное изменение.
+TargetFPS означает настройку Unity. ObservedFPS в B рассчитан по кадрам Unity
+за интервалы телеметрии. В A такого измерения нет. Когда нет значения, отчёт
+использует unavailable.
 
 Пример из корня репозитория после завершения импорта:
 
-  .\tools\benchmark\Benchmark.ps1 -Phase A1 -Run 1 -Scenario catalog -VSync 1 -TargetFPS -1 -ImportComplete
+  .\tools\benchmark\Benchmark.ps1 -Phase A1 -Run 1 -Scenario catalog -Profile Thumbnail -VSync 1 -TargetFPS -1 -ImportComplete
 
 Используйте B и A2 для остальных фаз, Run 2 и Run 3 для следующих повторов.
+Можно передать число изображений и видео, объём, разрешение, число дисплеев
+и время импорта через -ImageCount, -VideoCount, -AssetMiB, -Width, -Height,
+-DisplayCount и -ImportSeconds. Файлы ассетов сборщик не открывает.
 Сборщик пишет 12 внешних сэмплов за 60 секунд. CPU нормирован на логические
 процессоры. RAM берётся из процесса Windows, GPU из WDDM-счётчиков по PID.
 Отсутствующие показатели имеют значение unavailable. Замер B проверяет
@@ -36,7 +45,7 @@ PID, время запуска, версию, хеши, активность и 
 
 Свести отчёты из одной серии:
 
-  $runs = (Get-ChildItem .\artifacts\benchmark\catalog-*.json).FullName
+  $runs = (Get-ChildItem .\artifacts\benchmark\catalog-Thumbnail-*.json).FullName
   .\tools\benchmark\Compare.ps1 -Report $runs -Output .\artifacts\catalog-summary.json
 
 Сводка показывает медиану и размах каждой фазы, а также медиану и размах

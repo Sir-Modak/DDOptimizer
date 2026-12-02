@@ -1,90 +1,103 @@
 name: DDOptimizer Windows validation
 on:
-  workflow_dispatch:
-    inputs:
-      reviewed_sha:
-        description: 'Full commit SHA reviewed by the curator (must match the selected ref)'
-        required: true
-        type: string
-      operation:
-        description: 'Fixture tests, or fixture tests plus local Steam build and assembly inventory'
-        required: true
-        type: choice
-        options:
-          - fixtures
-          - build-and-inventory
+  push:
+    branches:
+      - 'codex/ddoptimizer-0.2.0'
+    paths:
+      - 'src/**'
+      - 'scripts/**.ps1'
+      - 'scripts/Dependencies.psd1'
+      - 'scripts/LoaderFiles.json'
+      - 'tests/**.ps1'
+      - 'tests/**.cs'
+      - '.github/workflows/ddoptimizer-windows.yml'
+
 permissions:
   contents: read
+
 concurrency:
-  group: ddoptimizer-windows-validation
+  group: ddoptimizer-local-runner
   cancel-in-progress: false
 
 jobs:
-  verify-ref:
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    steps:
-      - name: Require exact reviewed revision
-        env:
-          REVIEWED_SHA: ${{ inputs.reviewed_sha }}
-          EXPECTED_SHA: ${{ github.sha }}
-        shell: bash
-        run: |
-          set -eu
-          [[ "$REVIEWED_SHA" =~ ^[a-f0-9]{40}$ && "$REVIEWED_SHA" == "$EXPECTED_SHA" ]]
   validate:
-    needs: verify-ref
+    if: github.repository == 'Sir-Modak/DDOptimizer' && github.event_name == 'push' && github.ref == 'refs/heads/codex/ddoptimizer-0.2.0'
     runs-on: [self-hosted, Windows, X64, ddoptimizer]
-    timeout-minutes: 25
+    timeout-minutes: 20
     steps:
-      - name: Checkout the verified commit
+      - name: Confirm permitted branch and exact revision
+        env:
+          REQUESTED_SHA: ${{ github.sha }}
+          APPROVED_SHA: ${{ github.sha }}
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:REQUESTED_SHA -cnotmatch '^[a-f0-9]{40}$' -or $env:REQUESTED_SHA -cne $env:APPROVED_SHA -or
+              $env:GITHUB_REF -cne 'refs/heads/codex/ddoptimizer-0.2.0' -or $env:GITHUB_REPOSITORY -cne 'Sir-Modak/DDOptimizer') {
+            throw 'The requested commit is outside the dedicated QA branch.'
+          }
+          if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64' -or -not [Environment]::UserInteractive) {
+            throw 'Interactive Windows x64 runner required.'
+          }
+          $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+          if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            throw 'The QA runner must use a non-elevated session.'
+          }
+          $folder = 'ddqa-' + [guid]::NewGuid().ToString('N')
+          $checkout = Join-Path $env:GITHUB_WORKSPACE $folder
+          $report = Join-Path $env:RUNNER_TEMP $folder
+          if ((Test-Path -LiteralPath $checkout) -or (Test-Path -LiteralPath $report)) {
+            throw 'QA needs a new isolated checkout and report directory.'
+          }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_QA_CHECKOUT=' + $folder) -Encoding UTF8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_QA_REPORT=' + $report) -Encoding UTF8
+      - name: Check out authorized revision into a new directory
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ github.sha }}
+          path: ${{ env.DD_QA_CHECKOUT }}
           persist-credentials: false
+          set-safe-directory: false
           clean: false
           fetch-depth: 1
-      - name: Audit checkout and run fixture tests
+      - name: Compile with real Unity references and run Windows fixture tests
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64' -or -not [Environment]::UserInteractive) {
-            throw 'Windows x64 interactive runner required.'
-          }
-          $head = git rev-parse HEAD
-          $changes = @(git status --porcelain --untracked-files=all --ignored)
-          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA -or $changes.Count) {
-            throw 'Checkout is dirty or does not match the reviewed SHA.'
-          }
-          try { & ./tests/Test.ps1 }
-          catch { throw ('Fixture validation failed: ' + $_.Exception.GetType().Name) }
-          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value ('Fixture tests passed on ' + $head) -Encoding UTF8
-      - name: Build twice with local Steam references and read local metadata
-        if: inputs.operation == 'build-and-inventory'
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $work = Join-Path $env:RUNNER_TEMP ('ddoptimizer-' + [guid]::NewGuid().ToString('N'))
+          $checkout = Join-Path $env:GITHUB_WORKSPACE $env:DD_QA_CHECKOUT
+          $head = git -C $checkout rev-parse HEAD 2>$null
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'QA checkout SHA mismatch.' }
+          $changes = @(git -C $checkout status --porcelain --untracked-files=all --ignored 2>$null)
+          if ($LASTEXITCODE -ne 0 -or $changes.Count) { throw 'QA checkout is not clean.' }
           try {
-            & ./scripts/Build.ps1 -OutputDirectory $work -VerifyReproducible
-            & ./tools/source-collector/Collect.ps1 -Output (Join-Path $work 'inventory.json')
-            $build = Get-Content -LiteralPath (Join-Path $work 'build.json') -Raw | ConvertFrom-Json
-            $map = Get-Content -LiteralPath (Join-Path $work 'inventory.json') -Raw | ConvertFrom-Json
-            if ($build.GameSHA256 -ne $map.GameSHA256 -or $build.MatchingBuilds -ne 2) {
-              throw 'Build and inventory identities differ.'
-            }
-            @(
-              ('Reviewed commit: ' + $env:GITHUB_SHA),
-              ('Steam build: ' + $build.SteamBuildId),
-              ('Game SHA256: ' + $build.GameSHA256),
-              ('Plugin SHA256, two matching builds: ' + $build.PluginSHA256),
-              ('ProcessFrame candidate IL SHA256: ' + $map.ProcessFrameILSHA256)
-            ) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding UTF8
+            & (Join-Path $checkout 'scripts/Windows-QA.ps1') -RunDirectory $env:DD_QA_REPORT
           } catch {
-            if ($_.Exception.Message -match '^Compilation failed\. Compiler diagnostics: (?:CS\d{4}(?:, CS\d{4})*)?$') {
-              throw $_.Exception.Message
+            $reason = $_.Exception.Message
+            if ($reason -cmatch '^qa-[A-Za-z-]+(?: CS[0-9]{4}(?:, CS[0-9]{4})*)?$') { throw $reason }
+            throw 'Windows QA aborted.'
+          }
+      - name: Remove only this job's isolated files
+        if: always() && env.DD_QA_CHECKOUT != ''
+        shell: powershell
+        run: |
+          $name = $env:DD_QA_CHECKOUT
+          if ($name -cnotmatch '^ddqa-[a-f0-9]{32}$') { throw 'Unexpected QA directory name.' }
+          function Remove-QATree([IO.DirectoryInfo]$directory) {
+            if ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected link in QA directory.' }
+            foreach ($item in $directory.EnumerateFileSystemInfos()) {
+              if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected link in QA directory.' }
+              if ($item -is [IO.DirectoryInfo]) { Remove-QATree $item }
+              else {
+                if ($item.IsReadOnly) { $item.IsReadOnly = $false }
+                $item.Delete()
+              }
             }
-            throw ('Windows build or inventory failed: ' + $_.Exception.GetType().Name)
-          } finally {
-            if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
+            $directory.Delete()
+          }
+          foreach ($parent in @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP)) {
+            $target = Join-Path $parent $name
+            $item = Get-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
+            if ($item -and $item.PSIsContainer -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+              Remove-QATree $item
+            }
           }

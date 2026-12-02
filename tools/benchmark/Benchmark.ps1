@@ -6,6 +6,14 @@ param(
     [Parameter(Mandatory)][ValidateRange(0, 4)][int]$VSync,
     [Parameter(Mandatory)][ValidateRange(-1, 1000)][int]$TargetFPS,
     [Parameter(Mandatory)][switch]$ImportComplete,
+    [ValidateRange(0, 100000)][int]$ImageCount,
+    [ValidateRange(0, 100000)][int]$VideoCount,
+    [ValidateRange(0, 1000000)][double]$AssetMiB,
+    [ValidateRange(0, 16384)][int]$Width,
+    [ValidateRange(0, 16384)][int]$Height,
+    [ValidateRange(0, 16)][int]$DisplayCount,
+    [ValidateRange(0, 86400)][double]$ImportSeconds,
+    [ValidateSet('Thumbnail', 'FPS', 'Combined')][string]$Profile = 'Thumbnail',
     [string]$GameRoot,
     [string]$OutputDirectory = (Join-Path $PSScriptRoot '../../artifacts/benchmark')
 )
@@ -80,7 +88,7 @@ try {
             if (@($records | Where-Object { $_.EditorPid -eq $editorPid -and $_.Utc -ge $end }).Count) { break }
             Start-Sleep -Seconds 1
         }
-        $markers = @(Confirm-DDMarkers $records $editorPid $processStart $begin $end $installation.GameHash $pluginHash)
+        $markers = @(Confirm-DDMarkers $records $editorPid $processStart $begin $end $installation.GameHash $pluginHash $Profile)
         if ($markers[-1].VSync -ne $VSync -or $markers[-1].TargetFPS -ne $TargetFPS) { throw 'Confirmed plugin settings differ from requested baseline settings.' }
     }
     $p.Refresh()
@@ -90,15 +98,25 @@ try {
     if (($Phase -eq 'B' -and (Get-DDHash $plugin) -ne $pluginHash) -or
         ($Phase -ne 'B' -and (Test-Path -LiteralPath $plugin))) { throw 'Plugin state changed during sampling.' }
     $report = [ordered]@{
-        Schema = 2; Phase = $Phase; Run = $Run; Scenario = $Scenario; ImportComplete = $true
+        Schema = 3; Phase = $Phase; Run = $Run; Scenario = $Scenario; Profile = $Profile; ImportComplete = $true
         SteamBuildId = $installation.BuildId; GameSHA256 = $installation.GameHash; Loader = $loader; PluginSHA256 = $pluginHash
         EditorPid = $editorPid; ProcessStartUtc = $processStart.ToString('O'); BeginUtc = $begin.ToString('O'); EndUtc = $end.ToString('O')
         LogicalProcessors = [Environment]::ProcessorCount; VSync = $VSync; TargetFPS = $TargetFPS
         SettingsEvidence = if ($Phase -eq 'B') { 'plugin' } else { 'operator' }
         GPUStatus = $gpuStatus; Samples = $samples; Markers = $markers
+        Workload = [ordered]@{
+            Images = if ($PSBoundParameters.ContainsKey('ImageCount')) { $ImageCount } else { 'unavailable' }
+            Videos = if ($PSBoundParameters.ContainsKey('VideoCount')) { $VideoCount } else { 'unavailable' }
+            AssetMiB = if ($AssetMiB) { $AssetMiB } else { 'unavailable' }
+            Width = if ($Width) { $Width } else { 'unavailable' }
+            Height = if ($Height) { $Height } else { 'unavailable' }
+            Displays = if ($DisplayCount) { $DisplayCount } else { 'unavailable' }
+            ImportSeconds = if ($ImportSeconds) { $ImportSeconds } else { 'unavailable' }
+        }
+        ObservedFPS = if ($Phase -eq 'B') { @($markers | Where-Object { $_.Utc -gt $begin -and $_.Utc -le $end } | ForEach-Object MeasuredFPS) } else { 'unavailable' }
     }
     [IO.Directory]::CreateDirectory([IO.Path]::GetFullPath($OutputDirectory)) | Out-Null
-    $filename = Join-Path $OutputDirectory ("$Scenario-$Run-$Phase.json")
+    $filename = Join-Path $OutputDirectory ("$Scenario-$Profile-$Run-$Phase.json")
     $data = [Text.Encoding]::UTF8.GetBytes(($report | ConvertTo-Json -Depth 6))
     $output = [IO.File]::Open($filename, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
     try { $output.Write($data, 0, $data.Length) } finally { $output.Dispose() }
