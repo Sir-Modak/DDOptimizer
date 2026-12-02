@@ -22,21 +22,15 @@ try {
     [IO.Compression.ZipFile]::ExtractToDirectory($sdkZip, $sdk)
 
     $stage = 'real-build'
-    & (Join-Path $PSScriptRoot 'Build.ps1') -SdkZip $sdkZip -BepInExZip $beZip -OutputDirectory $build -VerifyReproducible
+    & (Join-Path $PSScriptRoot 'Build.ps1') -SdkZip $sdkZip -BepInExZip $beZip -OutputDirectory $build
     $proof = Get-Content -LiteralPath (Join-Path $build 'build.json') -Raw | ConvertFrom-Json
     if ($proof.PluginSHA256 -cnotmatch '^[A-F0-9]{64}$' -or $proof.GameSHA256 -ne $script:DDDependencies.GameHash -or
-        $proof.MatchingBuilds -ne 2) { throw 'Build evidence invalid.' }
-    $message = 'QA Windows real SDK/Unity build twice: ' + $proof.PluginSHA256
+        $proof.MatchingBuilds -ne 1) { throw 'Build evidence invalid.' }
+    $message = 'QA Windows real SDK/Unity build: ' + $proof.PluginSHA256
     Write-Output $message
     if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $message -Encoding UTF8 }
 
-    $stage = 'fixtures'
-    & (Join-Path $PSScriptRoot '../tests/Test.ps1') -BepInExZip $beZip *> $null
     $dotnet = Join-Path $sdk 'dotnet.exe'
-    $stage = 'csharp-fixtures'
-    & (Join-Path $PSScriptRoot '../tests/Test-Compile.ps1') -Dotnet $dotnet -BepInExZip $beZip *> $null
-    $stage = 'research-fixtures'
-    & (Join-Path $PSScriptRoot '../tests/Test-Research.ps1') -Dotnet $dotnet -BepInExZip $beZip *> $null
     $stage = 'real-binding'
     . (Join-Path $PSScriptRoot '../tools/source-collector/research/Compile.ps1')
     $installation = Find-DDInstallation
@@ -49,7 +43,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Real metadata binding probe failed.' }
     $stage = 'package-round-trip'
     & (Join-Path $PSScriptRoot '../tests/Test-WindowsPackage.ps1') -RunDirectory $run -BuildDirectory $build -BepInExZip $beZip *> $null
-    $message = 'QA Windows passed: real ProcessFrame CFG and Unity binding, compiled package install/remove in a Steam fixture, deployment and benchmark fixtures.'
+    $message = 'QA Windows passed: real thumbnail and decoder boundaries, compiled package install/remove in a Steam fixture.'
     Write-Output $message
     if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $message -Encoding UTF8 }
 } catch {

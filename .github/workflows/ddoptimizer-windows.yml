@@ -61,7 +61,7 @@ jobs:
           set-safe-directory: false
           clean: false
           fetch-depth: 1
-      - name: Compile with real Unity references and run Windows fixture tests
+      - name: Build candidate and check the changed hook and package
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'

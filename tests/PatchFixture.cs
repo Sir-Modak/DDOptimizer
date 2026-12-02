@@ -32,6 +32,7 @@ internal sealed class PatchFixture
         VerifyIlHashes(args[0]);
         FieldInfo target = typeof(PatchFixture).GetField(nameof(Thumbnail));
         Set("thumbnail", target);
+        Set("installCpuCopy", true);
         var generator = new DynamicMethod("process_frame_fixture", typeof(void), Type.EmptyTypes).GetILGenerator();
         Label internalTarget = generator.DefineLabel();
         var valid = Frame(target, internalTarget);

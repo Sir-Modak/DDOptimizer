@@ -7,7 +7,12 @@ namespace UnityEngine
     {
         public static void Destroy(Object value) { }
     }
-    public class Component : Object { }
+    public class GameObject : Object
+    {
+        public bool activeSelf;
+        public T GetComponent<T>() where T : Component { return null; }
+    }
+    public class Component : Object { public GameObject gameObject; }
     public class Behaviour : Component { }
     public class MonoBehaviour : Behaviour { }
     public class Texture : Object
@@ -61,5 +66,18 @@ namespace UnityEngine
 
 namespace UnityEngine.Video
 {
-    public class VideoPlayer : UnityEngine.Behaviour { public UnityEngine.Texture texture; }
+    public enum VideoRenderMode { APIOnly }
+    public enum VideoSource { Url }
+    public class VideoPlayer : UnityEngine.Behaviour
+    {
+        public VideoRenderMode renderMode;
+        public VideoSource source;
+        public bool sendFrameReadyEvents;
+        public string url;
+        public delegate void EventHandler(VideoPlayer player);
+        public delegate void FrameReadyEventHandler(VideoPlayer player, long frame);
+        public event EventHandler prepareCompleted { add { } remove { } }
+        public event FrameReadyEventHandler frameReady { add { } remove { } }
+        public void Stop() { }
+    }
 }

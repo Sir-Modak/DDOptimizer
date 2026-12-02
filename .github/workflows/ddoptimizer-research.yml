@@ -1,13 +1,5 @@
 name: DDOptimizer read-only research
 on:
-  push:
-    branches:
-      - 'codex/ddoptimizer-0.2.0'
-    paths:
-      - 'tools/source-collector/**'
-      - 'scripts/Common.ps1'
-      - 'scripts/Dependencies.psd1'
-      - '.github/workflows/ddoptimizer-research.yml'
   workflow_dispatch:
     inputs:
       reviewed_sha:

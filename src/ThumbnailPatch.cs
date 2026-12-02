@@ -13,18 +13,23 @@ internal static class ThumbnailPatch
 {
     internal const string FrameBodyHash = "1C461F4C826B6B9B36F02F03E9DF2ED36C5ACDD71A29551A0DA3BEF50BF16020";
     internal const int FrameBodySize = 255;
+    internal const string DisposeBodyHash = "792A034FC9243C2CC55C67C44C4D211973ACFCA09F382EC49459B24EA16EC10C";
 
     private static readonly MethodInfo CreateSprite = typeof(Sprite).GetMethod("Create", BindingFlags.Public | BindingFlags.Static,
         null, new[] { typeof(Texture2D), typeof(Rect), typeof(Vector2) }, null);
     private static readonly MethodInfo Release = typeof(ThumbnailPatch).GetMethod(nameof(ReleaseCpuCopy), BindingFlags.Public | BindingFlags.Static);
-    private static FieldInfo thumbnail;
+    private static FieldInfo thumbnail, playerObject, disposed;
+    private static MethodInfo frameHandler, prepareHandler;
     private static int mainThread, minimumEdge;
-    private static volatile bool enabled;
+    private static bool installCpuCopy, installDecoderRelease;
+    private static volatile bool enabled, decoderEnabled;
 
     internal static bool IsEnabled { get { return enabled; } }
     internal static long Released { get; private set; }
+    internal static long DecodersReleased { get; private set; }
+    internal static bool DecoderEnabled { get { return decoderEnabled; } }
 
-    internal static void Install(Harmony harmony, Assembly game, int edge, int thread)
+    internal static void Install(Harmony harmony, Assembly game, int edge, int thread, bool releaseCpuCopy, bool releaseDecoder)
     {
         const BindingFlags members = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
         Type owner = game.GetType("DynamicDungeons.FileHandling.LoadedFiles.LoadedVideoUrl", true);
@@ -35,25 +40,49 @@ internal static class ThumbnailPatch
             CreateSprite == null || frame == null || frame.ReturnType != typeof(void) || Harmony.GetPatchInfo(frame) != null)
             throw new InvalidOperationException("Unexpected thumbnail method or existing patch.");
 
-        MethodBody body = frame.GetMethodBody();
-        byte[] code = body == null ? null : body.GetILAsByteArray();
-        if (code == null || code.Length != FrameBodySize || body.ExceptionHandlingClauses.Count != 0)
-            throw new InvalidOperationException("Unexpected ProcessFrame method body.");
-        using (var sha = SHA256.Create())
+        VerifyBody(frame, FrameBodySize, FrameBodyHash);
+
+        if (releaseDecoder)
         {
-            string actual = BitConverter.ToString(sha.ComputeHash(code)).Replace("-", "");
-            if (!String.Equals(actual, FrameBodyHash, StringComparison.Ordinal))
-                throw new InvalidOperationException("Unsupported ProcessFrame body.");
+            MethodInfo dispose = owner.GetMethod("Dispose", members, null, new[] { typeof(bool) }, null);
+            prepareHandler = owner.GetMethod("OnPrepareCompleted", members, null, new[] { typeof(VideoPlayer) }, null);
+            playerObject = owner.GetField("videoPlayerPrefab", members);
+            disposed = baseType.GetField("disposed", members);
+            if (dispose == null || dispose.ReturnType != typeof(void) || Harmony.GetPatchInfo(dispose) != null ||
+                prepareHandler == null || prepareHandler.ReturnType != typeof(void) ||
+                playerObject == null || playerObject.FieldType != typeof(GameObject) ||
+                disposed == null || disposed.FieldType != typeof(bool))
+                throw new InvalidOperationException("Unexpected thumbnail disposal method or existing patch.");
+            VerifyBody(dispose, 107, DisposeBodyHash);
+            frameHandler = frame;
+            harmony.Patch(dispose, prefix: new HarmonyMethod(typeof(ThumbnailPatch), nameof(BeforeDispose)));
         }
 
         thumbnail = field;
         minimumEdge = edge;
         mainThread = thread;
+        installCpuCopy = releaseCpuCopy;
+        installDecoderRelease = releaseDecoder;
         harmony.Patch(frame, transpiler: new HarmonyMethod(typeof(ThumbnailPatch), nameof(Transpile)));
-        enabled = true;
+        enabled = releaseCpuCopy;
+        decoderEnabled = releaseDecoder;
     }
 
-    internal static void Disable() { enabled = false; }
+    private static void VerifyBody(MethodInfo method, int length, string checksum)
+    {
+        MethodBody body = method.GetMethodBody();
+        byte[] code = body == null ? null : body.GetILAsByteArray();
+        if (code == null || code.Length != length || body.ExceptionHandlingClauses.Count != 0)
+            throw new InvalidOperationException("Unexpected video thumbnail method body.");
+        using (var sha = SHA256.Create())
+        {
+            string actual = BitConverter.ToString(sha.ComputeHash(code)).Replace("-", "");
+            if (!String.Equals(actual, checksum, StringComparison.Ordinal))
+                throw new InvalidOperationException("Unsupported video thumbnail method body.");
+        }
+    }
+
+    internal static void Disable() { enabled = decoderEnabled = false; }
 
     public static IEnumerable<CodeInstruction> Transpile(IEnumerable<CodeInstruction> instructions)
     {
@@ -70,8 +99,77 @@ internal static class ThumbnailPatch
 
         // On this verified method the stack here is [owner, sprite]. The call consumes and returns
         // the same Sprite. All original branches, render state, publication and video cleanup execute.
-        list.Insert(store, new CodeInstruction(OpCodes.Call, Release));
+        if (installDecoderRelease)
+        {
+            MethodInfo removePrepare = typeof(VideoPlayer).GetEvent("prepareCompleted").GetRemoveMethod();
+            MethodInfo removeFrame = typeof(VideoPlayer).GetEvent("frameReady").GetRemoveMethod();
+            int detach = list.FindIndex(i => i.opcode == OpCodes.Callvirt && Equals(i.operand, removePrepare));
+            if (detach < store || detach + 1 >= list.Count || list[detach + 1].opcode != OpCodes.Ldarg_0 ||
+                list[detach + 1].labels.Count != 0 ||
+                list.Count(i => i.opcode == OpCodes.Callvirt && Equals(i.operand, removePrepare)) != 1 ||
+                !list.Skip(store + 1).Take(detach - store - 1).Any(i => i.opcode == OpCodes.Callvirt && Equals(i.operand, removeFrame)))
+                throw new InvalidOperationException("Unexpected thumbnail player detach boundary.");
+
+            // This is after return to the dedicated pool and both unsubscriptions, before refreshed
+            // can synchronously lease the same player again.
+            list.Insert(detach + 1, new CodeInstruction(OpCodes.Ldarg_1));
+            list.Insert(detach + 2, new CodeInstruction(OpCodes.Call, typeof(ThumbnailPatch).GetMethod(nameof(ReleaseDecoder))));
+        }
+        if (installCpuCopy) list.Insert(store, new CodeInstruction(OpCodes.Call, Release));
         return list;
+    }
+
+    public static void BeforeDispose(object __instance, bool __0)
+    {
+        if (!__0 || !decoderEnabled || Thread.CurrentThread.ManagedThreadId != mainThread) return;
+        try
+        {
+            if ((bool)disposed.GetValue(__instance)) return;
+            var instance = (GameObject)playerObject.GetValue(__instance);
+            if (instance == null) return;
+            VideoPlayer player = instance.GetComponent<VideoPlayer>();
+            if (!IsThumbnailPlayer(player)) return;
+            var frame = (VideoPlayer.FrameReadyEventHandler)Delegate.CreateDelegate(
+                typeof(VideoPlayer.FrameReadyEventHandler), __instance, frameHandler);
+            var prepare = (VideoPlayer.EventHandler)Delegate.CreateDelegate(
+                typeof(VideoPlayer.EventHandler), __instance, prepareHandler);
+
+            // Dispose is the last owner of this lease. Detach it before the original queues
+            // the object, so a later import cannot call back into the disposed asset.
+            player.frameReady -= frame;
+            player.prepareCompleted -= prepare;
+            StopDecoder(player);
+        }
+        catch (Exception)
+        {
+            decoderEnabled = false;
+        }
+    }
+
+    public static void ReleaseDecoder(VideoPlayer player)
+    {
+        if (!decoderEnabled || Thread.CurrentThread.ManagedThreadId != mainThread) return;
+        try
+        {
+            if (IsThumbnailPlayer(player) && !player.gameObject.activeSelf) StopDecoder(player);
+        }
+        catch (Exception)
+        {
+            decoderEnabled = false;
+        }
+    }
+
+    private static bool IsThumbnailPlayer(VideoPlayer player)
+    {
+        return player != null && player.renderMode == VideoRenderMode.APIOnly && player.source == VideoSource.Url;
+    }
+
+    private static void StopDecoder(VideoPlayer player)
+    {
+        player.sendFrameReadyEvents = false;
+        player.Stop();
+        player.url = String.Empty;
+        DecodersReleased++;
     }
 
     public static Sprite ReleaseCpuCopy(Sprite sprite)
@@ -89,7 +187,7 @@ internal static class ThumbnailPatch
         }
         catch (Exception)
         {
-            Disable();
+            enabled = false;
         }
         return sprite;
     }

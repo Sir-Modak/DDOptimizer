@@ -38,7 +38,7 @@ foreach ($state in @('Absent', 'Pinned')) {
             [IO.File]::Copy((Join-Path $loader $entry.Relative), $destination, $false)
         }
     }
-    & (Join-Path $PSScriptRoot '../scripts/Install.ps1') -GameRoot $root -BuildDirectory $BuildDirectory -BepInExZip $BepInExZip
+    & (Join-Path $PSScriptRoot '../scripts/Setup.ps1') -GameRoot $root -BuildDirectory $BuildDirectory -BepInExZip $BepInExZip
     if ((Get-DDHash $plugin) -ne $artifacts.PluginSHA256 -or (Get-DDLoaderState $root) -ne 'Pinned') {
         throw 'Package installation produced inconsistent files.'
     }

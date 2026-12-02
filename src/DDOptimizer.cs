@@ -19,7 +19,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
     private const string Version = "0.2.0";
     private const string GameHash = "A3416F140BE5EEF52E235E877E0D95219189B62C1CE3135D4461BD9D8900FE2A";
     private Harmony harmony;
-    private bool report, fpsChanged, vsyncChanged;
+    private bool report, fpsChanged, vsyncChanged, previews, decoders;
     private int pid, previousFps, previousVsync, appliedFps;
     private string pluginHash, gameHash, patchState = "disabled";
     private float nextReport;
@@ -30,13 +30,17 @@ public sealed class DDOptimizer : BaseUnityPlugin
     private void Awake()
     {
         bool enabled = Config.Bind("General", "Enabled", true, "Enable optimizations.").Value;
-        bool previews = Config.Bind("Thumbnails", "ExperimentalReleaseCpuCopy", false,
-            "Release the CPU copy of large video previews. Enable only for validated workloads without CPU texture reads.").Value;
+        bool trial = Environment.GetCommandLineArgs().Contains("-ddoptimizer-trial", StringComparer.Ordinal);
+        previews = Config.Bind("Thumbnails", "ExperimentalReleaseCpuCopy", false,
+            "Release the CPU copy of large video previews. Enable only for validated workloads without CPU texture reads.").Value || trial;
+        decoders = Config.Bind("Thumbnails", "ExperimentalReleasePooledDecoder", false,
+            "Stop and clear completed APIOnly thumbnail players before they are reused.").Value || trial;
         int edge = Math.Max(128, Math.Min(4096, Config.Bind("Thumbnails", "MinimumEdgeToReleaseCpuCopy", 512,
             "Minimum long edge of a video preview eligible for CPU-copy release.").Value));
         int fps = Config.Bind("Performance", "MaxFPS", 60, "FPS cap when VSync is off. Set 0 to disable.").Value;
         bool overrideVsync = Config.Bind("Performance", "OverrideVSync", false, "Opt in to replacing VSync with the FPS cap.").Value;
-        report = Config.Bind("Diagnostics", "Enabled", false, "Write structured local benchmark markers.").Value;
+        report = Config.Bind("Diagnostics", "Enabled", false, "Write structured local benchmark markers.").Value || trial;
+        if (trial) fps = 0;
         try
         {
             Assembly game = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == "Assembly-CSharp")
@@ -53,13 +57,13 @@ public sealed class DDOptimizer : BaseUnityPlugin
                 Logger.LogWarning("Unsupported game assembly. Optimizations disabled.");
                 return;
             }
-            if (!enabled) return;
-            if (previews)
+            if (!enabled && !trial) return;
+            if (previews || decoders)
             {
                 harmony = new Harmony(Id);
                 try
                 {
-                    ThumbnailPatch.Install(harmony, game, edge, Thread.CurrentThread.ManagedThreadId);
+                    ThumbnailPatch.Install(harmony, game, edge, Thread.CurrentThread.ManagedThreadId, previews, decoders);
                     patchState = "active";
                 }
                 catch (Exception)
@@ -127,12 +131,13 @@ public sealed class DDOptimizer : BaseUnityPlugin
     private void WriteMarker(string kind, int measuredFpsMilli)
     {
         Logger.LogInfo(String.Format(CultureInfo.InvariantCulture,
-            "DDOPT03 {0} {1:O} {2} {3} {4} {5} {6} {7} {8} {9} {10} {11}",
+            "DDOPT03 {0} {1:O} {2} {3} {4} {5} {6} {7} {8} {9} {10} {11} {12}",
             kind, DateTime.UtcNow, pid, Version, gameHash, pluginHash,
-            patchState == "active" && !ThumbnailPatch.IsEnabled ? "fallback" : patchState,
+            patchState == "active" && ((previews && !ThumbnailPatch.IsEnabled) || (decoders && !ThumbnailPatch.DecoderEnabled))
+                ? "fallback" : patchState,
             QualitySettings.vSyncCount, Application.targetFrameRate, ThumbnailPatch.Released,
             fpsChanged && Application.targetFrameRate == appliedFps && QualitySettings.vSyncCount == 0 ? 1 : 0,
-            measuredFpsMilli));
+            measuredFpsMilli, ThumbnailPatch.DecodersReleased));
     }
 
     private void RemovePatch()
