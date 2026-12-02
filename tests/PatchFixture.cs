@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Security.Cryptography;
 using System.Threading;
 using HarmonyLib;
 using UnityEngine;
@@ -11,8 +13,9 @@ internal sealed class PatchFixture
 {
     public Sprite Thumbnail = null;
 
-    private static void Main()
+    private static void Main(string[] args)
     {
+        VerifyIlHashes(args[0]);
         FieldInfo target = typeof(PatchFixture).GetField(nameof(Thumbnail));
         Set("thumbnail", target);
         var generator = new DynamicMethod("process_frame_fixture", typeof(void), Type.EmptyTypes).GetILGenerator();
@@ -43,6 +46,11 @@ internal sealed class PatchFixture
         Sprite small = Sprite.Create(new Texture2D(384, 200, TextureFormat.RGBA32, false), default(Rect), default(Vector2));
         if (ThumbnailPatch.ReleaseCpuCopy(small) != small || !small.texture.isReadable)
             throw new Exception("Below-threshold sprite changed.");
+        Sprite otherThread = null;
+        var worker = new Thread(() => otherThread = ThumbnailPatch.ReleaseCpuCopy(clip));
+        worker.Start();
+        if (!worker.Join(2000) || otherThread != clip || !clip.texture.isReadable || ThumbnailPatch.Released != 0)
+            throw new Exception("Worker thread touched a Unity preview.");
         Texture2D original = clip.texture;
         if (ThumbnailPatch.ReleaseCpuCopy(clip) != clip || clip.texture != original || original.isReadable ||
             clip.texture.width != 640 || clip.texture.height != 480 || ThumbnailPatch.Released != 1)
@@ -53,6 +61,21 @@ internal sealed class PatchFixture
             ThumbnailPatch.IsEnabled || ThumbnailPatch.Released != 1)
             throw new Exception("CPU release exception did not preserve fallback.");
         Console.WriteLine("PASS synthetic publication guards, unchanged geometry, CPU-copy release and ordinary fallback.");
+    }
+
+    private static void VerifyIlHashes(string report)
+    {
+        string[] lines = File.ReadAllLines(report);
+        if (lines.Length == 0) throw new Exception("Synthetic method IL report is empty.");
+        var module = typeof(Sprite).Assembly.ManifestModule;
+        foreach (string line in lines)
+        {
+            string[] columns = line.Split(' ');
+            byte[] il = module.ResolveMethod(int.Parse(columns[0])).GetMethodBody().GetILAsByteArray();
+            if (Convert.ToHexString(SHA256.HashData(il)) != columns[1])
+                throw new Exception("Fixture method IL hash differs from Reflection.");
+        }
+        Console.WriteLine("PASS local metadata: PE IL hashes match Reflection on synthetic methods.");
     }
 
     private static void Set(string name, object value)

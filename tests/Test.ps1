@@ -149,6 +149,8 @@ try {
                     $copy = $_.PSObject.Copy()
                     $copy.Patch = 'disabled'
                     $copy.CapApplied = $true
+                    $copy.VSync = 0
+                    $copy.TargetFPS = 45
                     $copy.Released = 0
                     $copy
                 })
@@ -179,5 +181,28 @@ try {
     $result = Get-Content -LiteralPath $summary -Raw | ConvertFrom-Json
     Assert-True ($result.Summary.RAMPrivateMiB.Median -eq -20 -and $result.Summary.GPUSharedMiB -eq 'unavailable') 'Incorrect comparison aggregation.'
     Assert-Throws { & $compare -Report $reportPaths[0..5] -Output $summary } '*three independent*'
-    Write-Host 'PASS benchmark: process/interval markers, fallback, three triplets, unavailable GPU and summary math.'
+    foreach ($path in $reportPaths) {
+        $item = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+        $item.Profile = 'FPS'
+        if ($item.Phase -eq 'B') {
+            $item.TargetFPS = 45
+            $item.VSync = 0
+            foreach ($marker in $item.Markers) {
+                $marker.Patch = 'disabled'
+                $marker.CapApplied = $true
+                $marker.TargetFPS = 45
+                $marker.VSync = 0
+                $marker.Released = 0
+            }
+        }
+        $item | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $path
+    }
+    & $compare -Report $reportPaths -Output $summary
+    $capResult = Get-Content -LiteralPath $summary -Raw | ConvertFrom-Json
+    Assert-True ($capResult.SettingsByArm.control -eq '1/-1' -and $capResult.SettingsByArm.optimizer -eq '0/45') 'Separate cap settings were not retained.'
+    $last = Get-Content -LiteralPath $reportPaths[-1] -Raw | ConvertFrom-Json
+    $last.TargetFPS = 30
+    $last | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $reportPaths[-1]
+    Assert-Throws { & $compare -Report $reportPaths -Output $summary } '*settings varied*'
+    Write-Host 'PASS benchmark: process/interval markers, profiles, fallback, three triplets, unavailable GPU and summary math.'
 } finally { Remove-Item -LiteralPath $work -Recurse -Force }

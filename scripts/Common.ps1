@@ -91,9 +91,15 @@ function Find-DDInstallation([string]$GameRoot, [switch]$AllowUnsupported) {
     $installation
 }
 
-function Assert-DDEditorClosed {
-    if (@(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue).Count) {
-        throw 'Close Dynamic Dungeons Editor before changing its installation.'
+function Assert-DDEditorClosed([string]$Root) {
+    $expected = Join-Path $Root "$script:DDEditor.exe"
+    foreach ($process in @(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue)) {
+        try {
+            $path = $process.Path
+            if (-not $path -or $path -eq $expected) {
+                throw 'Close Dynamic Dungeons Editor at the selected installation before changing it.'
+            }
+        } finally { $process.Dispose() }
     }
 }
 

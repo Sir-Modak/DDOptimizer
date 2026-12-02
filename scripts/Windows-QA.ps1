@@ -47,12 +47,15 @@ try {
     $unity = Get-DDSafePath $installation.Root "$script:DDManaged/UnityEngine.CoreModule.dll"
     & $dotnet $harness $installation.Assembly $unity (Join-Path $build 'DDOptimizer.dll') *> $null
     if ($LASTEXITCODE -ne 0) { throw 'Real metadata binding probe failed.' }
-    $message = 'QA Windows passed: real ProcessFrame CFG and Unity binding, deployment and benchmark fixtures.'
+    $stage = 'package-round-trip'
+    & (Join-Path $PSScriptRoot '../tests/Test-WindowsPackage.ps1') -RunDirectory $run -BuildDirectory $build -BepInExZip $beZip *> $null
+    $message = 'QA Windows passed: real ProcessFrame CFG and Unity binding, compiled package install/remove in a Steam fixture, deployment and benchmark fixtures.'
     Write-Output $message
     if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $message -Encoding UTF8 }
 } catch {
     $codeSuffix = ''
     if ($_.Exception.Message -cmatch '^Compilation failed\. Compiler diagnostics: (CS\d{4}(?:, CS\d{4})*)$') { $codeSuffix = ' ' + $Matches[1] }
+    Write-Output ('QA Windows exception type: ' + $_.Exception.GetType().Name)
     throw ('qa-' + $stage + $codeSuffix)
 } finally {
     $env:DOTNET_CLI_HOME = $previousHome

@@ -3,7 +3,7 @@ param([string]$GameRoot)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Deployment.ps1')
 $installation = Find-DDInstallation $GameRoot -AllowUnsupported
-Assert-DDEditorClosed
+Assert-DDEditorClosed $installation.Root
 $lock = Enter-DDDeploymentLock $installation.Root
 try {
     if (Test-Path -LiteralPath (Get-DDSafePath $installation.Root $script:DDJournal) -PathType Leaf) {

@@ -87,7 +87,7 @@ function Undo-DDInstall([string]$Root) {
         (-not (Test-Path -LiteralPath $plugin -PathType Leaf) -or (Get-DDHash $plugin) -ne $record.PluginSHA256)) {
         throw 'Plugin differs from the installation journal. It was preserved.'
     }
-    Assert-DDEditorClosed
+    Assert-DDEditorClosed $Root
     foreach ($i in $order) {
         if (-not (Test-Path -LiteralPath $ready -PathType Leaf) -or (Test-Path -LiteralPath $paths[$i])) { continue }
         $entry = $entries[$i]
@@ -144,7 +144,7 @@ function Invoke-DDInstall([string]$Root, [string]$Plugin, [string]$Loader, [stri
     $stageName = '.ddoptimizer-stage-' + [guid]::NewGuid().ToString('N')
     $record = @{ Version = '0.2.0'; Stage = $stageName; OwnsLoader = ($loaderState -eq 'Absent'); PluginSHA256 = $PluginHash }
     $pending = Get-DDSafePath $Root ($stageName + '.json')
-    Assert-DDEditorClosed
+    Assert-DDEditorClosed $Root
     $pendingCreated = $false
     try {
         $stream = [IO.File]::Open($pending, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
@@ -168,7 +168,7 @@ function Invoke-DDInstall([string]$Root, [string]$Plugin, [string]$Loader, [stri
             [IO.File]::Copy($source, $staged, $false)
             if ((Get-DDHash $staged) -ne $entry.SHA256) { throw 'Staged file hash mismatch.' }
         }
-        Assert-DDEditorClosed
+        Assert-DDEditorClosed $Root
         [IO.File]::Open((Join-Path $stage 'ready'), [IO.FileMode]::CreateNew).Dispose()
         # The plugin is ready before Doorstop becomes visible in a fresh installation.
         $order = @(0..($entries.Count - 1) | Sort-Object -Property @{ Expression = { $entries[$_].Relative -eq 'winhttp.dll' } })

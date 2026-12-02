@@ -2,8 +2,8 @@
 param([string]$GameRoot, [string]$BepInExZip, [string]$SdkZip)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Common.ps1')
-Assert-DDEditorClosed
 $installation = Find-DDInstallation $GameRoot
+Assert-DDEditorClosed $installation.Root
 $work = New-DDWorkDirectory
 try {
     $loaderArchive = Join-Path $work $script:DDDependencies.BepInExName

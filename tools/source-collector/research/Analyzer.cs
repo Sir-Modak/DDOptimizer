@@ -12,7 +12,7 @@ namespace DDResearch;
 
 internal static class Analyzer
 {
-    internal const int MaxMethods = 31, CandidateLimit = 12, MaxBody = 2048, MaxBlocks = 80, MaxEdges = 180, MaxEvents = 72, MaxIncoming = 16;
+    internal const int MaxMethods = 35, CandidateLimit = 12, MaxBody = 2048, MaxBlocks = 80, MaxEdges = 180, MaxEvents = 72, MaxIncoming = 16;
     private const int ScanLimit = 30000;
     private const string LoadedVideo = "DynamicDungeons.FileHandling.LoadedFiles.LoadedVideoUrl";
     private const string LoadedFile = "DynamicDungeons.FileHandling.LoadedFiles.LoadedFile";
@@ -97,6 +97,8 @@ internal static class Analyzer
                     case Effect.VideoEvent:
                     case Effect.VideoTexture: score[(int)Category.VideoPreview] += 4; break;
                     case Effect.AVProOperation: score[(int)Category.AVPro] += 5; break;
+                    case Effect.UseProfileStorage: score[(int)Category.ProfileStorage] += 4; break;
+                    case Effect.ReadCommandLine: score[(int)Category.ProfileStorage] += 10; break;
                 }
 
             }
@@ -257,6 +259,10 @@ internal static class Analyzer
                     ("UnityEngine.Texture2D", "LoadImage") => Effect.DecodeImage,
                     ("UnityEngine.Resources", "UnloadAsset" or "UnloadUnusedAssets") => Effect.UnloadUnityResource,
                     ("UnityEngine.Resources", "Load" or "LoadAll" or "LoadAsync") => Effect.LoadUnityResource,
+                    ("System.Environment", "GetCommandLineArgs" or "get_CommandLine") => Effect.ReadCommandLine,
+                    ("System.Environment", "GetFolderPath") => Effect.UseProfileStorage,
+                    ("UnityEngine.Application", "get_persistentDataPath") => Effect.UseProfileStorage,
+                    ("UnityEngine.PlayerPrefs", _) => Effect.UseProfileStorage,
                     ("UnityEngine.AssetBundle", "Unload" or "UnloadAsync") => Effect.UnloadUnityResource,
                     ("UnityEngine.AssetBundle", "LoadAsset" or "LoadAssetAsync" or "LoadFromFile" or "LoadFromFileAsync") => Effect.LoadUnityResource,
                     ("UnityEngine.UI.ScrollRect" or "UnityEngine.UI.LayoutRebuilder" or "UnityEngine.UI.LayoutGroup" or "UnityEngine.UI.GridLayoutGroup", _) => Effect.CatalogLayout,

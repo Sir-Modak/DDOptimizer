@@ -48,6 +48,9 @@ function Confirm-DDMarkers($Markers, [int]$EditorPid, [datetime]$ProcessStart, [
             $marker.Released -lt $previous.Released)) { throw 'Plugin markers are discontinuous.' }
         $previous = $marker
     }
+    if ($wantCap -and ($before.VSync -ne 0 -or $before.TargetFPS -le 0)) {
+        throw 'Reported cap is inconsistent with VSync or target FPS.'
+    }
     if ($wantPreviews -and $before.Released -lt 1) {
         throw 'The workload did not release a preview CPU copy before sampling.'
     }

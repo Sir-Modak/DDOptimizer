@@ -3,7 +3,7 @@ param([string]$GameRoot, [string]$BepInExZip, [string]$BuildDirectory = (Join-Pa
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Deployment.ps1')
 $installation = Find-DDInstallation $GameRoot
-Assert-DDEditorClosed
+Assert-DDEditorClosed $installation.Root
 $build = Get-Content -LiteralPath (Join-Path $BuildDirectory 'build.json') -Raw | ConvertFrom-Json
 if ($build.Version -ne '0.2.0' -or $build.GameSHA256 -ne $installation.GameHash -or $build.SteamBuildId -ne $installation.BuildId -or
     $build.BepInExSHA256 -ne $script:DDDependencies.BepInExHash -or $build.PluginSHA256 -cnotmatch '^[A-F0-9]{64}$') {

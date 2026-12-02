@@ -48,12 +48,11 @@ jobs:
           }
           $folder = 'ddresearch-' + [guid]::NewGuid().ToString('N')
           $checkout = Join-Path $env:GITHUB_WORKSPACE $folder
-          $report = Join-Path $env:RUNNER_TEMP $folder
+          $report = Join-Path $env:GITHUB_WORKSPACE ($folder + '-evidence')
           if ((Test-Path -LiteralPath $checkout) -or (Test-Path -LiteralPath $report)) {
             throw 'Research needs a new isolated checkout and report directory.'
           }
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_RESEARCH_CHECKOUT=' + $folder) -Encoding UTF8
-          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_RESEARCH_REPORT=' + $report) -Encoding UTF8
       - name: Check out authorized revision into a new directory
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -75,7 +74,8 @@ jobs:
           $changes = @(git -C $checkout status --porcelain --untracked-files=all --ignored 2>$null)
           if ($LASTEXITCODE -ne 0 -or $changes.Count) { throw 'Research checkout is not clean.' }
           try {
-            & (Join-Path $checkout 'tools/source-collector/Research.ps1') -OutputDirectory $env:DD_RESEARCH_REPORT
+            $report = Join-Path $env:GITHUB_WORKSPACE ($env:DD_RESEARCH_CHECKOUT + '-evidence')
+            & (Join-Path $checkout 'tools/source-collector/Research.ps1') -OutputDirectory $report
           } catch {
             $reason = $_.Exception.Message
             if ($reason -cmatch '^research-[A-Za-z-]+(?: CS\d{4}(?:,CS\d{4})*)?$') { throw $reason }
@@ -86,7 +86,8 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $json = Join-Path $env:DD_RESEARCH_REPORT 'research.json'
+          $report = Join-Path $env:GITHUB_WORKSPACE ($env:DD_RESEARCH_CHECKOUT + '-evidence')
+          $json = Join-Path $report 'research.json'
           $inputStream = [IO.File]::OpenRead($json)
           $memory = [IO.MemoryStream]::new()
           try {
@@ -111,8 +112,8 @@ jobs:
         with:
           name: ddoptimizer-research-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            ${{ env.DD_RESEARCH_REPORT }}/research.json
-            ${{ env.DD_RESEARCH_REPORT }}/research.md
+            ${{ env.DD_RESEARCH_CHECKOUT }}-evidence/research.json
+            ${{ env.DD_RESEARCH_CHECKOUT }}-evidence/research.md
           if-no-files-found: error
           retention-days: 7
       - name: Remove only this job's isolated files
@@ -133,8 +134,8 @@ jobs:
             }
             $directory.Delete()
           }
-          foreach ($parent in @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP)) {
-            $target = Join-Path $parent $name
+          foreach ($directory in @($name, ($name + '-evidence'))) {
+            $target = Join-Path $env:GITHUB_WORKSPACE $directory
             $item = Get-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
             if ($item -and $item.PSIsContainer -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
               Remove-ResearchTree $item

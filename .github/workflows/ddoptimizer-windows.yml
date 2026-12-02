@@ -10,6 +10,8 @@ on:
       - 'scripts/LoaderFiles.json'
       - 'tests/**.ps1'
       - 'tests/**.cs'
+      - 'tools/benchmark/**'
+      - 'tools/source-collector/research/**'
       - '.github/workflows/ddoptimizer-windows.yml'
 
 permissions:
@@ -50,7 +52,6 @@ jobs:
             throw 'QA needs a new isolated checkout and report directory.'
           }
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_QA_CHECKOUT=' + $folder) -Encoding UTF8
-          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_QA_REPORT=' + $report) -Encoding UTF8
       - name: Check out authorized revision into a new directory
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -70,7 +71,7 @@ jobs:
           $changes = @(git -C $checkout status --porcelain --untracked-files=all --ignored 2>$null)
           if ($LASTEXITCODE -ne 0 -or $changes.Count) { throw 'QA checkout is not clean.' }
           try {
-            & (Join-Path $checkout 'scripts/Windows-QA.ps1') -RunDirectory $env:DD_QA_REPORT
+            & (Join-Path $checkout 'scripts/Windows-QA.ps1') -RunDirectory (Join-Path $env:RUNNER_TEMP $env:DD_QA_CHECKOUT)
           } catch {
             $reason = $_.Exception.Message
             if ($reason -cmatch '^qa-[A-Za-z-]+(?: CS[0-9]{4}(?:, CS[0-9]{4})*)?$') { throw $reason }

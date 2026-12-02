@@ -9,7 +9,7 @@ using System.Text.Json.Serialization;
 namespace DDResearch;
 
 internal enum SourceKind { Steam, Fixture }
-internal enum Category { VideoPreview, Lifetime, StaticTexture, Catalog, AVPro }
+internal enum Category { VideoPreview, Lifetime, StaticTexture, Catalog, AVPro, ProfileStorage }
 internal enum EdgeKind { FallThrough, Branch, Taken, NotTaken, SwitchCase, SwitchDefault, Return, Throw, Leave, Indirect }
 internal enum OriginKind { Unknown, This, Argument, Literal, CallResult, FieldValue, LocalAddress, Exception }
 internal enum Decision { Always, TrueOrNonZero, FalseOrZero, Equal, NotEqual, Greater, GreaterOrEqual, Less, LessOrEqual, SwitchIndex, Unknown }
@@ -19,7 +19,7 @@ internal enum Effect
     ManagedAllocation, CreateSprite, CreateTexture, AcquireRenderTexture, ReleaseRenderTexture, ActiveRenderRead,
     ActiveRenderWrite, GraphicsCopy, ReadPixels, TextureApply, ReadSpriteTexture, PublishThumbnail, ReadThumbnail,
     DestroyUnityObject, HideOrShowObject, BindSprite, VideoTexture, VideoControl, VideoEvent, AVProOperation,
-    AllocateUnityObject, LoadUnityResource, UnloadUnityResource, DecodeImage, CatalogLayout, ReadCpuTexture, ConfigureAlphaHitTest,
+    AllocateUnityObject, LoadUnityResource, UnloadUnityResource, DecodeImage, CatalogLayout, ReadCpuTexture, ConfigureAlphaHitTest, UseProfileStorage, ReadCommandLine,
     FieldRead, FieldWrite, ManagedCall, ExternalCall, IndirectCall, AddressEscape, MemoryWrite
 }
 
@@ -85,7 +85,7 @@ internal static class ReportFile
         else Check(report.Source.Architecture == "unavailable" && report.Source.Runtime == "fixture");
         Check(Guid.TryParseExact(report.Source.ModuleId, "D", out _) &&
             Version.TryParse(report.Source.AssemblyVersion, out _) && report.Source.AssemblyVersion.Length <= 24);
-        Check(report.DetailsOmittedForSize >= 0 && report.Methods.Length <= Analyzer.MaxMethods && report.Selections.Length <= 5 && report.NamedTargets.Length <= 24);
+        Check(report.DetailsOmittedForSize >= 0 && report.Methods.Length <= Analyzer.MaxMethods && report.Selections.Length <= 6 && report.NamedTargets.Length <= 24);
         foreach (var target in report.NamedTargets)
         {
             Check(Symbols.IsIdentifier(target.Type) && Symbols.IsIdentifier(target.Method));
