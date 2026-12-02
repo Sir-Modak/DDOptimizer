@@ -1,0 +1,98 @@
+name: DDOptimizer read-only research
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_sha:
+        description: Exact SHA approved by the curator and authorized in DDOPTIMIZER_RESEARCH_SHA
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ddoptimizer-local-runner
+  cancel-in-progress: false
+
+jobs:
+  research:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.reviewed_sha != '' && inputs.reviewed_sha == vars.DDOPTIMIZER_RESEARCH_SHA
+    runs-on: [self-hosted, Windows, X64, ddoptimizer]
+    timeout-minutes: 20
+    steps:
+      - name: Confirm authorization before checking out the reviewed code
+        env:
+          REQUESTED_SHA: ${{ inputs.reviewed_sha }}
+          APPROVED_SHA: ${{ vars.DDOPTIMIZER_RESEARCH_SHA }}
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:REQUESTED_SHA -cnotmatch '^[a-f0-9]{40}$' -or $env:REQUESTED_SHA -cne $env:APPROVED_SHA -or
+              $env:GITHUB_REF -cne 'refs/heads/main' -or $env:GITHUB_REPOSITORY -cne 'Sir-Modak/DDOptimizer') {
+            throw 'The requested commit has no research authorization.'
+          }
+          if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64' -or -not [Environment]::UserInteractive) {
+            throw 'Interactive Windows x64 runner required.'
+          }
+          $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+          if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            throw 'The research runner must use a non-elevated session.'
+          }
+          $folder = 'ddresearch-' + [guid]::NewGuid().ToString('N')
+          $checkout = Join-Path $env:GITHUB_WORKSPACE $folder
+          $report = Join-Path $env:RUNNER_TEMP $folder
+          if ((Test-Path -LiteralPath $checkout) -or (Test-Path -LiteralPath $report)) {
+            throw 'Research needs a new isolated checkout and report directory.'
+          }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_RESEARCH_CHECKOUT=' + $folder) -Encoding UTF8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_RESEARCH_REPORT=' + $report) -Encoding UTF8
+      - name: Check out authorized revision into a new directory
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ inputs.reviewed_sha }}
+          path: ${{ env.DD_RESEARCH_CHECKOUT }}
+          persist-credentials: false
+          set-safe-directory: false
+          clean: false
+          fetch-depth: 1
+      - name: Read local Steam metadata and verify the report
+        shell: powershell
+        env:
+          APPROVED_SHA: ${{ vars.DDOPTIMIZER_RESEARCH_SHA }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $checkout = Join-Path $env:GITHUB_WORKSPACE $env:DD_RESEARCH_CHECKOUT
+          $head = git -C $checkout rev-parse HEAD 2>$null
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:APPROVED_SHA) { throw 'Research checkout SHA mismatch.' }
+          $changes = @(git -C $checkout status --porcelain --untracked-files=all --ignored 2>$null)
+          if ($LASTEXITCODE -ne 0 -or $changes.Count) { throw 'Research checkout is not clean.' }
+          try {
+            & (Join-Path $checkout 'tools/source-collector/Research.ps1') -OutputDirectory $env:DD_RESEARCH_REPORT
+          } catch {
+            $reason = $_.Exception.Message
+            if ($reason -cmatch '^research-[A-Za-z-]+(?: CS\d{4}(?:,CS\d{4})*)?$') { throw $reason }
+            throw 'Research aborted before producing a verified report.'
+          }
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value ('Analyzed from reviewed commit: `' + $head + '`') -Encoding UTF8
+      - name: Make the two validated reports available to the curator
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ddoptimizer-research-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ env.DD_RESEARCH_REPORT }}/research.json
+            ${{ env.DD_RESEARCH_REPORT }}/research.md
+          if-no-files-found: error
+          retention-days: 7
+      - name: Remove only this job's isolated files
+        if: always() && env.DD_RESEARCH_CHECKOUT != ''
+        shell: powershell
+        run: |
+          $name = $env:DD_RESEARCH_CHECKOUT
+          if ($name -cnotmatch '^ddresearch-[a-f0-9]{32}$') { throw 'Unexpected research directory name.' }
+          foreach ($parent in @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP)) {
+            $target = Join-Path $parent $name
+            $item = Get-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
+            if ($item -and $item.PSIsContainer -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+              [IO.Directory]::Delete($target, $true)
+            }
+          }
