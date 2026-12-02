@@ -1,6 +1,6 @@
 # DDOptimizer
 
-Мод для Dynamic Dungeons Editor на Windows x64, Steam AppID 1694430, BuildID 26266074, Unity Mono. Контрольная версия 0.1.0-alpha хранится в [prototype/0.1.0-alpha](prototype/0.1.0-alpha). Тестовый кандидат 0.2.0 собран для BuildID 26266074. [Скачать ZIP](https://github.com/Sir-Modak/DDOptimizer/actions/runs/46934573390/artifacts/15635932804).
+Мод для Dynamic Dungeons Editor на Windows x64, Steam AppID 1694430, BuildID 26266074, Unity Mono. Контрольная версия 0.1.0-alpha хранится в [prototype/0.1.0-alpha](prototype/0.1.0-alpha). Тестовый кандидат 0.2.0 собран для BuildID 26266074. [Скачать ZIP](https://github.com/Sir-Modak/DDOptimizer/actions/runs/46949876689/artifacts/15643925564).
 
 Результаты исследования локальной сборки и границы оптимизации приведены в [карте R1](docs/research/R1_ARCHITECTURE_RU.md).
 
@@ -16,7 +16,7 @@
 
 При обнаружении альфы установщик останавливается. Используйте её собственную процедуру удаления после проверки манифеста. Уже установленный BepInEx принимается при совпадении закреплённых файлов. Изменённый или частично установленный загрузчик требует отдельной проверки. Если установка 0.2.0 прервалась, запустите `Uninstall.ps1` до следующей попытки. Конфигурация и журналы сохраняются.
 
-По умолчанию ограничение FPS действует только при выключенном VSync. Тестовый запуск `-ddoptimizer-trial` включает освобождение CPU-копии видеоминиатюр и ресурсов пула Unity VideoPlayer, создание миниатюр с исходным размером RenderTexture, ленивую генерацию и отложенное обновление layout. Для одного сравнения с оригинальным редактором запустите `Measure-DDOptimizer.cmd` из распакованного ZIP. Настройки находятся в `BepInEx/config/org.ddoptimizer.core.cfg`.
+По умолчанию ограничение FPS действует только при выключенном VSync. Тестовый запуск `-ddoptimizer-trial` включает освобождение CPU-копии видеоминиатюр и ресурсов пула Unity VideoPlayer, создание миниатюр с исходным размером RenderTexture, ленивую генерацию и освобождение миниатюр невидимых строк каталога, отложенное обновление layout. Для одного сравнения с оригинальным редактором запустите `Measure-DDOptimizer.cmd` из распакованного ZIP. Настройки находятся в `BepInEx/config/org.ddoptimizer.core.cfg`.
 
 - [Аудит и фактически выполненные проверки](docs/AUDIT_0.2.0_RU.md)
 - [Приёмка на Windows и проверка отката](docs/VALIDATION_0.2.0_RU.md)
