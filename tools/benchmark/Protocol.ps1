@@ -1,5 +1,5 @@
 function Read-DDMarkers([string]$Path) {
-    $pattern = '(?:^|\]\s+)DDOPT03 (start|sample) (\S+) (\d{1,10}) (0\.2\.0) ([A-F0-9]{64}) ([A-F0-9]{64}) (active|disabled|unsupported|rejected|fallback) (\d{1,3}) (-?\d{1,10}) (\d{1,18}) ([01]) (-?\d{1,7})(?: (\d{1,18}))?(?: ((?:(?:active|disabled|unsupported|rejected|fallback) ){5}(?:\d{1,18} ){7}\d{1,9}))?$'
+    $pattern = '(?:^|\]\s+)DDOPT03 (start|sample) (\S+) (\d{1,10}) (0\.2\.0) ([A-F0-9]{64}) ([A-F0-9]{64}) (active|disabled|unsupported|rejected|fallback) (\d{1,3}) (-?\d{1,10}) (\d{1,18}) ([01]) (-?\d{1,7})(?: (\d{1,18}))?(?: ((?:(?:active|disabled|unsupported|rejected|fallback) ){5}(?:\d{1,18} ){7}\d{1,9}))?(?: ((?:\d{1,18} ){7}[a-z0-9-]{1,32}))?$'
     $file = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
     $reader = [IO.StreamReader]::new($file)
     try {
@@ -11,6 +11,7 @@ function Read-DDMarkers([string]$Path) {
             if (-not [datetime]::TryParseExact($g[2].Value, 'O', [cultureinfo]::InvariantCulture,
                 [Globalization.DateTimeStyles]::RoundtripKind, [ref]$utc) -or $utc.Kind -ne 'Utc') { continue }
             $extra = if ($g[14].Success) { $g[14].Value.Split(' ') }
+            $split = if ($g[15].Success) { $g[15].Value.Split(' ') }
             [pscustomobject]@{
                 Kind = $g[1].Value; Utc = $utc; EditorPid = [long]$g[3].Value; Version = $g[4].Value
                 GameSHA256 = $g[5].Value; PluginSHA256 = $g[6].Value; Patch = $g[7].Value
@@ -21,7 +22,15 @@ function Read-DDMarkers([string]$Path) {
                     [pscustomobject]@{ CPUCopy = $extra[0]; Decoder = $extra[1]; Allocation = $extra[2]
                         Lazy = $extra[3]; Layout = $extra[4]; DirectAllocations = [long]$extra[5]
                         Deferred = [long]$extra[6]; LayoutQueued = [long]$extra[7]; Started = [long]$extra[8]
-                        Completed = [long]$extra[9]; Cancelled = [long]$extra[10]; Failed = [long]$extra[11]; Pending = [int]$extra[12] }
+                        Completed = [long]$extra[9]; Cancelled = [long]$extra[10]; Failed = [long]$extra[11]; Pending = [int]$extra[12]
+                        Imports = if ($split) {
+                            [pscustomobject]@{ Started = [long]$split[0]; Completed = [long]$split[1]
+                                Failed = [long]$split[2]; Pending = [long]$split[3] }
+                        } else { $null }
+                        Evicted = if ($split) { [long]$split[4] } else { 'unknown' }
+                        Waiting = if ($split) { [long]$split[5] } else { 'unknown' }
+                        QueuedCancelled = if ($split) { [long]$split[6] } else { 'unknown' }
+                        LazyError = if ($split) { $split[7] } else { 'unknown' } }
                 } else { $null }
                 MeasuredFPS = if ([int]$g[12].Value -ge 0) { [int]$g[12].Value / 1000.0 } else { 'unavailable' }
             }
@@ -76,7 +85,56 @@ function Test-DDSettled($Records, [datetime]$Confirmed, [datetime]$Now) {
         $state = $record.Features
         if (-not $state -or $state.Lazy -ne 'active' -or $state.Pending -ne 0 -or $state.Started -ne $latest.Started -or
             $state.Deferred -ne $latest.Deferred -or $state.Completed -ne $latest.Completed -or
-            $state.Cancelled -ne $latest.Cancelled -or $state.Failed -ne $latest.Failed) { return $false }
+            $state.Cancelled -ne $latest.Cancelled -or $state.Failed -ne $latest.Failed -or
+            ($latest.Imports -and (-not $state.Imports -or $state.Imports.Pending -ne 0 -or
+                $state.Imports.Started -ne $latest.Imports.Started -or $state.Imports.Completed -ne $latest.Imports.Completed -or
+                $state.Imports.Failed -ne $latest.Imports.Failed))) { return $false }
     }
     $true
+}
+
+function Get-DDTrialFeatures($Records, [datetime]$WorkloadBegin) {
+    $observed = @($Records)
+    $latest = if ($observed.Count) { $observed[-1] }
+    $first = @($observed | Where-Object Utc -le $WorkloadBegin | Select-Object -Last 1)
+    $baseline = if ($first.Count) { $first[0] }
+    $state = [ordered]@{}
+    $activity = @{
+        CPUCopy = 'Released'; Decoder = 'DecodersReleased'; Allocation = 'DirectAllocations'
+        Lazy = 'Deferred'; Layout = 'LayoutQueued'
+    }
+    foreach ($name in @('CPUCopy', 'Decoder', 'Allocation', 'Lazy', 'Layout')) {
+        $counter = $activity[$name]
+        $lastCount = if ($name -in @('CPUCopy', 'Decoder')) { $latest.$counter } else { $latest.Features.$counter }
+        $firstCount = if ($name -in @('CPUCopy', 'Decoder')) { $baseline.$counter } else { $baseline.Features.$counter }
+        $reason = 'none'
+        $bad = @($observed | Where-Object { $_.Features.$name -ne 'active' } | Select-Object -Last 1)
+        if (-not $latest.Features) { $reason = 'missing-feature-markers' }
+        elseif ($bad.Count) {
+            $reason = if ($name -eq 'Lazy' -and $bad[0].Features.LazyError -notin @('none', 'unknown', $null)) {
+                $bad[0].Features.LazyError
+            } elseif ($bad[0].Features.$name) { 'patch-' + $bad[0].Features.$name } else { 'missing-feature-state' }
+        } elseif ($firstCount -isnot [ValueType] -or $lastCount -isnot [ValueType]) { $reason = 'activity-unknown' }
+        elseif ($lastCount -le $firstCount) { $reason = 'workload-did-not-exercise-feature' }
+        if ($name -eq 'Lazy' -and $reason -eq 'none') {
+            $imports = $latest.Features.Imports
+            $initial = $baseline.Features.Imports
+            $decoders = $latest.Features
+            if (-not $imports -or -not $initial) { $reason = 'missing-import-counters' }
+            elseif ($imports.Failed -gt $initial.Failed -or $decoders.Failed -gt $baseline.Features.Failed) { $reason = 'import-or-decoder-failed' }
+            elseif ($imports.Pending -ne 0 -or $decoders.Pending -ne 0 -or
+                $imports.Started -ne ($imports.Completed + $imports.Failed) -or
+                $decoders.Started -ne ($decoders.Completed + $decoders.Failed + $decoders.Cancelled)) {
+                $reason = 'unfinished-import-or-decoder'
+            } elseif ($imports.Completed -le $initial.Completed -or $decoders.Completed -le $baseline.Features.Completed) {
+                $reason = 'no-completed-import-or-decoder'
+            }
+        }
+        $state[$name] = [ordered]@{
+            Expected = 'active'; State = if ($latest.Features.$name) { $latest.Features.$name } else { 'unknown' }
+            Valid = $reason -eq 'none'; Reason = $reason
+            Count = if ($lastCount -is [ValueType]) { $lastCount } else { 'unknown' }
+        }
+    }
+    $state
 }

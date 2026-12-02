@@ -11,8 +11,12 @@ $measure = Join-Path $PSScriptRoot '../tools/benchmark/Benchmark.ps1'
 $output = Join-Path $PSScriptRoot ('../results-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 $params = @{ GameRoot = $root; Run = 1; Scenario = 'trial'; Profile = 'Thumbnail'; VSync = $VSync
     TargetFPS = $TargetFPS; OutputDirectory = $output }
-$answer = Read-Host 'Use a disposable test scene and the same workload with videos at least 512 pixels wide or high in both runs. Press Enter to open the baseline, or enter Q to cancel'
+$answer = Read-Host 'Use a disposable scene and fresh test videos at least 512 pixels wide or high. Use exactly the same files in both runs. Enter their count, leave blank if unknown, or enter Q to cancel'
 if ($answer -eq 'Q') { return }
+if ($answer -match '^[1-9][0-9]{0,4}$') { $params.VideoCount = [int]$answer }
+$agreement = Read-Host 'Press Enter to confirm the same files and steps in both runs, or enter Q to cancel'
+if ($agreement -eq 'Q') { return }
+$params.SameWorkloadConfirmed = $true
 function Invoke-DDTrial([string]$Phase) {
     [void](Read-Host 'Keep the same scene, display and focus conditions. Press Enter BEFORE starting the import')
     [IO.Directory]::CreateDirectory([IO.Path]::GetFullPath($output)) | Out-Null
@@ -30,7 +34,7 @@ function Invoke-DDTrial([string]$Phase) {
             Receive-Job $job
             throw 'Sampler did not start.'
         }
-        [void](Read-Host 'Import the same workload now. When it finishes, press Enter, return focus to the editor and wait')
+        [void](Read-Host 'Import the files. Drag a new video to the scene immediately and check the first frame and playback. Scroll away for at least 10 seconds, return and check the previews. Press Enter when finished, then focus the editor and wait')
         [IO.File]::WriteAllText($signal, '')
         Receive-Job $job -Wait
         if ($job.State -ne 'Completed') { throw 'Trial measurement failed.' }
@@ -53,7 +57,8 @@ try {
     Start-Process 'steam://run/1694430//-ddoptimizer-trial/'
     Invoke-DDTrial B
     $reports = @(Join-Path $output 'trial-Thumbnail-1-A1.json'; Join-Path $output 'trial-Thumbnail-1-B.json')
-    & (Join-Path $PSScriptRoot '../tools/benchmark/Compare.ps1') -Pair -Report $reports -Output (Join-Path $output 'comparison.json')
+    try { & (Join-Path $PSScriptRoot '../tools/benchmark/Compare.ps1') -Pair -Report $reports -Output (Join-Path $output 'comparison.json') }
+    catch { Write-Warning 'Comparison is invalid. The phase reports and any comparison report were retained.' }
     Write-Host ('Result files: ' + [IO.Path]::GetFileName($output))
 } finally {
     if ($installed) {

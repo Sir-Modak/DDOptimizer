@@ -20,7 +20,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
     private const string GameHash = "A3416F140BE5EEF52E235E877E0D95219189B62C1CE3135D4461BD9D8900FE2A";
     private Harmony harmony, layoutHarmony, lazyHarmony;
     private string layoutState = "disabled", lazyState = "disabled", allocationState = "disabled";
-    private bool report, fpsChanged, vsyncChanged, previews, decoders;
+    private bool quitting, report, fpsChanged, vsyncChanged, previews, decoders;
     private int pid, previousFps, previousVsync, appliedFps;
     private string pluginHash, gameHash, patchState = "disabled";
     private float nextReport;
@@ -157,7 +157,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
     private void WriteMarker(string kind, int measuredFpsMilli)
     {
         Logger.LogInfo(String.Format(CultureInfo.InvariantCulture,
-            "DDOPT03 {0} {1:O} {2} {3} {4} {5} {6} {7} {8} {9} {10} {11} {12} {13} {14} {15} {16} {17} {18} {19} {20} {21} {22} {23} {24} {25}",
+            "DDOPT03 {0} {1:O} {2} {3} {4} {5} {6} {7} {8} {9} {10} {11} {12} {13} {14} {15} {16} {17} {18} {19} {20} {21} {22} {23} {24} {25} {26} {27} {28} {29} {30} {31} {32} {33}",
             kind, DateTime.UtcNow, pid, Version, gameHash, pluginHash,
             patchState == "active" && ((previews && !ThumbnailPatch.IsEnabled) || (decoders && !ThumbnailPatch.DecoderEnabled))
                 ? "fallback" : patchState,
@@ -170,16 +170,19 @@ public sealed class DDOptimizer : BaseUnityPlugin
             lazyState == "active" && !CatalogTexturePatch.Active ? "fallback" : lazyState,
             layoutState == "active" && !CatalogLayoutPatch.Active ? "fallback" : layoutState,
             ThumbnailPatch.DirectAllocations, CatalogTexturePatch.DeferredCount, CatalogLayoutPatch.Queued,
-            CatalogTexturePatch.TotalStarted, CatalogTexturePatch.TotalCompleted, CatalogTexturePatch.Cancelled,
-            CatalogTexturePatch.TotalFailed, CatalogTexturePatch.Pending));
+            CatalogTexturePatch.Started, CatalogTexturePatch.Completed, CatalogTexturePatch.Cancelled,
+            CatalogTexturePatch.Failed, CatalogTexturePatch.Pending,
+            CatalogTexturePatch.ImportsStarted, CatalogTexturePatch.ImportsCompleted, CatalogTexturePatch.ImportsFailed,
+            CatalogTexturePatch.ImportsPending, CatalogTexturePatch.Evicted, CatalogTexturePatch.Waiting,
+            CatalogTexturePatch.QueuedCancelled, CatalogTexturePatch.Failure));
     }
 
     private void RemovePatch()
     {
         if (lazyHarmony != null)
         {
-            CatalogTexturePatch.Disable();
             lazyHarmony.UnpatchSelf();
+            CatalogTexturePatch.Disable(quitting);
             lazyHarmony = null;
         }
         if (layoutHarmony != null)
@@ -200,6 +203,8 @@ public sealed class DDOptimizer : BaseUnityPlugin
         if (vsyncChanged && QualitySettings.vSyncCount == 0) QualitySettings.vSyncCount = previousVsync;
         fpsChanged = vsyncChanged = false;
     }
+
+    private void OnApplicationQuit() { quitting = true; }
 
     private void OnDestroy()
     {

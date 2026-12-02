@@ -129,18 +129,24 @@ internal static class ThumbnailPatch
             }
         }
         if (installCpuCopy) list.Insert(store, new CodeInstruction(OpCodes.Call, Release));
-        if (directAllocation)
+        if (directAllocation || trackLeases)
         {
             var constructor = typeof(Texture2D).GetConstructor(new[] { typeof(int), typeof(int) });
             int create = list.FindIndex(i => i.opcode == OpCodes.Newobj && Equals(i.operand, constructor));
             if (create < 2 || create >= store || list[create].labels.Count != 0 ||
                 list[0].opcode != OpCodes.Ldarg_1 || list[3].opcode != OpCodes.Stloc_0)
             {
+                if (trackLeases) throw new InvalidOperationException("Thumbnail allocation boundary changed.");
                 directAllocation = false;
                 return list;
             }
-            list[create] = new CodeInstruction(OpCodes.Ldloc_0);
-            list.Insert(create + 1, new CodeInstruction(OpCodes.Call, typeof(ThumbnailPatch).GetMethod(nameof(AllocateTexture))));
+            if (directAllocation)
+            {
+                list[create] = new CodeInstruction(OpCodes.Ldloc_0);
+                list.Insert(++create, new CodeInstruction(OpCodes.Call, typeof(ThumbnailPatch).GetMethod(nameof(AllocateTexture))));
+            }
+            if (trackLeases)
+                list.Insert(create + 1, new CodeInstruction(OpCodes.Call, typeof(CatalogTexturePatch).GetMethod(nameof(CatalogTexturePatch.RecordTexture))));
         }
         return list;
     }
@@ -209,12 +215,23 @@ internal static class ThumbnailPatch
         return player != null && player.renderMode == VideoRenderMode.APIOnly && player.source == VideoSource.Url;
     }
 
+    internal static void StopCancelledDecoder(VideoPlayer player)
+    {
+        if (decoderEnabled && IsThumbnailPlayer(player)) StopDecoder(player);
+        else ClearDecoder(player);
+    }
+
     private static void StopDecoder(VideoPlayer player)
+    {
+        ClearDecoder(player);
+        DecodersReleased++;
+    }
+
+    private static void ClearDecoder(VideoPlayer player)
     {
         player.sendFrameReadyEvents = false;
         player.Stop();
         player.url = String.Empty;
-        DecodersReleased++;
     }
 
     public static Sprite ReleaseCpuCopy(Sprite sprite)

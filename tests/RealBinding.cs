@@ -57,7 +57,8 @@ internal static class RealBinding
         var decoder = patch.Methods.Single(m => m.Name == "ReleaseDecoder");
         Require(Signature(decoder, "ThumbnailPatch", "ReleaseDecoder", "System.Void", "UnityEngine.Video.VideoPlayer") &&
             Calls(decoder).Any(m => m.DeclaringType.FullName == "ThumbnailPatch" && m.Name == "StopDecoder") &&
-            Calls(patch.Methods.Single(m => m.Name == "StopDecoder")).Any(m => Signature(m, "UnityEngine.Video.VideoPlayer", "Stop", "System.Void")),
+            Calls(patch.Methods.Single(m => m.Name == "StopDecoder")).Any(m => m.Name == "ClearDecoder") &&
+            Calls(patch.Methods.Single(m => m.Name == "ClearDecoder")).Any(m => Signature(m, "UnityEngine.Video.VideoPlayer", "Stop", "System.Void")),
             "Compiled decoder hook does not match the Unity API.");
         var dispose = type.Methods.Single(m => Signature(m, type.FullName, "Dispose", "System.Void", "System.Boolean"));
         var disposeBytes = System.Reflection.Metadata.PEReaderExtensions.GetMethodBody(pe, dispose.RVA).GetILBytes()!;
@@ -88,6 +89,22 @@ internal static class RealBinding
             Calls(plugin.MainModule.GetType("CatalogLayoutPatch").Methods.Single(m => m.Name == "Schedule"))
                 .Any(m => m.Name == "MarkLayoutForRebuild"),
             "The original layout boundary is no longer the final refresh operation.");
+        var loadedFile = game.MainModule.GetType("DynamicDungeons.FileHandling.LoadedFiles.LoadedFile");
+        var getter = loadedFile.Methods.Single(m => m.Name == "get_Thumbnail");
+        var consumers = game.MainModule.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasBody)
+            .SelectMany(m => Calls(m).Where(c => c.FullName == getter.FullName).Select(_ => m.DeclaringType.Name + "." + m.Name))
+            .OrderBy(n => n).ToArray();
+        Require(consumers.SequenceEqual(new[] { "BasePropInspector.Bind", "DragableLoadedFile.OnRefresh",
+            "DragableLoadedFile.OnRefresh", "HoverMouseMenu.SetOverlay", "LoadedFilesVisualizer.CreateDragable",
+            "LoadedFilesVisualizer.CreateDragable", "PropVideo.ShowFirstFramePlaceholder" }), "Video thumbnail consumers changed.");
+        var prop = game.MainModule.GetType("DynamicDungeons.Props.PropVideo");
+        Require(Calls(prop.Methods.Single(m => m.Name == "OnLoadedFileRefreshed")).Any(m => m.Name == "ShowFirstFramePlaceholder"),
+            "The original scene callback must show the newly published placeholder.");
+        var nativeGate = type.NestedTypes.Single(t => t.Name.StartsWith("<GenerateThumbnailSequentially>"));
+        var gateOps = nativeGate.Methods.Single(m => m.Name == "MoveNext").Body.Instructions;
+        Require(gateOps.Count(i => i.OpCode.Code == Code.Stsfld && i.Operand is FieldReference f &&
+            f.Name == "thumbnailGenerationInProgress") == 2 &&
+            gateOps.Any(i => CallName(i) == "CreateVideoThumbnail"), "Native coroutine gate or prepare call changed.");
         Require(unity.MainModule.GetType("UnityEngine.Texture2D").Methods.Any(m =>
             Signature(m, "UnityEngine.Texture2D", "Apply", "System.Void", "System.Boolean", "System.Boolean")),
             "Unity metadata is missing the texture API.");

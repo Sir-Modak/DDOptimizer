@@ -149,6 +149,26 @@ try {
                 $markers[14].Features.Pending = 1
                 Assert-True (-not (Test-DDSettled $markers $processStart $end)) 'Pending work was ignored.'
                 $markers[14].Features.Pending = 0
+                $revised = @(0..16 | ForEach-Object {
+                    $count = if ($_ -eq 0) { 0 } else { 1 }
+                    $lines[$_] -replace '4 0 59900 9 active active active active active 4 12 3 19 18 0 1 0$',
+                        "$count 0 59900 $count active active active active active $count $count $count $count $count 0 0 0 $count $count 0 0 $count 0 0 none"
+                })
+                $revised | Set-Content -LiteralPath $log
+                $trial = @(Read-DDMarkers $log)
+                $features = Get-DDTrialFeatures $trial $processStart
+                Assert-True ($trial.Count -eq 17 -and $trial[-1].Features.Evicted -eq 1 -and
+                    @($features.Values | Where-Object Valid).Count -eq 5) 'Separated trial counters did not validate.'
+                $trial[-1].Features.Allocation = 'rejected'
+                $trial[-1].Features.Lazy = 'fallback'
+                $trial[-1].Features.LazyError = 'catalog-tick'
+                $features = Get-DDTrialFeatures $trial $processStart
+                Assert-True (-not $features.Allocation.Valid -and $features.Lazy.Reason -eq 'catalog-tick') 'Trial masked isolated rejection or fallback.'
+                $trial[-1].Features.Lazy = 'active'
+                $trial[-1].Features.Imports.Failed = 1
+                $features = Get-DDTrialFeatures $trial $processStart
+                Assert-True ($features.Lazy.Reason -eq 'import-or-decoder-failed') 'Zero pending masked a failed import.'
+
                 $markers[6].Patch = 'fallback'
                 Assert-Throws { Confirm-DDMarkers $markers $editorPid $processStart $begin $end $gameHash $pluginHash } '*patch or frame settings changed*'
                 $markers[6].Patch = 'active'
@@ -206,6 +226,14 @@ try {
     $wrongFile = Join-Path $work 'wrong.json'
     $wrong | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath $wrongFile
     Assert-Throws { & $compare -Pair -Report @($reportPaths[0], $wrongFile) -Output $summary } '*not independent*'
+    Assert-True ((Get-Content -LiteralPath $summary -Raw | ConvertFrom-Json).Status -eq 'invalid') 'Invalid pair report was lost.'
+    $wrong | Add-Member -NotePropertyName ValidationStatus -NotePropertyValue 'partial'
+    $wrong | Add-Member -NotePropertyName ValidationIssues -NotePropertyValue @('Lazy:patch-fallback')
+    $wrong | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath $wrongFile
+    & $compare -Pair -Report @($reportPaths[0], $wrongFile) -Output $summary
+    $partial = Get-Content -LiteralPath $summary -Raw | ConvertFrom-Json
+    Assert-True ($partial.Status -eq 'partial' -and $partial.Phases[1].ValidationIssues[0] -eq 'Lazy:patch-fallback') 'Partial trial evidence was lost.'
+
 
     $script:gpuCalls = 0
     function Get-CimInstance {

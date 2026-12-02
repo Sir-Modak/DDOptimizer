@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -8,6 +9,8 @@ using System.Security.Cryptography;
 using System.Threading;
 using HarmonyLib;
 using UnityEngine;
+using UnityEngine.UI;
+using UnityEngine.Video;
 
 internal sealed class PatchFixture
 {
@@ -22,7 +25,7 @@ internal sealed class PatchFixture
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine("Fixture failed: " + ex.GetType().Name);
+            Console.Error.WriteLine("Fixture failed: " + ex.Message);
             return 1;
         }
     }
@@ -76,6 +79,140 @@ internal sealed class PatchFixture
             ThumbnailPatch.IsEnabled || ThumbnailPatch.Released != 1)
             throw new Exception("CPU release exception did not preserve fallback.");
         Console.WriteLine("PASS synthetic publication guards, unchanged geometry, CPU-copy release and ordinary fallback.");
+        VerifyCatalogLifecycle();
+    }
+
+    private sealed class TestVideo
+    {
+        public Sprite Current, Default;
+        public GameObject Player;
+        public readonly TestPool Pool = new TestPool();
+        public bool Disposed = false, ContentRefresh = false;
+        public Action Refreshed = null;
+        public static bool Gate;
+        public void Frame(VideoPlayer player, long number) { }
+        public void Prepare(VideoPlayer player) { }
+        public IEnumerator PrepareSequentially()
+        {
+            while (Gate) yield return null;
+            Gate = true;
+            yield return null;
+            Gate = false;
+        }
+    }
+
+    private sealed class TestPool
+    {
+        public int Returns;
+        public void RemoveObject(GameObject player) { player.activeSelf = false; Returns++; }
+    }
+
+    private sealed class TestRow : Behaviour
+    {
+        public TestVideo File { get; set; }
+        public readonly Image Image = new Image(), Sibling = new Image();
+    }
+
+    private static void VerifyCatalogLifecycle()
+    {
+        var video = typeof(TestVideo);
+        var row = typeof(TestRow);
+        var patch = typeof(CatalogTexturePatch);
+        var flags = BindingFlags.Static | BindingFlags.NonPublic;
+        void Bind(string name, object member) => patch.GetField(name, flags).SetValue(null, member);
+        patch.GetProperty("Active", flags).SetValue(null, true);
+        Bind("disposed", video.GetField("Disposed"));
+        Bind("generating", video.GetField("Gate"));
+        Bind("thumbnail", video.GetField("Current"));
+        Bind("defaultThumbnail", video.GetField("Default"));
+        Bind("contentRefresh", video.GetField("ContentRefresh"));
+        Bind("refreshed", video.GetField("Refreshed"));
+        Bind("prefab", video.GetField("Player"));
+        Bind("pool", video.GetField("Pool"));
+        Bind("returnObject", typeof(TestPool).GetMethod("RemoveObject"));
+        Bind("frame", video.GetMethod("Frame"));
+        Bind("prepare", video.GetMethod("Prepare"));
+        Bind("rowFile", row.GetProperty("File"));
+        Bind("rowImage", row.GetField("Image"));
+        Bind("siblingImage", row.GetField("Sibling"));
+
+        var placeholder = Sprite.Create(new Texture2D(2, 2), default, default);
+        TestVideo Asset() => new TestVideo { Default = placeholder, Current = placeholder };
+        var first = Asset();
+        var second = Asset();
+        CatalogTexturePatch.Defer(first);
+        CatalogTexturePatch.Defer(second);
+        CatalogTexturePatch.BeforeGenerate(first, out var firstStart);
+        CatalogTexturePatch.BeforeGenerate(first, out var duplicate);
+        CatalogTexturePatch.BeforeGenerate(second, out var secondStart);
+        var firstRoutine = first.PrepareSequentially();
+        var secondRoutine = second.PrepareSequentially();
+        CatalogTexturePatch.GuardSequential(first, ref firstRoutine);
+        CatalogTexturePatch.GuardSequential(second, ref secondRoutine);
+        if (!firstStart || duplicate || !secondStart || CatalogTexturePatch.Pending != 2 ||
+            !firstRoutine.MoveNext() || !secondRoutine.MoveNext() || CatalogTexturePatch.Pending != 1)
+            throw new Exception("Native preparation did not deduplicate or wait for the gate.");
+        CatalogTexturePatch.BeforeDispose(second, true);
+        second.Disposed = true;
+        if (secondRoutine.MoveNext() || !TestVideo.Gate || firstRoutine.MoveNext() || TestVideo.Gate || CatalogTexturePatch.Pending != 0)
+            throw new Exception("Cancelling a waiting import broke the active coroutine gate.");
+
+        Sprite Publish(TestVideo owner)
+        {
+            CatalogTexturePatch.BeforeGenerate(owner, out var schedule);
+            var coroutine = owner.PrepareSequentially();
+            CatalogTexturePatch.GuardSequential(owner, ref coroutine);
+            if (!schedule || !coroutine.MoveNext()) throw new Exception("Reload was not scheduled.");
+            var player = new VideoPlayer();
+            player.gameObject = new GameObject { AttachedComponent = player };
+            owner.Player = player.gameObject;
+            CatalogTexturePatch.BeforeCreate(owner, out var started);
+            if (started != player) throw new Exception("Decoder lease not registered.");
+            CatalogTexturePatch.BeforeFrame(player, out var state);
+            var texture = CatalogTexturePatch.RecordTexture(new Texture2D(640, 480));
+            owner.Current = Sprite.Create(texture, default, default);
+            owner.Player = null;
+            CatalogTexturePatch.TakenFrame(player);
+            CatalogTexturePatch.AfterFrame(player, state, null);
+            if (coroutine.MoveNext()) throw new Exception("Synthetic prepare did not release its gate.");
+            return owner.Current;
+        }
+
+        var one = new TestRow { File = first };
+        var two = new TestRow { File = first };
+        CatalogTexturePatch.Attach(one, first);
+        CatalogTexturePatch.Attach(two, first);
+        var old = Publish(first);
+        CatalogTexturePatch.AttachSibling(one);
+        CatalogTexturePatch.AttachSibling(two);
+        one.isActiveAndEnabled = true;
+        Time.realtimeSinceStartup = 6;
+        CatalogTexturePatch.Tick();
+        if (old.Destroyed) throw new Exception("A live catalog binding lost its texture.");
+        one.isActiveAndEnabled = false;
+        Time.realtimeSinceStartup = 12;
+        CatalogTexturePatch.Tick();
+        if (first.Current != placeholder || one.Image.sprite != placeholder || one.Sibling.sprite != placeholder ||
+            two.Image.sprite != placeholder || two.Sibling.sprite != placeholder || !old.Destroyed || !old.texture.Destroyed ||
+            placeholder.Destroyed || CatalogTexturePatch.Evicted != 1)
+            throw new Exception("Eviction did not release an exclusively owned pair after clearing every image.");
+
+        var replacement = Publish(first);
+        CatalogTexturePatch.ProtectEscapedThumbnail(first);
+        Time.realtimeSinceStartup = 18;
+        CatalogTexturePatch.Tick();
+        if (!CatalogTexturePatch.Active || first.Current != replacement || replacement.Destroyed)
+            throw new Exception("A preview borrowed by scene or inspector was evicted.");
+
+        var wrong = new VideoPlayer { url = "old" };
+        wrong.gameObject = new GameObject { AttachedComponent = wrong };
+        first.Player = wrong.gameObject;
+        CatalogTexturePatch.BeforeCreate(first, out _);
+        CatalogTexturePatch.BeforeRefresh(first);
+        if (first.Player != null || first.Pool.Returns != 1 || wrong.Stops != 1 || wrong.url != "" ||
+            CatalogTexturePatch.Pending != 0 || CatalogTexturePatch.Cancelled != 1 || CatalogTexturePatch.QueuedCancelled != 1)
+            throw new Exception("Reimport did not cancel its previous decoder before pool return.");
+        Console.WriteLine("PASS synthetic catalog lifetime, multi-row eviction, pinned consumers and cancelled preparation.");
     }
 
     private static void VerifyIlHashes(string report)

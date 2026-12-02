@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -25,28 +26,44 @@ internal static class CatalogTexturePatch
     private static long importStarted, imported, importFailed;
     private static int importPending;
     private static MethodInfo wrapLoad;
-    internal static long TotalStarted => Started + System.Threading.Interlocked.Read(ref importStarted);
-    internal static long TotalCompleted => Completed + System.Threading.Interlocked.Read(ref imported);
-    internal static long TotalFailed => Failed + System.Threading.Interlocked.Read(ref importFailed);
-    private sealed class Deferred { public WeakReference Row; }
-    private sealed class Lease
+    internal static long ImportsStarted => System.Threading.Interlocked.Read(ref importStarted);
+    internal static long ImportsCompleted => System.Threading.Interlocked.Read(ref imported);
+    internal static long ImportsFailed => System.Threading.Interlocked.Read(ref importFailed);
+    internal static int ImportsPending => importPending;
+
+    private sealed class Preview
+    {
+        public readonly List<WeakReference> Rows = new List<WeakReference>();
+        public readonly List<WeakReference> Inspectors = new List<WeakReference>();
+        public bool Deferred, Waiting, Escaped, RetryBlocked;
+        public float LastVisible;
+        public Sprite Owned;
+        public Lease Decoder;
+    }
+    internal sealed class Lease
     {
         public object Owner;
         public GameObject Object;
+        public VideoPlayer Player;
         public VideoPlayer.FrameReadyEventHandler Frame;
         public VideoPlayer.EventHandler Prepare;
         public bool Error;
+        public float Deadline;
+        public Texture2D Texture;
+        public Sprite Retired;
     }
-    private static readonly ConditionalWeakTable<object, Deferred> DeferredAssets = new ConditionalWeakTable<object, Deferred>();
+    private static readonly ConditionalWeakTable<object, Preview> Assets = new ConditionalWeakTable<object, Preview>();
     private static readonly List<WeakReference> Queue = new List<WeakReference>();
     private static readonly Dictionary<VideoPlayer, Lease> Leases = new Dictionary<VideoPlayer, Lease>();
     private static readonly Vector3[] Corners = new Vector3[4];
     private static MethodInfo generate, frame, prepare, returnObject;
     private static FieldInfo disposed, prefab, pool;
     private static PropertyInfo loadedAsset, mainAsset, rowFile;
+    private static MethodInfo getThumbnail;
+    private static FieldInfo defaultThumbnail, generating, rowImage, siblingImage, contentRefresh, refreshed;
+    private static int waiting;
     private static FieldInfo hoverRow, boundProp, inspectorImage, thumbnail;
-    private static bool hasError;
-    private static readonly ConditionalWeakTable<object, WeakReference> Inspectors = new ConditionalWeakTable<object, WeakReference>();
+
     private static int cursor;
     private static float nextTick;
     internal static bool Active { get; private set; }
@@ -55,7 +72,26 @@ internal static class CatalogTexturePatch
     internal static long Completed { get; private set; }
     internal static long Cancelled { get; private set; }
     internal static long Failed { get; private set; }
-    internal static int Pending { get { return Leases.Count + importPending; } }
+    internal static int Pending => Leases.Count + waiting;
+    internal static long Evicted { get; private set; }
+    internal static long QueuedCancelled { get; private set; }
+    internal static int Waiting => waiting;
+    internal static string Failure { get; private set; } = "none";
+
+    private static void Fallback(string reason)
+    {
+        if (Failure == "none") Failure = reason;
+        Active = false;
+    }
+
+    private static Preview Track(object owner)
+    {
+        if (Assets.TryGetValue(owner, out var existing)) return existing;
+        var state = new Preview();
+        Assets.Add(owner, state);
+        Queue.Add(new WeakReference(owner));
+        return state;
+    }
 
     private const BindingFlags Instance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
 
@@ -68,8 +104,20 @@ internal static class CatalogTexturePatch
         var create = video.GetMethod("CreateVideoThumbnail", Instance);
         var destroy = video.GetMethod("Dispose", Instance, null, new[] { typeof(bool) }, null);
         var setFile = row.GetMethod("set_LoadedFile");
+        var setSibling = row.GetMethod("set_SiblingImageGO");
+        var redraw = row.GetMethod("OnRefresh");
+        var visualizer = game.GetType("DynamicDungeons.FileHandling.UI.LoadedFilesVisualizer", true);
+        var createRow = visualizer.GetMethod("CreateDragable", Instance);
+        rowImage = row.GetField("image", Instance);
+        siblingImage = row.GetField("siblingsImage", Instance);
+        defaultThumbnail = video.GetField("defaultThumbnail", Instance);
+        contentRefresh = video.GetField("contentRefreshPending", Instance);
+        refreshed = video.BaseType.BaseType.GetField("refreshed", Instance);
+        generating = video.GetField("thumbnailGenerationInProgress", BindingFlags.Static | BindingFlags.NonPublic);
+        var sequential = video.GetMethod("GenerateThumbnailSequentially", Instance);
         var drag = row.GetMethod("OnBeginDrag");
         var open = prop.GetMethod("BeginOpenMedia", Instance);
+        var showFrame = prop.GetMethod("ShowFirstFramePlaceholder", Instance);
         var bind = inspector.GetMethod("Bind");
         Type hover = game.GetType("DynamicDungeons.HoverMouseMenu", true);
         var overlay = hover.GetMethod("SetOverlay", Instance);
@@ -77,6 +125,7 @@ internal static class CatalogTexturePatch
         boundProp = inspector.GetField("boundProp", Instance);
         inspectorImage = inspector.GetField("thumbnailImage", Instance);
         thumbnail = video.BaseType.BaseType.GetField("thumbnail", Instance);
+        getThumbnail = video.BaseType.BaseType.GetProperty("Thumbnail", Instance)?.GetGetMethod();
         Type fileHandler = game.GetType("DynamicDungeons.FileHandling.OpenFileHandler", true);
         var load = fileHandler.GetMethods().Single(m => m.Name == "Load" && m.GetParameters().Length == 5);
         var parameters = load.GetParameters();
@@ -102,7 +151,12 @@ internal static class CatalogTexturePatch
             disposed?.FieldType != typeof(bool) || returnObject == null || rowFile == null || loadedAsset == null || mainAsset == null ||
             new MethodBase[] { constructor, create, setFile, open, bind }.Any(m => m == null || Harmony.GetPatchInfo(m) != null) ||
             destroy == null || drag == null || overlay == null || hoverRow == null || refresh == null ||
-            boundProp == null || inspectorImage?.FieldType != typeof(Image) || thumbnail?.FieldType != typeof(Sprite))
+            boundProp == null || inspectorImage?.FieldType != typeof(Image) || thumbnail?.FieldType != typeof(Sprite) ||
+            getThumbnail == null || defaultThumbnail?.FieldType != typeof(Sprite) || generating?.FieldType != typeof(bool) ||
+            contentRefresh?.FieldType != typeof(bool) || refreshed?.FieldType != typeof(Action) ||
+            showFrame == null || sequential?.ReturnType != typeof(IEnumerator) || setSibling == null || redraw == null || createRow == null ||
+            rowImage?.FieldType != typeof(Image) || siblingImage?.FieldType != typeof(Image) ||
+            Harmony.GetPatchInfo(getThumbnail) != null || Harmony.GetPatchInfo(createRow) != null)
             throw new InvalidOperationException("Unexpected lazy thumbnail methods.");
 
         harmony.Patch(create, prefix: Hook(nameof(BeforeCreate)), transpiler: Hook(nameof(FixFailedCreate)),
@@ -110,9 +164,17 @@ internal static class CatalogTexturePatch
         var cancel = Hook(nameof(BeforeDispose));
         cancel.priority = Priority.First;
         harmony.Patch(destroy, prefix: cancel);
-        harmony.Patch(setFile, postfix: Hook(nameof(Attach)));
+        harmony.Patch(setFile, prefix: Hook(nameof(Detach)), postfix: Hook(nameof(Attach)));
+        harmony.Patch(setSibling, postfix: Hook(nameof(AttachSibling)));
+        harmony.Patch(redraw, transpiler: Hook(nameof(ReadCatalogThumbnail)));
+        harmony.Patch(createRow, transpiler: Hook(nameof(ReadCatalogThumbnail)));
+        harmony.Patch(getThumbnail, postfix: Hook(nameof(ProtectEscapedThumbnail)));
+        harmony.Patch(generate, prefix: Hook(nameof(BeforeGenerate)), finalizer: Hook(nameof(AfterGenerate)));
+        harmony.Patch(sequential, postfix: Hook(nameof(GuardSequential)));
+        harmony.Patch(frame, prefix: Hook(nameof(BeforeFrame)), finalizer: Hook(nameof(AfterFrame)));
         harmony.Patch(drag, prefix: Hook(nameof(BeforeDrag)));
         harmony.Patch(open, prefix: Hook(nameof(BeforeScene)));
+        harmony.Patch(showFrame, prefix: Hook(nameof(BeforeScene)));
         harmony.Patch(bind, prefix: Hook(nameof(BeforeInspect)), postfix: Hook(nameof(AfterInspect)));
         harmony.Patch(overlay, prefix: Hook(nameof(BeforeOverlay)));
         harmony.Patch(load, prefix: Hook(nameof(BeforeLoad)), finalizer: Hook(nameof(AfterLoad)));
@@ -128,7 +190,7 @@ internal static class CatalogTexturePatch
         __state = null;
         if (!Active) return;
         try { __state = (Import)wrapLoad.Invoke(null, new object[] { __args }); }
-        catch (Exception) { Active = false; }
+        catch (Exception) { Fallback("hook"); }
     }
 
     private static Import WrapLoad<TType, TFile>(object[] args)
@@ -139,8 +201,12 @@ internal static class CatalogTexturePatch
         var unavailable = (Action)args[4];
         args[1] = (Action<TType, TFile>)((type, file) =>
         {
-            try { success?.Invoke(type, file); }
-            finally { measurement.End(true); }
+            try
+            {
+                success?.Invoke(type, file);
+                measurement.End(file != null);
+            }
+            catch { measurement.End(false); throw; }
         });
         args[3] = (Action<Exception>)(exception =>
         {
@@ -189,6 +255,36 @@ internal static class CatalogTexturePatch
         return list;
     }
 
+    public static IEnumerable<CodeInstruction> ReadCatalogThumbnail(IEnumerable<CodeInstruction> instructions)
+    {
+        var list = instructions.ToList();
+        var reads = list.Where(i => i.opcode == OpCodes.Callvirt && Equals(i.operand, getThumbnail)).ToArray();
+        if (reads.Length != 2) throw new InvalidOperationException("Catalog thumbnail reads changed.");
+        foreach (var read in reads)
+        {
+            read.opcode = OpCodes.Call;
+            read.operand = typeof(CatalogTexturePatch).GetMethod(nameof(CatalogThumbnail));
+        }
+        return list;
+    }
+
+    public static Sprite CatalogThumbnail(object owner) => (Sprite)thumbnail.GetValue(owner);
+
+    // Every ordinary getter remains protected. Only the two verified row-writing methods
+    // use the unpinned accessor, and both of their Image bindings are tracked below.
+    public static void ProtectEscapedThumbnail(object __instance)
+    {
+        try
+        {
+            if (Assets.TryGetValue(__instance, out var state))
+            {
+                state.Escaped = true;
+                TryRequest(__instance, state);
+            }
+        }
+        catch (Exception) { Fallback("thumbnail-read"); }
+    }
+
     public static void Defer(object owner)
     {
         if (!Active)
@@ -196,96 +292,262 @@ internal static class CatalogTexturePatch
             generate.Invoke(owner, null);
             return;
         }
-        DeferredAssets.GetValue(owner, key => new Deferred());
-        Queue.Add(new WeakReference(owner));
+        Track(owner).Deferred = true;
         DeferredCount++;
+    }
+
+    public static void Detach(Component __instance)
+    {
+        try
+        {
+            var owner = rowFile.GetValue(__instance, null);
+            if (owner == null || !Assets.TryGetValue(owner, out var state)) return;
+            state.Rows.RemoveAll(reference => !reference.IsAlive || ReferenceEquals(reference.Target, __instance));
+            ReplaceRowSprite(__instance, state.Owned, (Sprite)defaultThumbnail.GetValue(owner));
+        }
+        catch (Exception) { Fallback("row-detach"); }
     }
 
     public static void Attach(Component __instance, object __0)
     {
-        Deferred asset;
-        if (__0 != null && DeferredAssets.TryGetValue(__0, out asset)) asset.Row = new WeakReference(__instance);
+        try
+        {
+            if (__0 == null || !Assets.TryGetValue(__0, out var state)) return;
+            state.Rows.Add(new WeakReference(__instance));
+            AttachSibling(__instance);
+        }
+        catch (Exception) { Fallback("row-attach"); }
     }
 
-    public static void BeforeRefresh(object __instance) { DeferredAssets.Remove(__instance); }
+    public static void AttachSibling(Component __instance)
+    {
+        try
+        {
+            var owner = rowFile.GetValue(__instance, null);
+            if (owner == null || !Assets.TryGetValue(owner, out _)) return;
+            var sprite = CatalogThumbnail(owner);
+            var image = (Image)rowImage.GetValue(__instance);
+            var sibling = (Image)siblingImage.GetValue(__instance);
+            if (image != null) image.sprite = sprite;
+            if (sibling != null) sibling.sprite = sprite;
+        }
+        catch (Exception) { Fallback("row-image"); }
+    }
+
+    public static void BeforeRefresh(object __instance)
+    {
+        try
+        {
+            if (!Active && !Assets.TryGetValue(__instance, out _)) return;
+            var state = Track(__instance);
+            state.Deferred = false;
+            state.RetryBlocked = false;
+            CancelDecoder(state);
+            // A waiting native coroutine reads the latest path when it acquires the gate.
+        }
+        catch (Exception) { Fallback("reload"); }
+    }
 
     public static void BeforeOverlay(object __instance)
     {
         try { RequestFrom(rowFile, hoverRow.GetValue(__instance)); }
-        catch (Exception) { Active = false; }
+        catch (Exception) { Fallback("overlay"); }
     }
 
     public static void AfterInspect(object __instance, object __0)
     {
         try
         {
-            if (!Active || __0 == null) return;
+            if (__0 == null) return;
             object owner = mainAsset.GetValue(__0, null);
-            if (owner == null || !prefab.DeclaringType.IsInstanceOfType(owner)) return;
-            Inspectors.Remove(owner);
-            Inspectors.Add(owner, new WeakReference(__instance));
+            if (owner == null || !Assets.TryGetValue(owner, out var state)) return;
+            state.Inspectors.RemoveAll(reference => !reference.IsAlive || ReferenceEquals(reference.Target, __instance));
+            state.Inspectors.Add(new WeakReference(__instance));
         }
-        catch (Exception) { Active = false; }
+        catch (Exception) { Fallback("inspector"); }
     }
 
-    public static void BeforeDrag(Component __instance) { RequestFrom(rowFile, __instance); }
+    public static void BeforeDrag(Component __instance) { RequestFrom(rowFile, __instance, false); }
     public static void BeforeScene(object __instance) { RequestFrom(loadedAsset, __instance); }
     public static void BeforeInspect(object __0) { RequestFrom(mainAsset, __0); }
 
-    private static void RequestFrom(PropertyInfo property, object target)
+    private static void RequestFrom(PropertyInfo property, object target, bool pin = true)
     {
-        try { if (Active && target != null) Request(property.GetValue(target, null)); }
-        catch (Exception) { Active = false; }
+        try
+        {
+            var owner = target == null ? null : property.GetValue(target, null);
+            if (owner == null || !Assets.TryGetValue(owner, out var state)) return;
+            if (pin) state.Escaped = true;
+            TryRequest(owner, state);
+        }
+        catch (Exception) { Fallback("consumer-request"); }
     }
 
-    private static void Request(object owner)
+    private static void TryRequest(object owner, Preview state)
     {
-        if (owner == null || !DeferredAssets.TryGetValue(owner, out _)) return;
-        if (!(bool)disposed.GetValue(owner)) generate.Invoke(owner, null);
-        DeferredAssets.Remove(owner);
+        if (!state.Deferred || state.Waiting || state.Decoder != null || state.RetryBlocked) return;
+        bool wasActive = Active;
+        try
+        {
+            if (!(bool)disposed.GetValue(owner)) generate.Invoke(owner, null);
+        }
+        catch (Exception)
+        {
+            state.Deferred = true;
+            if (!wasActive) state.RetryBlocked = true;
+            Fallback("request");
+        }
+    }
+
+    public static bool BeforeGenerate(object __instance, out bool __state)
+    {
+        __state = false;
+        if (!Active && !Assets.TryGetValue(__instance, out _)) return true;
+        var state = Track(__instance);
+        if ((bool)disposed.GetValue(__instance) || state.Waiting || state.Decoder != null) return false;
+        state.Waiting = __state = true;
+        state.Deferred = false;
+        waiting++;
+        return true;
+    }
+
+    public static void AfterGenerate(object __instance, bool __state, Exception __exception)
+    {
+        if (!__state || __exception == null) return;
+        var state = Track(__instance);
+        EndWait(state);
+        state.Deferred = Active;
+        Fallback("schedule");
+    }
+
+    public static void GuardSequential(object __instance, ref IEnumerator __result)
+    {
+        if (Assets.TryGetValue(__instance, out var state) && state.Waiting)
+            __result = RunSequential(__instance, state, __result);
+    }
+
+    private static IEnumerator RunSequential(object owner, Preview state, IEnumerator original)
+    {
+        bool ownsGate = false;
+        try
+        {
+            while (true)
+            {
+                if (!ownsGate && (bool)disposed.GetValue(owner)) yield break;
+                bool canEnter = !ownsGate && !(bool)generating.GetValue(null);
+                bool moved;
+                try { moved = original.MoveNext(); }
+                catch (Exception)
+                {
+                    if (canEnter || ownsGate) generating.SetValue(null, false);
+                    state.Deferred = Active;
+                    state.RetryBlocked = !Active;
+                    Fallback("native-coroutine");
+                    throw;
+                }
+                if (!moved) yield break;
+                if (canEnter)
+                {
+                    ownsGate = true;
+                    EndWait(state);
+                }
+                yield return original.Current;
+            }
+        }
+        finally
+        {
+            if (ownsGate) generating.SetValue(null, false);
+            if (!ownsGate) EndWait(state);
+            (original as IDisposable)?.Dispose();
+        }
+    }
+
+    private static void EndWait(Preview state)
+    {
+        if (!state.Waiting) return;
+        state.Waiting = false;
+        waiting--;
+    }
+
+    private static void ReplaceRowSprite(Component row, Sprite old, Sprite replacement)
+    {
+        if (old == null || row == null) return;
+        var image = (Image)rowImage.GetValue(row);
+        var sibling = (Image)siblingImage.GetValue(row);
+        if (image != null && image.sprite == old) image.sprite = replacement;
+        if (sibling != null && sibling.sprite == old) sibling.sprite = replacement;
+    }
+
+    private static void ReleaseOwned(Preview state, Sprite old, Sprite replacement)
+    {
+        if (!Active || old == null || state.Escaped) return;
+        foreach (var reference in state.Rows)
+            ReplaceRowSprite(reference.Target as Component, old, replacement);
+        DestroyPair(old);
+    }
+
+    private static void DestroyPair(Sprite old)
+    {
+        var texture = old.texture;
+        UnityEngine.Object.Destroy(old);
+        if (texture != null) UnityEngine.Object.Destroy(texture);
     }
 
     internal static void Tick()
     {
-        if (hasError)
+        float now = Time.realtimeSinceStartup;
+        if (now < nextTick) return;
+        nextTick = now + 0.1f;
+        foreach (var entry in Leases.Where(pair => pair.Value.Error || now >= pair.Value.Deadline).ToArray())
         {
-            hasError = false;
-            foreach (var entry in Leases.Where(pair => pair.Value.Error).ToArray())
-            {
-                try
-                {
-                    if (Take(entry.Key, entry.Value.Owner, true) == null) continue;
-                    Failed++;
-                    if (ReferenceEquals(prefab.GetValue(entry.Value.Owner), entry.Value.Object))
-                        ReturnFailed(entry.Key, entry.Value);
-                }
-                catch (Exception) { Active = false; }
-            }
+            FailLease(entry.Key, entry.Value);
         }
-        if (Queue.Count == 0 || Time.realtimeSinceStartup < nextTick) return;
-        nextTick = Time.realtimeSinceStartup + 0.1f;
-        int started = 0;
-        for (int i = 0; i < Math.Min(Queue.Count, 32) && started < 2; i++)
+        for (int i = 0, count = Math.Min(Queue.Count, 32); i < count && Queue.Count != 0; i++)
         {
             if (cursor >= Queue.Count) cursor = 0;
             object owner = Queue[cursor].Target;
-            Deferred asset;
-            if (owner == null || !DeferredAssets.TryGetValue(owner, out asset))
+            if (owner == null || !Assets.TryGetValue(owner, out var state))
             {
                 Queue[cursor] = Queue[Queue.Count - 1];
                 Queue.RemoveAt(Queue.Count - 1);
                 continue;
             }
+            cursor++;
             try
             {
-                if (!Active || IsVisible(asset.Row?.Target as Behaviour, owner))
+                if ((bool)disposed.GetValue(owner)) continue;
+                if (!Active)
                 {
-                    Request(owner);
-                    started++;
+                    TryRequest(owner, state);
+                    continue;
+                }
+                state.Rows.RemoveAll(reference => (reference.Target as Component) == null);
+                if (state.Rows.Any(reference => IsVisible(reference.Target as Behaviour, owner)))
+                {
+                    state.LastVisible = now;
+                    if (Pending < 2) TryRequest(owner, state);
+                }
+                else if (!state.Escaped && !state.Waiting && state.Decoder == null && state.Owned != null &&
+                    state.Owned == CatalogThumbnail(owner) && now - state.LastVisible >= 5f)
+                {
+                    var old = state.Owned;
+                    var placeholder = (Sprite)defaultThumbnail.GetValue(owner);
+                    foreach (var reference in state.Rows)
+                        ReplaceRowSprite(reference.Target as Component, old, placeholder);
+                    if (state.Escaped)
+                    {
+                        foreach (var reference in state.Rows)
+                            ReplaceRowSprite(reference.Target as Component, placeholder, old);
+                        continue;
+                    }
+                    thumbnail.SetValue(owner, placeholder);
+                    state.Owned = null;
+                    state.Deferred = true;
+                    DestroyPair(old);
+                    Evicted++;
                 }
             }
-            catch (Exception) { Active = false; }
-            cursor++;
+            catch (Exception) { Fallback("catalog-tick"); }
         }
     }
 
@@ -312,115 +574,234 @@ internal static class CatalogTexturePatch
     public static void BeforeCreate(object __instance, out VideoPlayer __state)
     {
         __state = null;
-        if (!Active) return;
+        if (!Active && !Assets.TryGetValue(__instance, out _)) return;
         try
         {
+            var state = Track(__instance);
             var go = prefab.GetValue(__instance) as GameObject;
             var player = go == null ? null : go.GetComponent<VideoPlayer>();
-            if (player == null || Leases.ContainsKey(player)) return;
-            var lease = new Lease { Owner = __instance, Object = go,
+            if (player == null || Leases.ContainsKey(player))
+            {
+                Fallback("pool");
+                return;
+            }
+            var lease = new Lease { Owner = __instance, Object = go, Player = player, Deadline = Time.realtimeSinceStartup + 30f,
                 Frame = (VideoPlayer.FrameReadyEventHandler)Delegate.CreateDelegate(typeof(VideoPlayer.FrameReadyEventHandler), __instance, frame),
                 Prepare = (VideoPlayer.EventHandler)Delegate.CreateDelegate(typeof(VideoPlayer.EventHandler), __instance, prepare) };
             player.errorReceived += OnError;
             Leases.Add(player, lease);
+            state.Decoder = lease;
             __state = player;
             Started++;
         }
-        catch (Exception) { Active = false; }
+        catch (Exception) { Fallback("prepare-hook"); }
     }
 
     public static void AfterCreate(object __instance, VideoPlayer __state, Exception __exception)
     {
-        if (__state == null) return;
-        try
-        {
-            var lease = Take(__state, __instance, __exception != null || prefab.GetValue(__instance) == null);
-            if (lease == null) return;
-            Failed++;
-            if (ReferenceEquals(prefab.GetValue(__instance), lease.Object)) ReturnFailed(__state, lease);
-            else ThumbnailPatch.ReleaseDecoder(__state);
-        }
-        catch (Exception) { Active = false; }
+        if (__state != null && Leases.TryGetValue(__state, out var lease) &&
+            (__exception != null || prefab.GetValue(__instance) == null)) FailLease(__state, lease);
+    }
+
+    [ThreadStatic] private static Lease frameLease;
+
+    public sealed class FrameState
+    {
+        internal Lease Current, Parent;
+        internal RenderTexture RenderTarget;
+    }
+
+    public static void BeforeFrame(VideoPlayer __0, out FrameState __state)
+    {
+        Leases.TryGetValue(__0, out var current);
+        __state = current == null && frameLease == null ? null :
+            new FrameState { Current = current, Parent = frameLease, RenderTarget = RenderTexture.active };
+        frameLease = current;
+    }
+
+    public static Texture2D RecordTexture(Texture2D texture)
+    {
+        if (frameLease != null) frameLease.Texture = texture;
+        return texture;
     }
 
     public static void TakenFrame(VideoPlayer player)
     {
         try
         {
-            var lease = Take(player, null, true);
+            var lease = Take(player);
             if (lease == null) return;
-            Completed++;
-            WeakReference weak;
-            if (!Inspectors.TryGetValue(lease.Owner, out weak)) return;
-            Inspectors.Remove(lease.Owner);
-            var inspector = weak.Target as Component;
-            if (inspector == null) return;
-            var bound = boundProp.GetValue(inspector);
-            if (bound != null && ReferenceEquals(mainAsset.GetValue(bound, null), lease.Owner))
+            var state = Track(lease.Owner);
+            var current = CatalogThumbnail(lease.Owner);
+            if (current == null || current.texture != lease.Texture)
             {
-                var image = inspectorImage.GetValue(inspector) as Image;
-                if (image != null) image.sprite = thumbnail.GetValue(lease.Owner) as Sprite;
+                Failed++;
+                Fallback("unexpected-publication");
+                return;
             }
+            lease.Retired = state.Owned;
+            state.Owned = current;
+            Completed++;
+            state.LastVisible = Time.realtimeSinceStartup;
+            state.RetryBlocked = false;
+            UpdateInspectors(lease.Owner, state, current);
         }
-        catch (Exception) { Active = false; }
+        catch (Exception) { Fallback("publish"); }
+    }
+
+    private static void UpdateInspectors(object owner, Preview state, Sprite sprite)
+    {
+        for (int i = state.Inspectors.Count - 1; i >= 0; i--)
+        {
+            var inspector = state.Inspectors[i].Target as Component;
+            var bound = inspector == null ? null : boundProp.GetValue(inspector);
+            if (bound == null || !ReferenceEquals(mainAsset.GetValue(bound, null), owner))
+            {
+                state.Inspectors.RemoveAt(i);
+                continue;
+            }
+            var image = inspectorImage.GetValue(inspector) as Image;
+            if (image != null) image.sprite = sprite;
+        }
+    }
+
+    public static void AfterFrame(VideoPlayer __0, FrameState __state, Exception __exception)
+    {
+        if (__state == null) return;
+        var lease = __state.Current;
+        frameLease = __state.Parent;
+        if (lease == null) return;
+        try
+        {
+            var state = Track(lease.Owner);
+            if (__exception != null)
+            {
+                RenderTexture.active = __state.RenderTarget;
+                if (ReferenceEquals(state.Decoder, lease))
+                {
+                    var current = CatalogThumbnail(lease.Owner);
+                    if (current == null || current.texture != lease.Texture)
+                    {
+                        if (lease.Texture != null) UnityEngine.Object.Destroy(lease.Texture);
+                    }
+                    else
+                    {
+                        lease.Retired = state.Owned;
+                        state.Owned = current;
+                        state.Escaped = true;
+                    }
+                    FailLease(__0, lease);
+                }
+                else Fallback("refresh-callback");
+            }
+            ReleaseOwned(state, lease.Retired, state.Owned);
+        }
+        catch (Exception) { Fallback("frame-cleanup"); }
     }
 
     public static void BeforeDispose(object __instance, bool __0)
     {
-        if (!__0) return;
-        DeferredAssets.Remove(__instance);
+        if (!__0 || !Assets.TryGetValue(__instance, out var state)) return;
         try
         {
-            var go = prefab.GetValue(__instance) as GameObject;
-            var player = go == null ? null : go.GetComponent<VideoPlayer>();
-            var lease = Take(player, __instance, true);
-            if (lease == null) return;
-            Cancelled++;
-            player.frameReady -= lease.Frame;
-            player.prepareCompleted -= lease.Prepare;
+            state.Deferred = false;
+            if (state.Waiting && state.Decoder == null) QueuedCancelled++;
+            EndWait(state);
+            CancelDecoder(state);
+            if (Active && !state.Escaped && state.Owned != null && state.Owned == CatalogThumbnail(__instance))
+            {
+                thumbnail.SetValue(__instance, defaultThumbnail.GetValue(__instance));
+                ReleaseOwned(state, state.Owned, CatalogThumbnail(__instance));
+            }
+            Assets.Remove(__instance);
         }
-        catch (Exception) { Active = false; }
+        catch (Exception) { Fallback("dispose"); }
     }
 
-    private static Lease Take(VideoPlayer player, object owner, bool remove)
+    private static Lease Take(VideoPlayer player)
     {
-        Lease lease;
-        if (!remove || player == null || !Leases.TryGetValue(player, out lease) ||
-            (owner != null && !ReferenceEquals(lease.Owner, owner))) return null;
+        if (ReferenceEquals(player, null) || !Leases.TryGetValue(player, out var lease)) return null;
         Leases.Remove(player);
-        player.errorReceived -= OnError;
+        if (Assets.TryGetValue(lease.Owner, out var state)) state.Decoder = null;
+        if (player != null) player.errorReceived -= OnError;
         return lease;
     }
 
     private static void OnError(VideoPlayer player, string unused)
     {
-        Lease lease;
-        if (player != null && Leases.TryGetValue(player, out lease))
+        if (Leases.TryGetValue(player, out var lease)) lease.Error = true;
+    }
+
+    private static void FailLease(VideoPlayer player, Lease lease)
+    {
+        try
         {
-            lease.Error = true;
-            hasError = true;
+            if (!Leases.TryGetValue(player, out var current) || !ReferenceEquals(lease, current) || Take(player) == null) return;
+            Failed++;
+            var state = Track(lease.Owner);
+            state.RetryBlocked = true;
+            ReturnFailed(player, lease);
+            if ((bool)contentRefresh.GetValue(lease.Owner))
+            {
+                var old = state.Owned;
+                var placeholder = (Sprite)defaultThumbnail.GetValue(lease.Owner);
+                thumbnail.SetValue(lease.Owner, placeholder);
+                state.Owned = null;
+                UpdateInspectors(lease.Owner, state, placeholder);
+                ReleaseOwned(state, old, placeholder);
+                // Refresh also carries the replacement path. Let the original scene subscriber
+                // reopen the media even when preparation of its catalog thumbnail failed.
+                ((Action)refreshed.GetValue(lease.Owner))?.Invoke();
+            }
         }
+        catch (Exception) { Fallback("failed-decoder-cleanup"); }
+    }
+
+    private static void CancelDecoder(Preview state)
+    {
+        var lease = state.Decoder;
+        if (lease == null) return;
+        var player = lease.Player;
+        if (Take(player) == null) return;
+        Cancelled++;
+        ReturnFailed(player, lease);
     }
 
     private static void ReturnFailed(VideoPlayer player, Lease lease)
     {
-        player.frameReady -= lease.Frame;
-        player.prepareCompleted -= lease.Prepare;
-        returnObject.Invoke(pool.GetValue(lease.Owner), new object[] { lease.Object });
-        prefab.SetValue(lease.Owner, null);
-        ThumbnailPatch.ReleaseDecoder(player);
+        if (player != null)
+        {
+            player.frameReady -= lease.Frame;
+            player.prepareCompleted -= lease.Prepare;
+            // A cancelled or failed decoder must be stopped before it can serve another URL.
+            ThumbnailPatch.StopCancelledDecoder(player);
+        }
+        if (ReferenceEquals(prefab.GetValue(lease.Owner), lease.Object))
+        {
+            prefab.SetValue(lease.Owner, null);
+            if (lease.Object != null)
+                returnObject.Invoke(pool.GetValue(lease.Owner), new object[] { lease.Object });
+        }
     }
 
-    internal static void Disable()
+    internal static void Disable(bool quitting)
     {
         Active = false;
-        foreach (var reference in Queue)
+        foreach (var reference in Queue.ToArray())
         {
-            try { Request(reference.Target); }
-            catch (Exception) { }
+            var owner = reference.Target;
+            if (owner == null || !Assets.TryGetValue(owner, out var state)) continue;
+            try
+            {
+                if (state.Decoder != null)
+                {
+                    CancelDecoder(state);
+                    state.Deferred = true;
+                }
+                if (!quitting && state.Deferred && !state.Waiting && !(bool)disposed.GetValue(owner))
+                    generate.Invoke(owner, null);
+            }
+            catch (Exception) { Fallback("shutdown"); }
         }
-        Queue.Clear();
-        foreach (var player in Leases.Keys) if (player != null) player.errorReceived -= OnError;
-        Leases.Clear();
     }
 }

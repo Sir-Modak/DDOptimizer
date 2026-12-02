@@ -46,93 +46,125 @@ function Get-DDMetric($Runs, [string]$Metric, [string]$Collection, [bool]$Trial)
     @{ Phases = $phases; BMinusMeanOfBaselineMedians = $delta; RelativePercent = $percent; GPUSource = $source }
 }
 
-$reports = @(foreach ($path in $Report) { Get-Content -LiteralPath $path -Raw | ConvertFrom-Json })
-$groups = @($reports | Group-Object -Property Run)
-if (-not $Pair -and $groups.Count -lt 3) { throw 'At least three independent A1/B/A2 triplets are required.' }
-if ($Pair -and ($groups.Count -ne 1 -or $reports.Count -ne 2)) { throw 'Pair mode requires one A1 and one B report.' }
-$first = $reports[0]
-$observed = @()
-$intervals = @()
-$baselineLoader = $null
-$modHash = $null
-$settingsByArm = @{}
-$metrics = @('CPUPercent', 'RAMPrivateMiB', 'WorkingSetMiB', 'GPUDedicatedMiB', 'GPUSharedMiB')
-$runs = @(foreach ($group in $groups) {
-    $a1 = @($group.Group | Where-Object Phase -eq 'A1')
-    $b = @($group.Group | Where-Object Phase -eq 'B')
-    $a2 = @($group.Group | Where-Object Phase -eq 'A2')
-    $expected = if ($Pair) { 0 } else { 1 }
-    if ($a1.Count -ne 1 -or $b.Count -ne 1 -or $a2.Count -ne $expected -or $group.Count -ne (2 + $expected)) { throw 'Expected one report per phase per run.' }
-    $run = @($a1[0], $b[0]) + @($a2)
-    $previousEnd = $null
-    foreach ($r in $run) {
-        $start = Convert-DDUtc $r.ProcessStartUtc
-        $begin = Convert-DDUtc $r.BeginUtc
-        $end = Convert-DDUtc $r.EndUtc
-        $session = "$($r.EditorPid)/$($start.Ticks)"
-        if ($r.Schema -ne 3 -or $r.Profile -notin @('Thumbnail', 'FPS', 'Combined') -or $r.Profile -ne $first.Profile -or $r.ImportComplete -ne $true -or $end -lt $begin.AddSeconds(59) -or
-            $start -gt $begin -or ($previousEnd -and $start -le $previousEnd) -or $session -in $observed -or
-            @($intervals | Where-Object { $start -le $_.End -and $end -ge $_.Start }).Count -or
-            $r.Samples.Count -ne 12 -or $r.Samples[-1].Seconds -lt 59 -or
-            @($r.Samples | Where-Object { $_.IntervalSeconds -lt 3 -or $_.IntervalSeconds -gt 8 }).Count -or
-            ($r.Stability -and $r.Stability -ne 'stable') -or
-            ($Pair -and ($r.EditorPid -le 0 -or $r.GameSHA256 -cnotmatch '^[A-F0-9]{64}$' -or
-                $r.FullSamples.Count -lt $r.Samples.Count -or $r.Stability -ne 'stable')) -or
-            $r.Scenario -ne $first.Scenario -or $r.GameSHA256 -ne $first.GameSHA256 -or $r.SteamBuildId -ne $first.SteamBuildId -or
-            $r.LogicalProcessors -ne $first.LogicalProcessors) {
-            throw 'Reports are not independent, complete, and comparable.'
-        }
-        foreach ($field in @('Images', 'Videos', 'AssetMiB', 'Width', 'Height', 'Displays')) {
-            if ($r.Workload.$field -ne $first.Workload.$field) { throw 'Workload properties differed between reports.' }
-        }
-        $arm = if ($r.Phase -eq 'B' -and $r.Profile -ne 'Thumbnail') { 'optimizer' } else { 'control' }
-        $settings = "$($r.VSync)/$($r.TargetFPS)"
-        if ($settingsByArm.ContainsKey($arm) -and $settingsByArm[$arm] -ne $settings) {
-            throw 'Frame settings varied between reports in the same arm.'
-        }
-        $settingsByArm[$arm] = $settings
-        $observed += $session
-        $intervals += @{ Start = $start; End = $end }
-        $previousEnd = $end
-        if ($r.Phase -eq 'B') {
-            if ($r.Loader -ne 'Pinned' -or $r.SettingsEvidence -ne 'plugin' -or $r.PluginSHA256 -cnotmatch '^[A-F0-9]{64}$' -or
-                ($modHash -and $r.PluginSHA256 -ne $modHash)) { throw 'Inconsistent plugin build or evidence.' }
-            $modHash = $r.PluginSHA256
-            foreach ($marker in $r.Markers) { $marker.Utc = Convert-DDUtc $marker.Utc }
-            $confirmed = @(Confirm-DDMarkers $r.Markers $r.EditorPid $start $begin $end $r.GameSHA256 $modHash $r.Profile)
-            if ($confirmed[-1].VSync -ne $r.VSync -or $confirmed[-1].TargetFPS -ne $r.TargetFPS) {
-                throw 'Frame settings do not match the confirmed measurement.'
-            }
-        } else {
-            if ($r.Loader -notin @('Pinned', 'Absent') -or $r.SettingsEvidence -ne 'operator' -or
-                $r.PluginSHA256 -ne 'unavailable' -or ($baselineLoader -and $r.Loader -ne $baselineLoader)) {
-                throw 'Inconsistent baseline loader or baseline contains the plugin.'
-            }
-            $baselineLoader = $r.Loader
-        }
-    }
-    $byMetric = [ordered]@{}
-    $fullMetric = [ordered]@{}
-    foreach ($metric in $metrics) {
-        $byMetric[$metric] = Get-DDMetric $run $metric 'Samples' $Pair
-        if ($Pair) { $fullMetric[$metric] = Get-DDMetric $run $metric 'FullSamples' $true }
-    }
-    @{ Run = $a1[0].Run; Metrics = $byMetric; FullMetrics = $fullMetric; Workload = $first.Workload; Phases = @($run | ForEach-Object {
-        @{ Phase = $_.Phase; ImportSeconds = $_.Workload.ImportSeconds; ObservedFPS = $_.ObservedFPS
-            ImportEvidence = $_.ImportEvidence; Features = if ($_.Markers.Count) { $_.Markers[-1].Features } else { $null } }
-    }) }
-})
-$summary = [ordered]@{}
-foreach ($metric in $metrics) {
-    $values = @($runs | ForEach-Object { $_.Metrics[$metric].BMinusMeanOfBaselineMedians } | Where-Object { $_ -ne 'unavailable' })
-    $summary[$metric] = if ($values.Count -ge 3) {
-        @{ Runs = $values.Count; Median = (Get-Median $values); Min = ($values | Measure-Object -Minimum).Minimum
-            Max = ($values | Measure-Object -Maximum).Maximum }
-    } else { 'unavailable' }
+function Save-DDInvalidPair($Reports, [string]$Reason) {
+    $partial = @($Reports | Where-Object ValidationStatus -eq 'partial').Count -gt 0
+    [ordered]@{
+        Status = if ($partial) { 'partial' } else { 'invalid' }
+        Schema = 3; Reason = $Reason; Phases = @($Reports | ForEach-Object {
+            @{ Phase = $_.Phase; ValidationStatus = $_.ValidationStatus; ValidationIssues = $_.ValidationIssues
+                Workload = $_.Workload; FeatureValidation = $_.FeatureValidation }
+        })
+    } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $Output -Encoding UTF8
 }
-[ordered]@{
-    Status = if ($Pair) { 'provisional' } else { 'release-matrix' }
-    Schema = 3; Scenario = $first.Scenario; Profile = $first.Profile; GameSHA256 = $first.GameSHA256; PluginSHA256 = $modHash
-    BaselineLoader = $baselineLoader; ModifiedLoader = 'Pinned'; SettingsByArm = $settingsByArm
-    Runs = $runs; Summary = if ($Pair) { $runs[0].Metrics } else { $summary }
-} | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $Output -Encoding UTF8
+$reports = @()
+try {
+    $reports = @(foreach ($path in $Report) { Get-Content -LiteralPath $path -Raw | ConvertFrom-Json })
+    $groups = @($reports | Group-Object -Property Run)
+    if (-not $Pair -and $groups.Count -lt 3) { throw 'At least three independent A1/B/A2 triplets are required.' }
+    if ($Pair -and ($groups.Count -ne 1 -or $reports.Count -ne 2)) { throw 'Pair mode requires one A1 and one B report.' }
+    if ($Pair -and @($reports | Where-Object { $_.ValidationStatus -and $_.ValidationStatus -ne 'valid' }).Count) {
+        Save-DDInvalidPair $reports 'phase-validation-failed'
+        return
+    }
+    $first = $reports[0]
+    $observed = @()
+    $intervals = @()
+    $baselineLoader = $null
+    $modHash = $null
+    $settingsByArm = @{}
+    $metrics = @('CPUPercent', 'RAMPrivateMiB', 'WorkingSetMiB', 'GPUDedicatedMiB', 'GPUSharedMiB')
+    $runs = @(foreach ($group in $groups) {
+        $a1 = @($group.Group | Where-Object Phase -eq 'A1')
+        $b = @($group.Group | Where-Object Phase -eq 'B')
+        $a2 = @($group.Group | Where-Object Phase -eq 'A2')
+        $expected = if ($Pair) { 0 } else { 1 }
+        if ($a1.Count -ne 1 -or $b.Count -ne 1 -or $a2.Count -ne $expected -or $group.Count -ne (2 + $expected)) { throw 'Expected one report per phase per run.' }
+        $run = @($a1[0], $b[0]) + @($a2)
+        $previousEnd = $null
+        foreach ($r in $run) {
+            $start = Convert-DDUtc $r.ProcessStartUtc
+            $begin = Convert-DDUtc $r.BeginUtc
+            $end = Convert-DDUtc $r.EndUtc
+            $session = "$($r.EditorPid)/$($start.Ticks)"
+            if ($r.Schema -ne 3 -or $r.Profile -notin @('Thumbnail', 'FPS', 'Combined') -or $r.Profile -ne $first.Profile -or $r.ImportComplete -ne $true -or $end -lt $begin.AddSeconds(59) -or
+                $start -gt $begin -or ($previousEnd -and $start -le $previousEnd) -or $session -in $observed -or
+                @($intervals | Where-Object { $start -le $_.End -and $end -ge $_.Start }).Count -or
+                $r.Samples.Count -ne 12 -or $r.Samples[-1].Seconds -lt 59 -or
+                @($r.Samples | Where-Object { $_.IntervalSeconds -lt 3 -or $_.IntervalSeconds -gt 8 }).Count -or
+                ($r.Stability -and $r.Stability -ne 'stable') -or
+                ($Pair -and ($r.EditorPid -le 0 -or $r.GameSHA256 -cnotmatch '^[A-F0-9]{64}$' -or
+                    $r.FullSamples.Count -lt $r.Samples.Count -or $r.Stability -ne 'stable')) -or
+                $r.Scenario -ne $first.Scenario -or $r.GameSHA256 -ne $first.GameSHA256 -or $r.SteamBuildId -ne $first.SteamBuildId -or
+                $r.LogicalProcessors -ne $first.LogicalProcessors) {
+                throw 'Reports are not independent, complete, and comparable.'
+            }
+            foreach ($field in @('Images', 'Videos', 'AssetMiB', 'Width', 'Height', 'Displays', 'SameInBothArms')) {
+                if ($r.Workload.$field -ne $first.Workload.$field) { throw 'Workload properties differed between reports.' }
+            }
+            $arm = if ($r.Phase -eq 'B' -and $r.Profile -ne 'Thumbnail') { 'optimizer' } else { 'control' }
+            $settings = "$($r.VSync)/$($r.TargetFPS)"
+            if ($settingsByArm.ContainsKey($arm) -and $settingsByArm[$arm] -ne $settings) {
+                throw 'Frame settings varied between reports in the same arm.'
+            }
+            $settingsByArm[$arm] = $settings
+            $observed += $session
+            $intervals += @{ Start = $start; End = $end }
+            $previousEnd = $end
+            if ($r.Phase -eq 'B') {
+                if ($r.Loader -ne 'Pinned' -or $r.SettingsEvidence -ne 'plugin' -or $r.PluginSHA256 -cnotmatch '^[A-F0-9]{64}$' -or
+                    ($modHash -and $r.PluginSHA256 -ne $modHash)) { throw 'Inconsistent plugin build or evidence.' }
+                $modHash = $r.PluginSHA256
+                foreach ($marker in $r.Markers) { $marker.Utc = Convert-DDUtc $marker.Utc }
+                $confirmed = @(Confirm-DDMarkers $r.Markers $r.EditorPid $start $begin $end $r.GameSHA256 $modHash $r.Profile)
+                if ($Pair -and $r.ValidationStatus) {
+                    $trialFeatures = Get-DDTrialFeatures $r.Markers (Convert-DDUtc $r.FullBeginUtc)
+                    if (@($trialFeatures.Values | Where-Object { -not $_.Valid }).Count) {
+                        throw 'Trial feature evidence was incomplete.'
+                    }
+                }
+                if ($confirmed[-1].VSync -ne $r.VSync -or $confirmed[-1].TargetFPS -ne $r.TargetFPS) {
+                    throw 'Frame settings do not match the confirmed measurement.'
+                }
+            } else {
+                if ($r.Loader -notin @('Pinned', 'Absent') -or $r.SettingsEvidence -ne 'operator' -or
+                    $r.PluginSHA256 -ne 'unavailable' -or ($baselineLoader -and $r.Loader -ne $baselineLoader)) {
+                    throw 'Inconsistent baseline loader or baseline contains the plugin.'
+                }
+                $baselineLoader = $r.Loader
+            }
+        }
+        $byMetric = [ordered]@{}
+        $fullMetric = [ordered]@{}
+        $importMetric = [ordered]@{}
+        foreach ($metric in $metrics) {
+            $byMetric[$metric] = Get-DDMetric $run $metric 'Samples' $Pair
+            if ($Pair) {
+                $fullMetric[$metric] = Get-DDMetric $run $metric 'FullSamples' $true
+                if ($a1[0].ImportSamples.Count -and $b[0].ImportSamples.Count) {
+                    $importMetric[$metric] = Get-DDMetric $run $metric 'ImportSamples' $true
+                }
+            }
+        }
+        @{ Run = $a1[0].Run; Metrics = $byMetric; FullMetrics = $fullMetric; ImportMetrics = $importMetric; Workload = $first.Workload; Phases = @($run | ForEach-Object {
+            @{ Phase = $_.Phase; ImportSeconds = $_.Workload.ImportSeconds; ObservedFPS = $_.ObservedFPS
+                ImportEvidence = $_.ImportEvidence; FeatureValidation = $_.FeatureValidation; Features = if ($_.Markers.Count) { $_.Markers[-1].Features } else { $null } }
+        }) }
+    })
+    $summary = [ordered]@{}
+    foreach ($metric in $metrics) {
+        $values = @($runs | ForEach-Object { $_.Metrics[$metric].BMinusMeanOfBaselineMedians } | Where-Object { $_ -ne 'unavailable' })
+        $summary[$metric] = if ($values.Count -ge 3) {
+            @{ Runs = $values.Count; Median = (Get-Median $values); Min = ($values | Measure-Object -Minimum).Minimum
+                Max = ($values | Measure-Object -Maximum).Maximum }
+        } else { 'unavailable' }
+    }
+    [ordered]@{
+        Status = if ($Pair) { 'provisional' } else { 'release-matrix' }
+        Schema = 3; Scenario = $first.Scenario; Profile = $first.Profile; GameSHA256 = $first.GameSHA256; PluginSHA256 = $modHash
+        BaselineLoader = $baselineLoader; ModifiedLoader = 'Pinned'; SettingsByArm = $settingsByArm
+        Runs = $runs; Summary = if ($Pair) { $runs[0].Metrics } else { $summary }
+    } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $Output -Encoding UTF8
+} catch {
+    if ($Pair) { Save-DDInvalidPair $reports 'reports-incomplete-or-not-comparable' }
+    throw
+}

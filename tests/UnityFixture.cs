@@ -5,12 +5,14 @@ namespace UnityEngine
 {
     public class Object
     {
-        public static void Destroy(Object value) { }
+        public bool Destroyed;
+        public static void Destroy(Object value) { value.Destroyed = true; }
     }
     public class GameObject : Object
     {
         public bool activeSelf, activeInHierarchy;
-        public T GetComponent<T>() where T : Component { return null; }
+        public Component AttachedComponent;
+        public T GetComponent<T>() where T : Component { return AttachedComponent as T; }
     }
     public class Component : Object
     {
@@ -101,7 +103,8 @@ namespace UnityEngine.Video
         public event ErrorEventHandler errorReceived { add { } remove { } }
         public event EventHandler prepareCompleted { add { } remove { } }
         public event FrameReadyEventHandler frameReady { add { } remove { } }
-        public void Stop() { }
+        public int Stops;
+        public void Stop() { Stops++; }
     }
 }
 
