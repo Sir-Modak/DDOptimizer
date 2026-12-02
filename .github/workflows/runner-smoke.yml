@@ -1,0 +1,21 @@
+name: DDOptimizer Runner Smoke
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: [self-hosted, Windows, X64, ddoptimizer]
+    timeout-minutes: 3
+    steps:
+      - name: Verify Windows runner and local compiler
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64') { throw 'Unexpected runner platform' }
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          if (-not (Test-Path -LiteralPath $csc -PathType Leaf)) { throw 'Required Framework64 C# compiler not found' }
+          Write-Host 'Windows x64 and C# compiler: OK'
+          Write-Host ('Interactive session: ' + [Environment]::UserInteractive)
+          if (-not [Environment]::UserInteractive) { throw 'Interactive session required for editor testing' }
+          Write-Host 'Runner smoke test passed. No editor files modified.'
