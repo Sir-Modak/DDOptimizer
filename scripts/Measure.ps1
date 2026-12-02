@@ -10,7 +10,7 @@ if ((Test-Path -LiteralPath (Get-DDSafePath $root $script:DDJournal)) -or
 $measure = Join-Path $PSScriptRoot '../tools/benchmark/Benchmark.ps1'
 $output = Join-Path $PSScriptRoot ('../results-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 $params = @{ GameRoot = $root; Run = 1; Scenario = 'trial'; Profile = 'Thumbnail'; VSync = $VSync
-    TargetFPS = $TargetFPS; OutputDirectory = $output; ImportComplete = $true }
+    TargetFPS = $TargetFPS; OutputDirectory = $output }
 $answer = Read-Host 'Use a disposable test scene and the same workload with videos at least 512 pixels wide or high in both runs. Press Enter to open the baseline, or enter Q to cancel'
 if ($answer -eq 'Q') { return }
 function Invoke-DDTrial([string]$Phase) {

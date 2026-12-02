@@ -5,7 +5,7 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9_-]{1,48}$')][string]$Scenario,
     [Parameter(Mandatory)][ValidateRange(0, 4)][int]$VSync,
     [Parameter(Mandatory)][ValidateRange(-1, 1000)][int]$TargetFPS,
-    [Parameter(Mandatory)][switch]$ImportComplete,
+    [switch]$ImportComplete,
     [ValidateRange(0, 100000)][int]$ImageCount,
     [ValidateRange(0, 100000)][int]$VideoCount,
     [ValidateRange(0, 1000000)][double]$AssetMiB,
@@ -22,7 +22,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../../scripts/Deployment.ps1')
 . (Join-Path $PSScriptRoot 'Protocol.ps1')
 . (Join-Path $PSScriptRoot 'GPU.ps1')
-if (-not $ImportComplete) { throw 'Complete the import and stabilize the editor before sampling.' }
+if (-not $ImportComplete -and -not $ConfirmationFile) { throw 'Confirm completed import or supply the trial confirmation file.' }
 $installation = Find-DDInstallation $GameRoot
 $root = $installation.Root
 if (Test-DDOtherExtensions $root) { throw 'Use an installation without other plugins or patchers.' }
@@ -141,14 +141,14 @@ try {
     if (($Phase -eq 'B' -and (Get-DDHash $plugin) -ne $pluginHash) -or
         ($Phase -ne 'B' -and (Test-Path -LiteralPath $plugin))) { throw 'Plugin state changed during sampling.' }
     $report = [ordered]@{
-        Schema = 3; Phase = $Phase; Run = $Run; Scenario = $Scenario; Profile = $Profile; ImportComplete = $true
+        Schema = 3; Phase = $Phase; Run = $Run; Scenario = $Scenario; Profile = $Profile; ImportComplete = $null -ne $confirmed
         SteamBuildId = $installation.BuildId; GameSHA256 = $installation.GameHash; Loader = $loader; PluginSHA256 = $pluginHash
         EditorPid = $editorPid; ProcessStartUtc = $processStart.ToString('O'); BeginUtc = $begin.ToString('O'); EndUtc = $end.ToString('O')
         LogicalProcessors = [Environment]::ProcessorCount; VSync = $VSync; TargetFPS = $TargetFPS
         SettingsEvidence = if ($Phase -eq 'B') { 'plugin' } else { 'operator' }
         Stability = $stability
         ImportEvidence = if ($Phase -eq 'B' -and $markers.Count -and $markers[-1].Features.Lazy -eq 'active') { 'operator-and-plugin' }
-            else { 'operator-and-process' }
+            elseif ($confirmed) { 'operator-and-process' } else { 'unavailable' }
         OperatorConfirmedUtc = if ($confirmed) { $confirmed.ToString('O') } else { 'unavailable' }
         FullBeginUtc = $fullBegin.ToString('O'); FullSamples = $full.ToArray(); Samples = $samples; Markers = $markers
         Workload = [ordered]@{
