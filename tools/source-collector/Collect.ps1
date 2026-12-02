@@ -12,7 +12,7 @@ $work = New-DDWorkDirectory
 try {
     $loader = Expand-DDLoader $work $BepInExZip
     # Cecil reads metadata and IL bytes. No game assembly is loaded into PowerShell or copied.
-    Add-Type -Path (Join-Path $loader 'BepInEx/core/Mono.Cecil.dll')
+    [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes((Join-Path $loader 'BepInEx/core/Mono.Cecil.dll')))
     $assembly = [Mono.Cecil.AssemblyDefinition]::ReadAssembly($installation.Assembly)
     try {
         $targets = [ordered]@{

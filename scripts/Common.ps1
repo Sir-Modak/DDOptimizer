@@ -51,7 +51,7 @@ function Find-DDInstallation([string]$GameRoot, [switch]$AllowUnsupported) {
         $entry = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
         if ($entry) { $entry.SteamPath; $entry.InstallPath }
     }
-    $libraries = foreach ($path in @($steam | Where-Object { $_ } | Select-Object -Unique)) {
+    $libraries = @(foreach ($path in @($steam | Where-Object { $_ } | Select-Object -Unique)) {
         $path
         $vdf = Join-Path $path 'steamapps/libraryfolders.vdf'
         if (Test-Path -LiteralPath $vdf -PathType Leaf) {
@@ -60,7 +60,7 @@ function Find-DDInstallation([string]$GameRoot, [switch]$AllowUnsupported) {
                 if ([IO.Path]::IsPathRooted($library)) { $library }
             }
         }
-    }
+    })
     $requested = if ($GameRoot) { [IO.Path]::GetFullPath($GameRoot).TrimEnd('\', '/') }
     if ($requested) {
         $steamApps = Split-Path -Parent (Split-Path -Parent $requested)
@@ -111,6 +111,7 @@ function New-DDWorkDirectory {
 function Get-DDArchive([string]$Path, [string]$Url, [string]$Hash, [string]$Algorithm) {
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $ProgressPreference = 'SilentlyContinue'
         Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $Path -TimeoutSec 300 -ErrorAction Stop
     }
     if ((Get-FileHash -LiteralPath $Path -Algorithm $Algorithm).Hash -ne $Hash) {

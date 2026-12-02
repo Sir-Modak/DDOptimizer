@@ -7,7 +7,21 @@ using Mono.Cecil.Cil;
 
 internal static class RealBinding
 {
-    private static void Main(string[] args)
+    private static int Main(string[] args)
+    {
+        try
+        {
+            Run(args);
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("Fixture failed: " + ex.GetType().Name);
+            return 1;
+        }
+    }
+
+    private static void Run(string[] args)
     {
         Report evidence = Analyzer.ReadAssembly(args[0], SourceKind.Steam);
         Method frame = evidence.Methods.Single(m => m.Signature.Name == "ProcessFrame");

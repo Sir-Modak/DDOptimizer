@@ -13,7 +13,21 @@ internal sealed class PatchFixture
 {
     public Sprite Thumbnail = null;
 
-    private static void Main(string[] args)
+    private static int Main(string[] args)
+    {
+        try
+        {
+            Run(args);
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("Fixture failed: " + ex.GetType().Name);
+            return 1;
+        }
+    }
+
+    private static void Run(string[] args)
     {
         VerifyIlHashes(args[0]);
         FieldInfo target = typeof(PatchFixture).GetField(nameof(Thumbnail));

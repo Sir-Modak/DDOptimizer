@@ -12,7 +12,21 @@ using Body = Mono.Cecil.Cil.MethodBody;
 
 internal static class ResearchFixture
 {
-    private static void Main(string[] args)
+    private static int Main(string[] args)
+    {
+        try
+        {
+            Run(args);
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("Fixture failed: " + ex.GetType().Name);
+            return 1;
+        }
+    }
+
+    private static void Run(string[] args)
     {
         string directory = args[0];
         string path = Path.Combine(directory, "synthetic.dll");
