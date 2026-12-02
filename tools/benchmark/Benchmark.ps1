@@ -150,6 +150,7 @@ try {
                     $_.Features.Lazy -ne 'active' -or $_.Features.Started -ne $firstState.Started -or
                     $_.Features.Completed -ne $firstState.Completed -or $_.Features.Deferred -ne $firstState.Deferred -or
                     $_.Features.Cancelled -ne $firstState.Cancelled -or $_.Features.Failed -ne $firstState.Failed -or
+                    $_.Features.Evicted -ne $firstState.Evicted -or
                     $_.Features.Imports.Started -ne $firstState.Imports.Started -or
                     $_.Features.Imports.Completed -ne $firstState.Imports.Completed -or
                     $_.Features.Imports.Failed -ne $firstState.Imports.Failed }).Count) {

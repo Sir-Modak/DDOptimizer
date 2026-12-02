@@ -159,6 +159,10 @@ try {
                 $features = Get-DDTrialFeatures $trial $processStart
                 Assert-True ($trial.Count -eq 17 -and $trial[-1].Features.Evicted -eq 1 -and
                     @($features.Values | Where-Object Valid).Count -eq 5) 'Separated trial counters did not validate.'
+                $trial[-1].Features.Evicted = 0
+                $features = Get-DDTrialFeatures $trial $processStart
+                Assert-True (-not $features.Lazy.Valid -and $features.Lazy.Reason -eq 'workload-did-not-exercise-eviction') 'Trial passed without exercising eviction.'
+                $trial[-1].Features.Evicted = 1
                 $trial[-1].Features.Allocation = 'rejected'
                 $trial[-1].Features.Lazy = 'fallback'
                 $trial[-1].Features.LazyError = 'catalog-tick'

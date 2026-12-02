@@ -11,7 +11,7 @@ $measure = Join-Path $PSScriptRoot '../tools/benchmark/Benchmark.ps1'
 $output = Join-Path $PSScriptRoot ('../results-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 $params = @{ GameRoot = $root; Run = 1; Scenario = 'trial'; Profile = 'Thumbnail'; VSync = $VSync
     TargetFPS = $TargetFPS; OutputDirectory = $output }
-$answer = Read-Host 'Use a disposable scene and fresh test videos at least 512 pixels wide or high. Use exactly the same files in both runs. Enter their count, leave blank if unknown, or enter Q to cancel'
+$answer = Read-Host 'Use a disposable scene and enough disposable video copies to fill more than one catalog screen (at least 512 pixels on one side). Enter the file count, leave blank if unknown, or enter Q to cancel'
 if ($answer -eq 'Q') { return }
 if ($answer -match '^[1-9][0-9]{0,4}$') { $params.VideoCount = [int]$answer }
 $agreement = Read-Host 'Press Enter to confirm the same files and steps in both runs, or enter Q to cancel'
@@ -34,7 +34,7 @@ function Invoke-DDTrial([string]$Phase) {
             Receive-Job $job
             throw 'Sampler did not start.'
         }
-        [void](Read-Host 'Import the files. Drag a new video to the scene immediately and check the first frame and playback. Scroll away for at least 10 seconds, return and check the previews. Press Enter when finished, then focus the editor and wait')
+        [void](Read-Host 'Import the files. Immediately drag a new video and check its first frame and playback. Scroll off the first screen for at least 10 seconds, return and check the previews. Remove and reimport one disposable video. Press Enter when done, then focus the editor and wait')
         [IO.File]::WriteAllText($signal, '')
         Receive-Job $job -Wait
         if ($job.State -ne 'Completed') { throw 'Trial measurement failed.' }
@@ -48,7 +48,7 @@ function Invoke-DDTrial([string]$Phase) {
 }
 Start-Process 'steam://run/1694430'
 Invoke-DDTrial A1
-[void](Read-Host 'Close the editor normally, then press Enter to install the test package')
+[void](Read-Host 'Clear only the temporary scene and test catalog entries so the same files can be freshly imported. Close the editor, then press Enter to install the test package')
 Assert-DDEditorClosed $root
 $installed = $false
 try {
@@ -62,7 +62,7 @@ try {
     Write-Host ('Result files: ' + [IO.Path]::GetFileName($output))
 } finally {
     if ($installed) {
-        [void](Read-Host 'Close the editor normally, then press Enter to remove the test package')
+        [void](Read-Host 'Clear only the temporary scene and test catalog entries. Close the editor, then press Enter to remove the test package')
         & (Join-Path $PSScriptRoot 'Uninstall.ps1') -GameRoot $root
     }
 }

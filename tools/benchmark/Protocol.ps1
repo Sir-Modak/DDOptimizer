@@ -85,7 +85,7 @@ function Test-DDSettled($Records, [datetime]$Confirmed, [datetime]$Now) {
         $state = $record.Features
         if (-not $state -or $state.Lazy -ne 'active' -or $state.Pending -ne 0 -or $state.Started -ne $latest.Started -or
             $state.Deferred -ne $latest.Deferred -or $state.Completed -ne $latest.Completed -or
-            $state.Cancelled -ne $latest.Cancelled -or $state.Failed -ne $latest.Failed -or
+            $state.Cancelled -ne $latest.Cancelled -or $state.Failed -ne $latest.Failed -or $state.Evicted -ne $latest.Evicted -or
             ($latest.Imports -and (-not $state.Imports -or $state.Imports.Pending -ne 0 -or
                 $state.Imports.Started -ne $latest.Imports.Started -or $state.Imports.Completed -ne $latest.Imports.Completed -or
                 $state.Imports.Failed -ne $latest.Imports.Failed))) { return $false }
@@ -128,6 +128,8 @@ function Get-DDTrialFeatures($Records, [datetime]$WorkloadBegin) {
                 $reason = 'unfinished-import-or-decoder'
             } elseif ($imports.Completed -le $initial.Completed -or $decoders.Completed -le $baseline.Features.Completed) {
                 $reason = 'no-completed-import-or-decoder'
+            } elseif ($decoders.Evicted -le $baseline.Features.Evicted) {
+                $reason = 'workload-did-not-exercise-eviction'
             }
         }
         $state[$name] = [ordered]@{
