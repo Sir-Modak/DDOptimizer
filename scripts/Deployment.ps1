@@ -30,13 +30,17 @@ function Get-DDLoaderState([string]$Root) {
     'Conflict'
 }
 
-function Test-DDOtherExtensions([string]$Root) {
+function Test-DDOtherExtensions([string]$Root, [string]$ApprovedScenarioHash) {
     foreach ($relative in @('BepInEx/plugins', 'BepInEx/patchers')) {
         $directory = Get-DDSafePath $Root $relative
         if (-not (Test-Path -LiteralPath $directory -PathType Container)) { continue }
         # A nonempty subdirectory may contain another mod, including behind a junction.
         foreach ($item in Get-ChildItem -LiteralPath $directory -Force) {
-            if ($item.FullName -ne (Get-DDSafePath $Root $script:DDPlugin)) { return $true }
+            if ($item.FullName -eq (Get-DDSafePath $Root $script:DDPlugin)) { continue }
+            if ($ApprovedScenarioHash -cmatch '^[A-F0-9]{64}$' -and
+                $item.FullName -eq (Get-DDSafePath $Root 'BepInEx/plugins/DDScenario.dll') -and
+                -not $item.PSIsContainer -and (Get-DDHash $item.FullName) -ceq $ApprovedScenarioHash) { continue }
+            return $true
         }
     }
     $false

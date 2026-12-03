@@ -1,5 +1,5 @@
 function Read-DDMarkers([string]$Path) {
-    $pattern = '(?:^|\]\s+)DDOPT03 (start|sample) (\S+) (\d{1,10}) (0\.2\.0) ([A-F0-9]{64}) ([A-F0-9]{64}) (active|disabled|unsupported|rejected|fallback) (\d{1,3}) (-?\d{1,10}) (\d{1,18}) ([01]) (-?\d{1,7})(?: (\d{1,18}))?(?: ((?:(?:active|disabled|unsupported|rejected|fallback) ){5}(?:\d{1,18} ){7}\d{1,9}))?(?: ((?:\d{1,18} ){7}[a-z0-9-]{1,32}))?$'
+    $pattern = '(?:^|\]\s+)DDOPT03 (start|sample) (\S+) (\d{1,10}) (0\.2\.0) ([A-F0-9]{64}) ([A-F0-9]{64}) (active|disabled|unsupported|rejected|fallback) (\d{1,3}) (-?\d{1,10}) (\d{1,18}) ([01]) (-?\d{1,7})(?: (\d{1,18}))?(?: ((?:(?:active|disabled|unsupported|rejected|fallback) ){5}(?:\d{1,18} ){7}\d{1,9}))?(?: ((?:\d{1,18} ){7}[a-z0-9-]{1,32}))?(?: ((?:\d{1,18} ){2}[a-z0-9-]{1,32} [A-Za-z0-9-]{1,32}))?$'
     $file = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
     $reader = [IO.StreamReader]::new($file)
     try {
@@ -12,6 +12,7 @@ function Read-DDMarkers([string]$Path) {
                 [Globalization.DateTimeStyles]::RoundtripKind, [ref]$utc) -or $utc.Kind -ne 'Utc') { continue }
             $extra = if ($g[14].Success) { $g[14].Value.Split(' ') }
             $split = if ($g[15].Success) { $g[15].Value.Split(' ') }
+            $layout = if ($g[16].Success) { $g[16].Value.Split(' ') }
             [pscustomobject]@{
                 Kind = $g[1].Value; Utc = $utc; EditorPid = [long]$g[3].Value; Version = $g[4].Value
                 GameSHA256 = $g[5].Value; PluginSHA256 = $g[6].Value; Patch = $g[7].Value
@@ -30,7 +31,11 @@ function Read-DDMarkers([string]$Path) {
                         Evicted = if ($split) { [long]$split[4] } else { 'unknown' }
                         Waiting = if ($split) { [long]$split[5] } else { 'unknown' }
                         QueuedCancelled = if ($split) { [long]$split[6] } else { 'unknown' }
-                        LazyError = if ($split) { $split[7] } else { 'unknown' } }
+                        LazyError = if ($split) { $split[7] } else { 'unknown' }
+                        LayoutCalls = if ($layout) { [long]$layout[0] } else { 'unknown' }
+                        LayoutForced = if ($layout) { [long]$layout[1] } else { 'unknown' }
+                        LayoutLastForce = if ($layout) { $layout[2] } else { 'unknown' }
+                        LazyInstallStage = if ($layout) { $layout[3] } else { 'unknown' } }
                 } else { $null }
                 MeasuredFPS = if ([int]$g[12].Value -ge 0) { [int]$g[12].Value / 1000.0 } else { 'unavailable' }
             }
@@ -111,11 +116,18 @@ function Get-DDTrialFeatures($Records, [datetime]$WorkloadBegin) {
         $bad = @($observed | Where-Object { $_.Features.$name -ne 'active' } | Select-Object -Last 1)
         if (-not $latest.Features) { $reason = 'missing-feature-markers' }
         elseif ($bad.Count) {
-            $reason = if ($name -eq 'Lazy' -and $bad[0].Features.LazyError -notin @('none', 'unknown', $null)) {
+            $reason = if ($name -eq 'Lazy' -and $bad[0].Features.LazyError -eq 'install-rejected') {
+                'install-rejected-' + $bad[0].Features.LazyInstallStage
+            } elseif ($name -eq 'Lazy' -and $bad[0].Features.LazyError -notin @('none', 'unknown', $null)) {
                 $bad[0].Features.LazyError
             } elseif ($bad[0].Features.$name) { 'patch-' + $bad[0].Features.$name } else { 'missing-feature-state' }
         } elseif ($firstCount -isnot [ValueType] -or $lastCount -isnot [ValueType]) { $reason = 'activity-unknown' }
-        elseif ($lastCount -le $firstCount) { $reason = 'workload-did-not-exercise-feature' }
+        elseif ($lastCount -le $firstCount) {
+            $reason = if ($name -eq 'Layout' -and $latest.Features.LayoutForced -is [ValueType] -and
+                $latest.Features.LayoutForced -gt $baseline.Features.LayoutForced) {
+                'forced-layout-' + $latest.Features.LayoutLastForce
+            } else { 'workload-did-not-exercise-feature' }
+        }
         if ($name -eq 'Lazy' -and $reason -eq 'none') {
             $imports = $latest.Features.Imports
             $initial = $baseline.Features.Imports
@@ -139,4 +151,30 @@ function Get-DDTrialFeatures($Records, [datetime]$WorkloadBegin) {
         }
     }
     $state
+}
+
+function Get-DDActivityDelta($Records, $From, $To) {
+    if (-not $From -or -not $To) { return 'unknown' }
+    $start = @($Records | Where-Object Utc -le $From | Select-Object -Last 1)
+    if (-not $start.Count) { $start = @($Records | Where-Object Kind -eq 'start' | Select-Object -First 1) }
+    $end = @($Records | Where-Object Utc -le $To | Select-Object -Last 1)
+    if (-not $start.Count -or -not $end.Count -or -not $start[0].Features -or -not $end[0].Features -or
+        $start[0].Utc -gt $end[0].Utc) { return 'unknown' }
+    $first = $start[0]
+    $last = $end[0]
+    $delta = [ordered]@{ BeginMarkerUtc = $first.Utc.ToString('O'); EndMarkerUtc = $last.Utc.ToString('O') }
+    foreach ($name in @('Released', 'DecodersReleased')) {
+        $delta[$name] = if ($first.$name -is [ValueType] -and $last.$name -is [ValueType]) { $last.$name - $first.$name } else { 'unknown' }
+    }
+    foreach ($name in @('DirectAllocations', 'Deferred', 'Evicted', 'Started', 'Completed', 'Cancelled', 'Failed', 'LayoutCalls', 'LayoutQueued', 'LayoutForced')) {
+        $delta[$name] = if ($first.Features.$name -is [ValueType] -and $last.Features.$name -is [ValueType]) {
+            $last.Features.$name - $first.Features.$name
+        } else { 'unknown' }
+    }
+    $delta.Imports = if ($first.Features.Imports -and $last.Features.Imports) {
+        @{ Started = $last.Features.Imports.Started - $first.Features.Imports.Started
+            Completed = $last.Features.Imports.Completed - $first.Features.Imports.Completed
+            Failed = $last.Features.Imports.Failed - $first.Features.Imports.Failed }
+    } else { 'unknown' }
+    $delta
 }

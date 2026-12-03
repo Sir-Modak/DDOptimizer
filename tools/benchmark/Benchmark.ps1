@@ -16,6 +16,9 @@ param(
     [ValidateSet('Thumbnail', 'FPS', 'Combined')][string]$Profile = 'Thumbnail',
     [string]$GameRoot,
     [string]$ConfirmationFile,
+    [string]$AutomationDirectory,
+    [string]$ScenarioHash,
+    [string]$MediaHash,
     [switch]$SameWorkloadConfirmed,
     [string]$OutputDirectory = (Join-Path $PSScriptRoot '../../artifacts/benchmark')
 )
@@ -23,21 +26,34 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../../scripts/Deployment.ps1')
 . (Join-Path $PSScriptRoot 'Protocol.ps1')
 . (Join-Path $PSScriptRoot 'GPU.ps1')
+$automated = -not [string]::IsNullOrWhiteSpace($AutomationDirectory)
+if ($automated) { $ConfirmationFile = Join-Path $AutomationDirectory 'steady-ready' }
 if (-not $ImportComplete -and -not $ConfirmationFile) { throw 'Confirm completed import or supply the trial confirmation file.' }
 $installation = Find-DDInstallation $GameRoot
 $root = $installation.Root
-if (Test-DDOtherExtensions $root) { throw 'Use an installation without other plugins or patchers.' }
+if (Test-DDOtherExtensions $root $ScenarioHash) { throw 'Use an installation without other plugins or patchers.' }
 $loader = Get-DDLoaderState $root
 if ($loader -eq 'Conflict') { throw 'Unrecognized loader state.' }
 $plugin = Get-DDSafePath $root $script:DDPlugin
 $pluginHash = if (Test-Path -LiteralPath $plugin -PathType Leaf) { Get-DDHash $plugin } else { 'unavailable' }
-if (($Phase -eq 'B') -ne ($pluginHash -ne 'unavailable') -or ($Phase -eq 'B' -and $loader -ne 'Pinned')) {
+if (((($Phase -eq 'B') -or $automated) -ne ($pluginHash -ne 'unavailable')) -or
+    (($Phase -eq 'B' -or $automated) -and $loader -ne 'Pinned')) {
     throw 'Expected no DDOptimizer plugin for A1/A2, and the pinned loader plus 0.2.0 for B.'
 }
-$processes = @(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue)
-if ($processes.Count -ne 1 -or $processes[0].Path -ne $installation.Exe) {
+$armed = [DateTime]::UtcNow
+if ($automated) {
+    $expectedSession = (Get-Process -Id $PID).SessionId
+    [IO.File]::WriteAllText((Join-Path $AutomationDirectory 'sampler'), $armed.ToString('O'))
+    do {
+        $processes = @(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue)
+        if ($processes.Count) { break }
+        Start-Sleep -Milliseconds 100
+    } while ([DateTime]::UtcNow -lt $armed.AddSeconds(90))
+} else { $processes = @(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue) }
+if ($processes.Count -ne 1 -or $processes[0].Path -ne $installation.Exe -or ($automated -and
+    ($processes[0].SessionId -ne $expectedSession -or $processes[0].StartTime.ToUniversalTime() -lt $armed))) {
     foreach ($process in $processes) { $process.Dispose() }
-    throw 'Start exactly one editor from the selected Steam installation.'
+    throw 'Expected exactly one newly launched editor from the selected Steam installation.'
 }
 $p = $processes[0]
 try {
@@ -48,7 +64,21 @@ try {
     $lastCpu = $p.TotalProcessorTime.TotalSeconds
     $fullBegin = [DateTime]::UtcNow
     $watch = [Diagnostics.Stopwatch]::StartNew()
-    if ($ConfirmationFile) { [IO.File]::WriteAllText(($ConfirmationFile + ".ready"), "") }
+    if ($ConfirmationFile -and -not $automated) { [IO.File]::WriteAllText(($ConfirmationFile + ".ready"), "") }
+    $startupEnd = $importStart = $importEnd = $null
+    $steps = [ordered]@{}
+    $display = @()
+    $boundaries = [ordered]@{}
+    function Parse-DDUtc([string]$Value) {
+        [datetime]::ParseExact($Value, 'O', [cultureinfo]::InvariantCulture,
+            [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+    }
+    function Read-DDTime([string]$Name) {
+        $path = Join-Path $AutomationDirectory $Name
+        if (Test-Path -LiteralPath $path) {
+            Parse-DDUtc ([IO.File]::ReadAllText($path))
+        }
+    }
     $previous = 0.0
     $full = New-Object 'System.Collections.Generic.List[object]'
     $stable = New-Object 'System.Collections.Generic.List[object]'
@@ -86,8 +116,28 @@ try {
             $full.Add($sample)
             $lastCpu = $cpu
             $previous = $now
+            if ($automated) {
+                $failure = Join-Path $AutomationDirectory 'error'
+                if (Test-Path -LiteralPath $failure) {
+                    $detail = [IO.File]::ReadAllText($failure)
+                    if ($detail -cmatch '^[A-Za-z0-9-]{1,80}$') { $issues.Add($detail) }
+                    throw 'Scenario failed.'
+                }
+                if (-not $startupEnd) {
+                    $startupEnd = Read-DDTime 'startup-end'
+                    if ($startupEnd) {
+                        if ([int][IO.File]::ReadAllText((Join-Path $AutomationDirectory 'pid')) -ne $editorPid) {
+                            throw 'Scenario process mismatch.'
+                        }
+                        $display = [IO.File]::ReadAllText((Join-Path $AutomationDirectory 'display')).Split(' ')
+                        [IO.File]::WriteAllText((Join-Path $AutomationDirectory 'import'), '')
+                    }
+                }
+                if (-not $importStart) { $importStart = Read-DDTime 'import-start' }
+                if (-not $importEnd) { $importEnd = Read-DDTime 'import-end' }
+            }
             if (-not $confirmed -and (Test-Path -LiteralPath $ConfirmationFile -PathType Leaf)) {
-                $confirmed = (Get-Item -LiteralPath $ConfirmationFile).LastWriteTimeUtc
+                $confirmed = if ($automated) { Read-DDTime 'steady-ready' } else { (Get-Item -LiteralPath $ConfirmationFile).LastWriteTimeUtc }
                 $deadline = $confirmed.AddMinutes(5)
             }
 
@@ -105,6 +155,8 @@ try {
                     } else {
                         $ready = ($utc - $confirmed).TotalSeconds -ge 15
                     }
+                } elseif ($automated) {
+                    $ready = $true
                 } elseif ($full.Count -ge 3) {
                     $tail = @($full | Select-Object -Last 3)
                     $ram = $tail | Measure-Object RAMPrivateMiB -Minimum -Maximum
@@ -127,7 +179,7 @@ try {
     if (-not $begin) { $begin = $end }
     $markers = @()
     $featureValidation = $null
-    if ($Phase -eq 'B') {
+    if ($Phase -eq 'B' -or $automated) {
         try {
             for ($i = 0; $i -lt 7; $i++) {
                 $markers = @(& $readMarkers)
@@ -137,7 +189,8 @@ try {
         } catch { $issues.Add('marker-read-failed') }
         if ($stability -eq 'stable') {
             try {
-                $validated = @(Confirm-DDMarkers $markers $editorPid $processStart $begin $end $installation.GameHash $pluginHash $Profile)
+                $validateProfile = if ($automated -and $Phase -eq 'A1') { 'control' } else { $Profile }
+                $validated = @(Confirm-DDMarkers $markers $editorPid $processStart $begin $end $installation.GameHash $pluginHash $validateProfile)
                 if ($validated[-1].VSync -ne $VSync -or $validated[-1].TargetFPS -ne $TargetFPS) {
                     $issues.Add('frame-settings-mismatch')
                 }
@@ -158,8 +211,9 @@ try {
                 }
             }
         }
-        if ($ConfirmationFile) {
-            $featureValidation = Get-DDTrialFeatures $markers $fullBegin
+        if ($ConfirmationFile -and $Phase -eq 'B') {
+            $featureStart = if ($automated -and $importStart) { $importStart } else { $fullBegin }
+            $featureValidation = Get-DDTrialFeatures $markers $featureStart
             foreach ($name in $featureValidation.Keys) {
                 if (-not $featureValidation[$name].Valid) { $issues.Add($name + ':' + $featureValidation[$name].Reason) }
             }
@@ -169,10 +223,29 @@ try {
         $p.Refresh()
         if ($p.HasExited -or $p.StartTime.ToUniversalTime() -ne $processStart -or
             (Get-DDHash $installation.Assembly) -ne $installation.GameHash -or (Get-DDLoaderState $root) -ne $loader -or
-            (Test-DDOtherExtensions $root)) { $issues.Add('editor-installation-or-loader-changed') }
-        if (($Phase -eq 'B' -and (Get-DDHash $plugin) -ne $pluginHash) -or
-            ($Phase -ne 'B' -and (Test-Path -LiteralPath $plugin))) { $issues.Add('plugin-state-changed') }
+            (Test-DDOtherExtensions $root $ScenarioHash)) { $issues.Add('editor-installation-or-loader-changed') }
+        if ((($Phase -eq 'B' -or $automated) -and (Get-DDHash $plugin) -ne $pluginHash) -or
+            ($Phase -ne 'B' -and -not $automated -and (Test-Path -LiteralPath $plugin))) { $issues.Add('plugin-state-changed') }
     } catch { $issues.Add('installation-recheck-failed') }
+    if ($automated) {
+        foreach ($name in @('startup-end', 'import-start', 'import-end', 'first-frame', 'playback', 'scroll-return', 'reimport', 'steady-ready')) {
+            $time = Read-DDTime $name
+            if ($time) {
+                $steps[$name] = $time.ToString('O')
+                $timing = ([IO.File]::ReadAllText((Join-Path $AutomationDirectory ($name + '-stats')))).Split(' ')
+                if ($timing.Count -eq 3) {
+                    $boundaries[$name] = [ordered]@{ CPUSeconds = [double]::Parse($timing[0], [cultureinfo]::InvariantCulture)
+                        PrivateBytes = [long]$timing[1]; WorkingSetBytes = [long]$timing[2] }
+                }
+            } else { $issues.Add('missing-' + $name) }
+        }
+        $offscreen = Join-Path $AutomationDirectory 'offscreen-preview'
+        if (Test-Path -LiteralPath $offscreen) { $steps['offscreen-preview'] = [IO.File]::ReadAllText($offscreen) }
+        $expected = if ($Phase -eq 'B') { 'released' } else { 'resident' }
+        if ($steps['offscreen-preview'] -ne $expected) { $issues.Add('offscreen-preview-' + $expected + '-unconfirmed') }
+        if ($startupEnd -le $processStart -or $importStart -le $startupEnd -or $importEnd -lt $importStart -or
+            $MediaHash -cnotmatch '^[A-F0-9]{64}$' -or $display.Count -ne 3) { $issues.Add('scenario-boundaries-invalid') }
+    }
     if ($stability -ne 'stable') { $issues.Add('measurement-' + $stability) }
     if ($ConfirmationFile -and -not $SameWorkloadConfirmed) { $issues.Add('workload-not-confirmed') }
     $status = if ($issues.Count -eq 0) { 'valid' }
@@ -183,26 +256,44 @@ try {
         SteamBuildId = $installation.BuildId; GameSHA256 = $installation.GameHash; Loader = $loader; PluginSHA256 = $pluginHash
         EditorPid = $editorPid; ProcessStartUtc = $processStart.ToString('O'); BeginUtc = $begin.ToString('O'); EndUtc = $end.ToString('O')
         LogicalProcessors = [Environment]::ProcessorCount; VSync = $VSync; TargetFPS = $TargetFPS
-        SettingsEvidence = if ($Phase -eq 'B') { 'plugin' } else { 'operator' }
+        SettingsEvidence = if ($automated) { 'harness' } elseif ($Phase -eq 'B') { 'plugin' } else { 'operator' }
+        Control = if ($automated) { 'same-loader-and-harness' } else { 'legacy' }
+        ScenarioSHA256 = $ScenarioHash; StepEvidence = $steps; BoundaryCounters = $boundaries
+        Activity = if ($automated) {
+            [ordered]@{ Startup = Get-DDActivityDelta $markers $processStart $startupEnd
+                Import = Get-DDActivityDelta $markers $importStart $importEnd
+                Actions = Get-DDActivityDelta $markers $importEnd $confirmed
+                Steady = Get-DDActivityDelta $markers $begin $end }
+        }
+        LaunchUtc = if ($automated -and (Read-DDTime 'launch')) { (Read-DDTime 'launch').ToString('O') }
+        StartupSeconds = if ($startupEnd) { ($startupEnd - $processStart).TotalSeconds }
+        StartupSamples = @($full | Where-Object { $startupEnd -and (Parse-DDUtc $_.Utc) -le $startupEnd })
         Stability = $stability; ValidationStatus = $status; ValidationIssues = $issues.ToArray(); FeatureValidation = $featureValidation
         ImportEvidence = if ($Phase -eq 'B' -and $featureValidation -and $featureValidation.Lazy.Valid) { 'operator-and-plugin' }
-            elseif ($confirmed) { 'operator-and-process' } else { 'unavailable' }
+            elseif ($automated -and $importEnd) { 'harness-callbacks' } elseif ($confirmed) { 'operator-and-process' } else { 'unavailable' }
         OperatorConfirmedUtc = if ($confirmed) { $confirmed.ToString('O') } else { 'unavailable' }
         FullBeginUtc = $fullBegin.ToString('O'); FullSamples = $full.ToArray(); Samples = $samples; Markers = $markers
-        ImportSamples = @($full | Where-Object { $confirmed -and [datetime]$_.Utc -le $confirmed })
+        ImportSamples = @($full | Where-Object {
+            $sampleUtc = Parse-DDUtc $_.Utc
+            if ($automated) {
+                $importEnd -and $importStart -and $sampleUtc -le $importEnd -and
+                    $sampleUtc.AddSeconds(-$_.IntervalSeconds) -ge $importStart
+            } else { $confirmed -and $sampleUtc -le $confirmed }
+        })
         Workload = [ordered]@{
-            SameInBothArms = if ($SameWorkloadConfirmed) { 'operator-confirmed' } else { 'unknown' }
+            SameInBothArms = if ($automated) { 'manifest-verified' } elseif ($SameWorkloadConfirmed) { 'operator-confirmed' } else { 'unknown' }
+            MediaSHA256 = $MediaHash; DisplayGeometry = $display -join ' '
             Images = if ($PSBoundParameters.ContainsKey('ImageCount')) { $ImageCount } else { 'unknown' }
             Videos = if ($PSBoundParameters.ContainsKey('VideoCount')) { $VideoCount } else { 'unknown' }
             AssetMiB = if ($AssetMiB) { $AssetMiB } else { 'unknown' }
             Width = if ($Width) { $Width } else { 'unknown' }
             Height = if ($Height) { $Height } else { 'unknown' }
             Displays = if ($DisplayCount) { $DisplayCount } else { 'unknown' }
-            ImportSeconds = if ($ImportSeconds) { $ImportSeconds } elseif ($confirmed -and $ConfirmationFile) {
+            ImportSeconds = if ($importEnd -and $importStart) { ($importEnd - $importStart).TotalSeconds } elseif ($ImportSeconds) { $ImportSeconds } elseif ($confirmed -and $ConfirmationFile) {
                 [math]::Round(($confirmed - $fullBegin).TotalSeconds, 1)
             } else { 'unavailable' }
         }
-        ObservedFPS = if ($Phase -eq 'B') { @($markers | Where-Object { $_.Utc -gt $begin -and $_.Utc -le $end } | ForEach-Object MeasuredFPS) } else { 'unavailable' }
+        ObservedFPS = if ($Phase -eq 'B' -or $automated) { @($markers | Where-Object { $_.Utc -gt $begin -and $_.Utc -le $end } | ForEach-Object MeasuredFPS) } else { 'unavailable' }
     }
     [IO.Directory]::CreateDirectory([IO.Path]::GetFullPath($OutputDirectory)) | Out-Null
     $filename = Join-Path $OutputDirectory ("$Scenario-$Profile-$Run-$Phase.json")

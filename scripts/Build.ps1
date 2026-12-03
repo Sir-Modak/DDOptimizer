@@ -5,7 +5,8 @@ param(
     [string]$SdkZip,
     [string]$OutputDirectory = (Join-Path $PSScriptRoot '../artifacts/build'),
     [switch]$VerifyReproducible,
-    [string]$ExtractSdkTo
+    [string]$ExtractSdkTo,
+    [string]$ScenarioOutput
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Common.ps1')
@@ -55,6 +56,14 @@ try {
             throw ('Compilation failed. Compiler diagnostics: ' + ($codes -join ', '))
         }
         $buildHashes += Get-DDHash $output
+    }
+    if ($ScenarioOutput) {
+        $scenario = Join-Path $PSScriptRoot '../tools/benchmark/EditorScenario.cs'
+        $diagnostics = @(& $dotnet $compiler @options "/reference:$($installation.Assembly)" "/out:$ScenarioOutput" $scenario 2>&1)
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $ScenarioOutput -PathType Leaf)) {
+            $codes = @([regex]::Matches(($diagnostics -join "`n"), '\bCS\d{4}\b') | ForEach-Object Value | Select-Object -Unique)
+            throw ('Compilation failed. Compiler diagnostics: ' + ($codes -join ', '))
+        }
     }
     if ($buildHashes[0] -ne $buildHashes[-1]) { throw 'Deterministic rebuild produced different bytes.' }
     foreach ($ref in $refs) {

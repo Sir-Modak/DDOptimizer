@@ -239,6 +239,46 @@ try {
     Assert-True ($partial.Status -eq 'partial' -and $partial.Phases[1].ValidationIssues[0] -eq 'Lazy:patch-fallback') 'Partial trial evidence was lost.'
 
 
+    $automaticPaths = @(foreach ($path in $reportPaths[0..1]) {
+        $item = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+        $start = if ($item.ProcessStartUtc -is [datetime]) { $item.ProcessStartUtc.ToUniversalTime() } else {
+            [datetime]::Parse($item.ProcessStartUtc, [cultureinfo]::InvariantCulture,
+                [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+        }
+        $isControl = $item.Phase -eq 'A1'
+        $item.PluginSHA256 = $pluginHash
+        $item.SettingsEvidence = 'harness'
+        $item | Add-Member -NotePropertyName Control -NotePropertyValue 'same-loader-and-harness'
+        $item | Add-Member -NotePropertyName ScenarioSHA256 -NotePropertyValue $pluginHash
+        $item | Add-Member -NotePropertyName ValidationStatus -NotePropertyValue 'valid'
+        $item | Add-Member -NotePropertyName StepEvidence -NotePropertyValue @{ 'import-start' = $start.AddSeconds(1).ToString('O') }
+        $item | Add-Member -NotePropertyName Workload -NotePropertyValue @{ SameInBothArms = 'manifest-verified'
+            MediaSHA256 = $gameHash; DisplayGeometry = '1280 720 1'; ImportSeconds = if ($isControl) { 4 } else { 3 } }
+        $item | Add-Member -NotePropertyName StartupSeconds -NotePropertyValue 10
+        $item | Add-Member -NotePropertyName BoundaryCounters -NotePropertyValue @{
+            'import-start' = @{ CPUSeconds = 10 }; 'import-end' = @{ CPUSeconds = if ($isControl) { 14 } else { 12 } }
+        }
+        $outputLog = Join-Path $work 'auto.log'
+        @(0..16 | ForEach-Object {
+            $kind = if ($_ -eq 0) { 'start' } else { 'sample' }
+            $utc = $start.AddSeconds(5 * $_).ToString('O')
+            $count = if ($_ -eq 0 -or $isControl) { 0 } else { 1 }
+            $state = if ($isControl) { 'disabled' } else { 'active' }
+            "DDOPT03 $kind $utc $($item.EditorPid) 0.2.0 $gameHash $pluginHash $state 1 -1 $count 0 59900 $count $state $state $state $state $state $count $count $count $count $count 0 0 0 $count $count 0 0 $count 0 0 none $count 0 none complete"
+        }) | Set-Content -LiteralPath $outputLog
+        $item.Markers = @(Read-DDMarkers $outputLog)
+        $end = $start.AddSeconds(5)
+        $delta = Get-DDActivityDelta $item.Markers $start $end
+        Assert-True ($delta.LayoutCalls -eq $(if ($isControl) { 0 } else { 1 })) 'Phase delta used old layout totals.'
+        $autoPath = Join-Path $work ('auto-' + $item.Phase + '.json')
+        $item | ConvertTo-Json -Depth 9 | Set-Content -LiteralPath $autoPath
+        $autoPath
+    })
+    & $compare -Pair -Report $automaticPaths -Output $summary
+    $automatic = Get-Content -LiteralPath $summary -Raw | ConvertFrom-Json
+    Assert-True ($automatic.Control -eq 'same-loader-and-harness' -and
+        $automatic.Runs[0].Timings.ImportCPUSeconds.RelativePercent -eq -50) 'Automatic control and phase timings were not compared.'
+
     $script:gpuCalls = 0
     function Get-CimInstance {
         $script:gpuCalls++

@@ -46,6 +46,12 @@ function Get-DDMetric($Runs, [string]$Metric, [string]$Collection, [bool]$Trial)
     @{ Phases = $phases; BMinusMeanOfBaselineMedians = $delta; RelativePercent = $percent; GPUSource = $source }
 }
 
+function Get-DDPairDelta($Baseline, $Optimized) {
+    if ($Baseline -isnot [ValueType] -or $Optimized -isnot [ValueType] -or $Baseline -lt 0 -or $Optimized -lt 0) { return 'unavailable' }
+    @{ A1 = $Baseline; B = $Optimized; Delta = [math]::Round($Optimized - $Baseline, 3)
+        RelativePercent = if ($Baseline -gt 0) { [math]::Round(100 * ($Optimized - $Baseline) / $Baseline, 2) } else { 'unavailable' } }
+}
+
 function Save-DDInvalidPair($Reports, [string]$Reason) {
     $partial = @($Reports | Where-Object ValidationStatus -eq 'partial').Count -gt 0
     [ordered]@{
@@ -67,6 +73,11 @@ try {
         return
     }
     $first = $reports[0]
+    $automated = $first.Control -eq 'same-loader-and-harness'
+    if ($automated -and (-not $Pair -or $first.ScenarioSHA256 -cnotmatch '^[A-F0-9]{64}$' -or
+        $first.Workload.MediaSHA256 -cnotmatch '^[A-F0-9]{64}$' -or $first.Workload.SameInBothArms -ne 'manifest-verified')) {
+        throw 'Missing verified common harness or workload.'
+    }
     $observed = @()
     $intervals = @()
     $baselineLoader = $null
@@ -98,7 +109,7 @@ try {
                 $r.LogicalProcessors -ne $first.LogicalProcessors) {
                 throw 'Reports are not independent, complete, and comparable.'
             }
-            foreach ($field in @('Images', 'Videos', 'AssetMiB', 'Width', 'Height', 'Displays', 'SameInBothArms')) {
+            foreach ($field in @('Images', 'Videos', 'AssetMiB', 'Width', 'Height', 'Displays', 'SameInBothArms', 'MediaSHA256', 'DisplayGeometry')) {
                 if ($r.Workload.$field -ne $first.Workload.$field) { throw 'Workload properties differed between reports.' }
             }
             $arm = if ($r.Phase -eq 'B' -and $r.Profile -ne 'Thumbnail') { 'optimizer' } else { 'control' }
@@ -110,14 +121,21 @@ try {
             $observed += $session
             $intervals += @{ Start = $start; End = $end }
             $previousEnd = $end
-            if ($r.Phase -eq 'B') {
-                if ($r.Loader -ne 'Pinned' -or $r.SettingsEvidence -ne 'plugin' -or $r.PluginSHA256 -cnotmatch '^[A-F0-9]{64}$' -or
+            if ($automated -and ($r.Control -ne $first.Control -or $r.ScenarioSHA256 -cne $first.ScenarioSHA256 -or
+                $r.PluginSHA256 -cne $first.PluginSHA256 -or $r.SettingsEvidence -ne 'harness' -or $r.Loader -ne 'Pinned')) {
+                throw 'Harness or plugin identity changed between arms.'
+            }
+            if ($r.Phase -eq 'B' -or $automated) {
+                if ($r.Loader -ne 'Pinned' -or ($r.SettingsEvidence -ne 'plugin' -and -not $automated) -or $r.PluginSHA256 -cnotmatch '^[A-F0-9]{64}$' -or
                     ($modHash -and $r.PluginSHA256 -ne $modHash)) { throw 'Inconsistent plugin build or evidence.' }
                 $modHash = $r.PluginSHA256
+                if ($automated -and $r.Phase -eq 'A1') { $baselineLoader = $r.Loader }
                 foreach ($marker in $r.Markers) { $marker.Utc = Convert-DDUtc $marker.Utc }
-                $confirmed = @(Confirm-DDMarkers $r.Markers $r.EditorPid $start $begin $end $r.GameSHA256 $modHash $r.Profile)
-                if ($Pair -and $r.ValidationStatus) {
-                    $trialFeatures = Get-DDTrialFeatures $r.Markers (Convert-DDUtc $r.FullBeginUtc)
+                $checkProfile = if ($automated -and $r.Phase -eq 'A1') { 'control' } else { $r.Profile }
+                $confirmed = @(Confirm-DDMarkers $r.Markers $r.EditorPid $start $begin $end $r.GameSHA256 $modHash $checkProfile)
+                if ($Pair -and $r.ValidationStatus -and $r.Phase -eq 'B') {
+                    $featureStart = if ($automated) { $r.StepEvidence.'import-start' } else { $r.FullBeginUtc }
+                    $trialFeatures = Get-DDTrialFeatures $r.Markers (Convert-DDUtc $featureStart)
                     if (@($trialFeatures.Values | Where-Object { -not $_.Valid }).Count) {
                         throw 'Trial feature evidence was incomplete.'
                     }
@@ -136,16 +154,35 @@ try {
         $byMetric = [ordered]@{}
         $fullMetric = [ordered]@{}
         $importMetric = [ordered]@{}
+        $startupMetric = [ordered]@{}
+        $timings = [ordered]@{}
         foreach ($metric in $metrics) {
             $byMetric[$metric] = Get-DDMetric $run $metric 'Samples' $Pair
             if ($Pair) {
                 $fullMetric[$metric] = Get-DDMetric $run $metric 'FullSamples' $true
                 if ($a1[0].ImportSamples.Count -and $b[0].ImportSamples.Count) {
                     $importMetric[$metric] = Get-DDMetric $run $metric 'ImportSamples' $true
+                } elseif ($automated) { $importMetric[$metric] = 'unavailable' }
+                if ($automated) {
+                    $startupMetric[$metric] = if ($a1[0].StartupSamples.Count -and $b[0].StartupSamples.Count) {
+                        Get-DDMetric $run $metric 'StartupSamples' $true
+                    } else { 'unavailable' }
                 }
             }
         }
-        @{ Run = $a1[0].Run; Metrics = $byMetric; FullMetrics = $fullMetric; ImportMetrics = $importMetric; Workload = $first.Workload; Phases = @($run | ForEach-Object {
+        if ($automated) {
+            $timings = [ordered]@{
+                StartupSeconds = Get-DDPairDelta $a1[0].StartupSeconds $b[0].StartupSeconds
+                ImportSeconds = Get-DDPairDelta $a1[0].Workload.ImportSeconds $b[0].Workload.ImportSeconds
+                ImportCPUSeconds = Get-DDPairDelta (
+                    $a1[0].BoundaryCounters.'import-end'.CPUSeconds - $a1[0].BoundaryCounters.'import-start'.CPUSeconds
+                ) (
+                    $b[0].BoundaryCounters.'import-end'.CPUSeconds - $b[0].BoundaryCounters.'import-start'.CPUSeconds
+                )
+            }
+        }
+        @{ Run = $a1[0].Run; Metrics = $byMetric; FullMetrics = $fullMetric; ImportMetrics = $importMetric
+            StartupMetrics = $startupMetric; Timings = $timings; Workload = $first.Workload; Phases = @($run | ForEach-Object {
             @{ Phase = $_.Phase; ImportSeconds = $_.Workload.ImportSeconds; ObservedFPS = $_.ObservedFPS
                 ImportEvidence = $_.ImportEvidence; FeatureValidation = $_.FeatureValidation; Features = if ($_.Markers.Count) { $_.Markers[-1].Features } else { $null } }
         }) }
@@ -160,6 +197,7 @@ try {
     }
     [ordered]@{
         Status = if ($Pair) { 'provisional' } else { 'release-matrix' }
+        Control = $first.Control
         Schema = 3; Scenario = $first.Scenario; Profile = $first.Profile; GameSHA256 = $first.GameSHA256; PluginSHA256 = $modHash
         BaselineLoader = $baselineLoader; ModifiedLoader = 'Pinned'; SettingsByArm = $settingsByArm
         Runs = $runs; Summary = if ($Pair) { $runs[0].Metrics } else { $summary }

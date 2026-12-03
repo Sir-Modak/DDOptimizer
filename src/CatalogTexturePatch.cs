@@ -58,8 +58,10 @@ internal static class CatalogTexturePatch
     private static readonly Vector3[] Corners = new Vector3[4];
     private static MethodInfo generate, frame, prepare, returnObject;
     private static FieldInfo disposed, prefab, pool;
-    private static PropertyInfo loadedAsset, mainAsset, rowFile;
+    private static PropertyInfo mainAsset, rowFile;
     private static MethodInfo getThumbnail;
+    private static MethodInfo rowRefresh;
+    private static FieldInfo preference;
     private static FieldInfo defaultThumbnail, generating, rowImage, siblingImage, contentRefresh, refreshed;
     private static int waiting;
     private static FieldInfo hoverRow, boundProp, inspectorImage, thumbnail;
@@ -98,18 +100,17 @@ internal static class CatalogTexturePatch
 
     private const BindingFlags Instance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
 
-    internal static void Install(Harmony harmony, Assembly game, Type row)
+    internal static Dictionary<string, MethodBase> Bind(Assembly game, Type row)
     {
         InstallStage = "resolve-bindings";
         Type video = game.GetType("DynamicDungeons.FileHandling.LoadedFiles.LoadedVideoUrl", true);
-        Type prop = game.GetType("DynamicDungeons.Props.PropVideo", true);
         Type inspector = game.GetType("DynamicDungeons.Props.Inspector.BasePropInspector", true);
         var constructor = video.GetConstructors().Single();
         var create = video.GetMethod("CreateVideoThumbnail", Instance);
         var destroy = video.GetMethod("Dispose", Instance, null, new[] { typeof(bool) }, null);
         var setFile = row.GetMethod("set_LoadedFile");
         var setSibling = row.GetMethod("set_SiblingImageGO");
-        var redraw = row.GetMethod("OnRefresh");
+        var redraw = rowRefresh = row.GetMethod("OnRefresh");
         var visualizer = game.GetType("DynamicDungeons.FileHandling.UI.LoadedFilesVisualizer", true);
         var createRow = visualizer.GetMethod("CreateDragable", Instance);
         rowImage = row.GetField("image", Instance);
@@ -120,8 +121,10 @@ internal static class CatalogTexturePatch
         generating = video.GetField("thumbnailGenerationInProgress", BindingFlags.Static | BindingFlags.NonPublic);
         var sequential = video.GetMethod("GenerateThumbnailSequentially", Instance);
         var drag = row.GetMethod("OnBeginDrag");
-        var open = prop.GetMethod("BeginOpenMedia", Instance);
-        var showFrame = prop.GetMethod("ShowFirstFramePlaceholder", Instance);
+        var hasThumbnail = video.GetProperty("HasGeneratedThumbnail", Instance)?.GetGetMethod();
+        var createProp = video.GetMethod("CreateProp", new[] { typeof(Vector3) });
+        preference = game.GetType("DynamicDungeons.UI.FileBasedPlayerPrefs.DDPlayerPrefs", true)
+            .GetField("VideoThumbnails", BindingFlags.Public | BindingFlags.Static);
         var bind = inspector.GetMethod("Bind");
         Type hover = game.GetType("DynamicDungeons.HoverMouseMenu", true);
         var overlay = hover.GetMethod("SetOverlay", Instance);
@@ -149,60 +152,72 @@ internal static class CatalogTexturePatch
         disposed = video.BaseType.BaseType.GetField("disposed", Instance);
         returnObject = pool?.FieldType.GetMethod("RemoveObject", new[] { typeof(GameObject) });
         rowFile = row.GetProperty("LoadedFile");
-        loadedAsset = prop.GetProperty("LoadedAsset", Instance);
         mainAsset = bind?.GetParameters().Single().ParameterType.GetProperty("MainAsset", Instance);
         InstallStage = "validate-bindings";
         if (generate == null || frame == null || prepare == null || prefab?.FieldType != typeof(GameObject) ||
-            disposed?.FieldType != typeof(bool) || returnObject == null || rowFile == null || loadedAsset == null || mainAsset == null ||
-            new MethodBase[] { constructor, create, setFile, open, bind }.Any(m => m == null || Harmony.GetPatchInfo(m) != null) ||
+            disposed?.FieldType != typeof(bool) || returnObject == null || rowFile == null || hasThumbnail == null || mainAsset == null || preference == null ||
+            new MethodBase[] { constructor, create, setFile, createProp, bind, hasThumbnail }.Any(m => m == null || Harmony.GetPatchInfo(m) != null) ||
             destroy == null || drag == null || overlay == null || hoverRow == null || refresh == null ||
             boundProp == null || inspectorImage?.FieldType != typeof(Image) || thumbnail?.FieldType != typeof(Sprite) ||
             getThumbnail == null || defaultThumbnail?.FieldType != typeof(Sprite) || generating?.FieldType != typeof(bool) ||
             contentRefresh?.FieldType != typeof(bool) || refreshed?.FieldType != typeof(Action) ||
-            showFrame == null || sequential?.ReturnType != typeof(IEnumerator) || setSibling == null || redraw == null || createRow == null ||
+            sequential?.ReturnType != typeof(IEnumerator) || setSibling == null || redraw == null || createRow == null ||
             rowImage?.FieldType != typeof(Image) || siblingImage?.FieldType != typeof(Image) ||
             Harmony.GetPatchInfo(getThumbnail) != null || Harmony.GetPatchInfo(createRow) != null)
             throw new InvalidOperationException("Unexpected lazy thumbnail methods.");
 
+        return new Dictionary<string, MethodBase>
+        {
+            ["create"] = create, ["destroy"] = destroy, ["setFile"] = setFile, ["setSibling"] = setSibling,
+            ["redraw"] = redraw, ["createRow"] = createRow, ["getThumbnail"] = getThumbnail,
+            ["generate"] = generate, ["sequential"] = sequential, ["frame"] = frame, ["drag"] = drag,
+            ["createProp"] = createProp, ["hasThumbnail"] = hasThumbnail, ["bind"] = bind, ["overlay"] = overlay,
+            ["load"] = load, ["refresh"] = refresh, ["constructor"] = constructor
+        };
+    }
+
+    internal static void Install(Harmony harmony, Assembly game, Type row)
+    {
+        var methods = Bind(game, row);
         InstallStage = "patch-create";
-        harmony.Patch(create, prefix: Hook(nameof(BeforeCreate)), transpiler: Hook(nameof(FixFailedCreate)),
+        harmony.Patch(methods["create"], prefix: Hook(nameof(BeforeCreate)), transpiler: Hook(nameof(FixFailedCreate)),
             finalizer: Hook(nameof(AfterCreate)));
         var cancel = Hook(nameof(BeforeDispose));
         cancel.priority = Priority.First;
         InstallStage = "patch-destroy";
-        harmony.Patch(destroy, prefix: cancel);
+        harmony.Patch(methods["destroy"], prefix: cancel);
         InstallStage = "patch-setFile";
-        harmony.Patch(setFile, prefix: Hook(nameof(Detach)), postfix: Hook(nameof(Attach)));
+        harmony.Patch(methods["setFile"], prefix: Hook(nameof(Detach)), postfix: Hook(nameof(Attach)));
         InstallStage = "patch-setSibling";
-        harmony.Patch(setSibling, postfix: Hook(nameof(AttachSibling)));
+        harmony.Patch(methods["setSibling"], postfix: Hook(nameof(AttachSibling)));
         InstallStage = "patch-redraw";
-        harmony.Patch(redraw, transpiler: Hook(nameof(ReadCatalogThumbnail)));
+        harmony.Patch(methods["redraw"], transpiler: Hook(nameof(ReadCatalogThumbnail)));
         InstallStage = "patch-createRow";
-        harmony.Patch(createRow, transpiler: Hook(nameof(ReadCatalogThumbnail)));
+        harmony.Patch(methods["createRow"], transpiler: Hook(nameof(ReadCatalogThumbnail)));
         InstallStage = "patch-getThumbnail";
-        harmony.Patch(getThumbnail, postfix: Hook(nameof(ProtectEscapedThumbnail)));
+        harmony.Patch(methods["getThumbnail"], postfix: Hook(nameof(ProtectEscapedThumbnail)));
         InstallStage = "patch-generate";
-        harmony.Patch(generate, prefix: Hook(nameof(BeforeGenerate)), finalizer: Hook(nameof(AfterGenerate)));
+        harmony.Patch(methods["generate"], prefix: Hook(nameof(BeforeGenerate)), finalizer: Hook(nameof(AfterGenerate)));
         InstallStage = "patch-sequential";
-        harmony.Patch(sequential, postfix: Hook(nameof(GuardSequential)));
+        harmony.Patch(methods["sequential"], postfix: Hook(nameof(GuardSequential)));
         InstallStage = "patch-frame";
-        harmony.Patch(frame, prefix: Hook(nameof(BeforeFrame)), finalizer: Hook(nameof(AfterFrame)));
+        harmony.Patch(methods["frame"], prefix: Hook(nameof(BeforeFrame)), finalizer: Hook(nameof(AfterFrame)));
         InstallStage = "patch-drag";
-        harmony.Patch(drag, prefix: Hook(nameof(BeforeDrag)));
-        InstallStage = "patch-open";
-        harmony.Patch(open, prefix: Hook(nameof(BeforeScene)));
-        InstallStage = "patch-showFrame";
-        harmony.Patch(showFrame, prefix: Hook(nameof(BeforeScene)));
+        harmony.Patch(methods["drag"], prefix: Hook(nameof(BeforeDrag)));
+        InstallStage = "patch-createProp";
+        harmony.Patch(methods["createProp"], prefix: Hook(nameof(ProtectEscapedThumbnail)));
+        InstallStage = "patch-hasThumbnail";
+        harmony.Patch(methods["hasThumbnail"], prefix: Hook(nameof(ProtectEscapedThumbnail)));
         InstallStage = "patch-bind";
-        harmony.Patch(bind, prefix: Hook(nameof(BeforeInspect)), postfix: Hook(nameof(AfterInspect)));
+        harmony.Patch(methods["bind"], prefix: Hook(nameof(BeforeInspect)), postfix: Hook(nameof(AfterInspect)));
         InstallStage = "patch-overlay";
-        harmony.Patch(overlay, prefix: Hook(nameof(BeforeOverlay)));
+        harmony.Patch(methods["overlay"], prefix: Hook(nameof(BeforeOverlay)));
         InstallStage = "patch-load";
-        harmony.Patch(load, prefix: Hook(nameof(BeforeLoad)), finalizer: Hook(nameof(AfterLoad)));
+        harmony.Patch(methods["load"], prefix: Hook(nameof(BeforeLoad)), finalizer: Hook(nameof(AfterLoad)));
         InstallStage = "patch-refresh";
-        harmony.Patch(refresh, prefix: Hook(nameof(BeforeRefresh)));
+        harmony.Patch(methods["refresh"], prefix: Hook(nameof(BeforeRefresh)));
         InstallStage = "patch-constructor";
-        harmony.Patch(constructor, transpiler: Hook(nameof(DeferConstructor)));
+        harmony.Patch(methods["constructor"], transpiler: Hook(nameof(DeferConstructor)));
         InstallStage = "complete";
         Active = true;
     }
@@ -257,8 +272,16 @@ internal static class CatalogTexturePatch
         var list = instructions.ToList();
         var calls = list.Where(i => i.opcode == OpCodes.Callvirt && i.operand is MethodInfo m &&
             m.Name == "GenerateThumbnail" && m.GetBaseDefinition().Equals(generate.GetBaseDefinition())).ToArray();
-        if (calls.Length != 1 || list.Count < 4 || !ReferenceEquals(calls[0], list[list.Count - 2]) ||
-            list[list.Count - 4].opcode != OpCodes.Brfalse_S)
+        if (calls.Length != 1 || list.Count < 6 || !ReferenceEquals(calls[0], list[list.Count - 2]))
+            throw new InvalidOperationException("Unexpected constructor thumbnail dispatch.");
+        var tail = list.Skip(list.Count - 6).ToArray();
+        // Harmony expands short branches before the transpiler receives them.
+        if (tail[0].opcode != OpCodes.Ldsfld || !Equals(tail[0].operand, preference) ||
+            tail[1].opcode != OpCodes.Call || !(tail[1].operand is MethodInfo conversion) ||
+            conversion.Name != "op_Implicit" || conversion.ReturnType != typeof(bool) ||
+            (tail[2].opcode != OpCodes.Brfalse && tail[2].opcode != OpCodes.Brfalse_S) ||
+            !(tail[2].operand is Label target) || tail[3].opcode != OpCodes.Ldarg_0 ||
+            tail[5].opcode != OpCodes.Ret || !tail[5].labels.Contains(target))
             throw new InvalidOperationException("Video thumbnail preference no longer guards the constructor request.");
         calls[0].opcode = OpCodes.Call;
         calls[0].operand = typeof(CatalogTexturePatch).GetMethod(nameof(Defer));
@@ -397,7 +420,6 @@ internal static class CatalogTexturePatch
     }
 
     public static void BeforeDrag(Component __instance) { RequestFrom(rowFile, __instance, false); }
-    public static void BeforeScene(object __instance) { RequestFrom(loadedAsset, __instance); }
     public static void BeforeInspect(object __0) { RequestFrom(mainAsset, __0); }
 
     private static void RequestFrom(PropertyInfo property, object target, bool pin = true)
@@ -507,9 +529,19 @@ internal static class CatalogTexturePatch
         if (sibling != null && sibling.sprite == old) sibling.sprite = replacement;
     }
 
-    private static void ReleaseOwned(Preview state, Sprite old, Sprite replacement)
+    private static bool CatalogOwns(object owner, Preview state)
     {
-        if (!Active || old == null || state.Escaped || !state.HasCatalogBinding) return;
+        if (!Active || state.Escaped || !state.HasCatalogBinding) return false;
+        var callbacks = (Action)refreshed.GetValue(owner);
+        if (callbacks == null || rowRefresh == null) return true;
+        if (callbacks.GetInvocationList().All(callback => Equals(callback.Method, rowRefresh))) return true;
+        state.Escaped = true;
+        return false;
+    }
+
+    private static void ReleaseOwned(object owner, Preview state, Sprite old, Sprite replacement)
+    {
+        if (old == null || !CatalogOwns(owner, state)) return;
         foreach (var reference in state.Rows)
             ReplaceRowSprite(reference.Target as Component, old, replacement);
         DestroyPair(old);
@@ -556,8 +588,8 @@ internal static class CatalogTexturePatch
                     state.LastVisible = now;
                     if (Pending < 2) TryRequest(owner, state);
                 }
-                else if (state.HasCatalogBinding && !state.Escaped && !state.Waiting && state.Decoder == null && state.Owned != null &&
-                    state.Owned == CatalogThumbnail(owner) && now - state.LastVisible >= 5f)
+                else if (!state.Waiting && state.Decoder == null && state.Owned != null &&
+                    state.Owned == CatalogThumbnail(owner) && now - state.LastVisible >= 5f && CatalogOwns(owner, state))
                 {
                     var old = state.Owned;
                     var placeholder = (Sprite)defaultThumbnail.GetValue(owner);
@@ -723,7 +755,7 @@ internal static class CatalogTexturePatch
                 }
                 else Fallback("refresh-callback");
             }
-            ReleaseOwned(state, lease.Retired, state.Owned);
+            ReleaseOwned(lease.Owner, state, lease.Retired, state.Owned);
         }
         catch (Exception) { Fallback("frame-cleanup"); }
     }
@@ -737,10 +769,10 @@ internal static class CatalogTexturePatch
             if (state.Waiting && state.Decoder == null) QueuedCancelled++;
             EndWait(state);
             CancelDecoder(state);
-            if (Active && state.HasCatalogBinding && !state.Escaped && state.Owned != null && state.Owned == CatalogThumbnail(__instance))
+            if (state.Owned != null && state.Owned == CatalogThumbnail(__instance) && CatalogOwns(__instance, state))
             {
                 thumbnail.SetValue(__instance, defaultThumbnail.GetValue(__instance));
-                ReleaseOwned(state, state.Owned, CatalogThumbnail(__instance));
+                ReleaseOwned(__instance, state, state.Owned, CatalogThumbnail(__instance));
             }
             Assets.Remove(__instance);
         }
@@ -777,7 +809,7 @@ internal static class CatalogTexturePatch
                 thumbnail.SetValue(lease.Owner, placeholder);
                 state.Owned = null;
                 UpdateInspectors(lease.Owner, state, placeholder);
-                ReleaseOwned(state, old, placeholder);
+                ReleaseOwned(lease.Owner, state, old, placeholder);
                 // Refresh also carries the replacement path. Let the original scene subscriber
                 // reopen the media even when preparation of its catalog thumbnail failed.
                 ((Action)refreshed.GetValue(lease.Owner))?.Invoke();

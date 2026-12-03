@@ -1,5 +1,10 @@
 using System;
 using System.IO;
+using System.Collections;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Runtime.Loader;
+using Emit = System.Reflection.Emit;
 using System.Linq;
 using System.Reflection.PortableExecutable;
 using System.Security.Cryptography;
@@ -17,7 +22,9 @@ internal static class RealBinding
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine("Fixture failed: " + ex.GetType().Name);
+            var cause = ex.GetBaseException();
+            Console.Error.WriteLine("Fixture failed: " + cause.GetType().Name +
+                (cause is InvalidDataException ? " " + cause.Message : ""));
             return 1;
         }
     }
@@ -105,9 +112,93 @@ internal static class RealBinding
         Require(gateOps.Count(i => i.OpCode.Code == Code.Stsfld && i.Operand is FieldReference f &&
             f.Name == "thumbnailGenerationInProgress") == 2 &&
             gateOps.Any(i => CallName(i) == "CreateVideoThumbnail"), "Native coroutine gate or prepare call changed.");
+        if (args.Length > 3) VerifyRuntimeBinding(args, type, row, game.MainModule);
         Require(unity.MainModule.GetType("UnityEngine.Texture2D").Methods.Any(m =>
             Signature(m, "UnityEngine.Texture2D", "Apply", "System.Void", "System.Boolean", "System.Boolean")),
             "Unity metadata is missing the texture API.");
+    }
+
+    private static void VerifyRuntimeBinding(string[] args, TypeDefinition video, TypeDefinition row, ModuleDefinition gameModule)
+    {
+        string managed = Path.GetDirectoryName(Path.GetFullPath(args[0]))!;
+        string loader = Path.GetFullPath(args[3]);
+        AssemblyLoadContext.Default.Resolving += (context, name) =>
+        {
+            foreach (string folder in new[] { managed, loader })
+            {
+                string path = Path.Combine(folder, name.Name + ".dll");
+                if (File.Exists(path)) return context.LoadFromAssemblyPath(path);
+            }
+            return null;
+        };
+        var game = Assembly.LoadFrom(Path.GetFullPath(args[0]));
+        var optimizer = Assembly.LoadFrom(Path.GetFullPath(args[2]));
+        var harmony = Assembly.LoadFrom(Path.Combine(loader, "0Harmony.dll"));
+        var code = harmony.GetType("HarmonyLib.CodeInstruction", true)!;
+        var listType = typeof(List<>).MakeGenericType(code);
+        var opcode = code.GetField("opcode")!;
+        var labels = code.GetField("labels")!;
+        var operand = code.GetField("operand")!;
+        var lazy = optimizer.GetType("CatalogTexturePatch", true)!;
+        var layout = optimizer.GetType("CatalogLayoutPatch", true)!;
+        var methods = (IDictionary)lazy.GetMethod("Bind", BindingFlags.Static | BindingFlags.NonPublic)!
+            .Invoke(null, new object[] { game, game.GetType(row.FullName, true)! })!;
+        Require(methods.Count == 18 && methods.Values.Cast<MethodBase>().All(m => m.GetMethodBody() != null),
+            "An original lazy binding is missing.");
+        var opcodes = typeof(Emit.OpCodes).GetFields().Where(x => x.FieldType == typeof(Emit.OpCode))
+            .Select(f => (Emit.OpCode)f.GetValue(null)!).ToDictionary(x => x.Name!);
+        var labelSource = new Emit.DynamicMethod("BranchLabels", typeof(void), Type.EmptyTypes).GetILGenerator();
+
+        IEnumerable CreateInstructions(MethodDefinition method)
+        {
+            var list = (IList)Activator.CreateInstance(listType)!;
+            var targets = new Dictionary<Instruction, Emit.Label>();
+            foreach (var instruction in method.Body.Instructions.Where(i => i.Operand is Instruction))
+            {
+                var target = (Instruction)instruction.Operand;
+                if (!targets.ContainsKey(target)) targets.Add(target, labelSource.DefineLabel());
+            }
+            foreach (var instruction in method.Body.Instructions)
+            {
+                string name = instruction.OpCode.Name;
+                if (instruction.OpCode.OperandType == OperandType.ShortInlineBrTarget) name = name[..^2];
+                object? arg = instruction.Operand switch
+                {
+                    Instruction target => targets[target],
+                    GenericInstanceMethod member => game.ManifestModule.ResolveMethod(member.MetadataToken.ToInt32()),
+                    MethodReference member => game.ManifestModule.ResolveMethod(member.MetadataToken.ToInt32()),
+                    FieldReference field => game.ManifestModule.ResolveField(field.MetadataToken.ToInt32()),
+                    _ => instruction.Operand
+                };
+                var item = Activator.CreateInstance(code, new object?[] { opcodes[name], arg })!;
+                if (targets.TryGetValue(instruction, out var label)) ((IList)labels.GetValue(item)!).Add(label);
+                list.Add(item);
+            }
+            return list;
+        }
+
+        IEnumerable RunTranspiler(Type owner, string name, IEnumerable body) =>
+            (IEnumerable)owner.GetMethod(name)!.Invoke(null, new object[] { body })!;
+        bool HasCall(IEnumerable body, string name, int count) => body.Cast<object>()
+            .Count(i => (Emit.OpCode)opcode.GetValue(i)! == Emit.OpCodes.Call && operand.GetValue(i) is MethodInfo m && m.Name == name) == count;
+
+        var ctor = CreateInstructions(video.Methods.Single(m => m.IsConstructor && !m.IsStatic));
+        Require(ctor.Cast<object>().Any(i => (Emit.OpCode)opcode.GetValue(i)! == Emit.OpCodes.Brfalse) &&
+            HasCall(RunTranspiler(lazy, "DeferConstructor", ctor), "Defer", 1), "Normalized Harmony constructor guard failed.");
+        var redraw = row.Methods.Single(m => m.Name == "OnRefresh");
+        var firstLayout = RunTranspiler(layout, "Transpile", CreateInstructions(redraw));
+        var both = RunTranspiler(lazy, "ReadCatalogThumbnail", firstLayout);
+        Require(HasCall(both, "Schedule", 1) && HasCall(both, "CatalogThumbnail", 2), "Catalog transpilers failed in layout-then-lazy order.");
+        var reverse = RunTranspiler(layout, "Transpile", RunTranspiler(lazy, "ReadCatalogThumbnail", CreateInstructions(redraw)));
+        Require(HasCall(reverse, "Schedule", 1) && HasCall(reverse, "CatalogThumbnail", 2), "Catalog transpilers failed in lazy-then-layout order.");
+        var visualizer = gameModule.GetType("DynamicDungeons.FileHandling.UI.LoadedFilesVisualizer");
+        Require(HasCall(RunTranspiler(lazy, "ReadCatalogThumbnail",
+            CreateInstructions(visualizer.Methods.Single(m => m.Name == "CreateDragable"))), "CatalogThumbnail", 2),
+            "Catalog creation transpiler failed.");
+        var preparation = CreateInstructions(video.Methods.Single(m => m.Name == "CreateVideoThumbnail"));
+        Require(RunTranspiler(lazy, "FixFailedCreate", preparation).Cast<object>().Count(i =>
+            (Emit.OpCode)opcode.GetValue(i)! == Emit.OpCodes.Nop) == 2, "Decoder cleanup transpiler failed.");
+        Console.WriteLine("Verified all lazy reflection bindings and the normalized Harmony instruction guards without a Unity player.");
     }
 
     private static System.Collections.Generic.IEnumerable<MethodReference> Calls(MethodDefinition method) =>

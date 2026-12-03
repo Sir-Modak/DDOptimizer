@@ -16,6 +16,9 @@ internal static class CatalogLayoutPatch
     private static readonly MethodInfo Force = typeof(LayoutRebuilder).GetMethod("ForceRebuildLayoutImmediate");
     internal static bool Active { get; private set; }
     internal static long Queued { get; private set; }
+    internal static long Calls { get; private set; }
+    internal static long Forced => Calls - Queued;
+    internal static string LastForce { get; private set; } = "none";
 
     internal static void Install(Harmony harmony, Type type)
     {
@@ -46,22 +49,28 @@ internal static class CatalogLayoutPatch
 
     public static void Schedule(RectTransform root, Component item)
     {
-        if (Active)
+        Calls++;
+        try
         {
-            try
+            if (!Active) LastForce = "disabled";
+            else if (root == null || item == null) LastForce = "missing-root";
+            else if (item.transform.parent != root) LastForce = "parent-mismatch";
+            else if (!root.gameObject.activeInHierarchy) LastForce = "inactive-root";
+            else if (CanvasUpdateRegistry.IsRebuildingLayout()) LastForce = "rebuilding";
+            else
             {
-                if (root != null && item != null && item.transform.parent == root && root.gameObject.activeInHierarchy &&
-                    !CanvasUpdateRegistry.IsRebuildingLayout())
-                {
-                    LayoutRebuilder.MarkLayoutForRebuild(root);
-                    var dirty = Pending.GetValue(item, key => new Dirty());
-                    dirty.Root = root;
-                    dirty.Frame = Time.frameCount;
-                    Queued++;
-                    return;
-                }
+                LayoutRebuilder.MarkLayoutForRebuild(root);
+                var dirty = Pending.GetValue(item, key => new Dirty());
+                dirty.Root = root;
+                dirty.Frame = Time.frameCount;
+                Queued++;
+                return;
             }
-            catch (Exception) { Disable(); }
+        }
+        catch (Exception)
+        {
+            LastForce = "exception";
+            Disable();
         }
         LayoutRebuilder.ForceRebuildLayoutImmediate(root);
     }

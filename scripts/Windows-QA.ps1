@@ -20,7 +20,8 @@ try {
     Get-DDArchive $beZip $script:DDDependencies.BepInExUrl $script:DDDependencies.BepInExHash SHA256
 
     $stage = 'real-build'
-    & (Join-Path $PSScriptRoot 'Build.ps1') -SdkZip $sdkZip -BepInExZip $beZip -OutputDirectory $build -ExtractSdkTo $sdk
+    $scenario = Join-Path $run 'DDScenario.dll'
+    & (Join-Path $PSScriptRoot 'Build.ps1') -SdkZip $sdkZip -BepInExZip $beZip -OutputDirectory $build -ExtractSdkTo $sdk -ScenarioOutput $scenario
     $proof = Get-Content -LiteralPath (Join-Path $build 'build.json') -Raw | ConvertFrom-Json
     if ($proof.PluginSHA256 -cnotmatch '^[A-F0-9]{64}$' -or $proof.GameSHA256 -ne $script:DDDependencies.GameHash -or
         $proof.MatchingBuilds -ne 1) { throw 'Build evidence invalid.' }
@@ -37,8 +38,8 @@ try {
     $loader = Expand-DDLoader $loaderDirectory $beZip
     $harness = Build-DDResearchAnalyzer $dotnet $loader (Join-Path $run 'probe') @(Join-Path $PSScriptRoot '../tests/RealBinding.cs') 'RealBinding'
     $unity = Get-DDSafePath $installation.Root "$script:DDManaged/UnityEngine.CoreModule.dll"
-    & $dotnet $harness $installation.Assembly $unity (Join-Path $build 'DDOptimizer.dll') *> $null
-    if ($LASTEXITCODE -ne 0) { throw 'Real metadata binding probe failed.' }
+    & $dotnet $harness $installation.Assembly $unity (Join-Path $build 'DDOptimizer.dll') (Join-Path $loader 'BepInEx/core')
+    if ($LASTEXITCODE -ne 0) { throw 'Original binding and transpiler probe failed.' }
     $stage = 'lifecycle-fixture'
     & (Join-Path $PSScriptRoot '../tests/Test-Compile.ps1') -Dotnet $dotnet -BepInExZip $beZip -LifecycleOnly
     $stage = 'diagnostics'
@@ -52,7 +53,8 @@ try {
         'Install-DDOptimizer.cmd', 'Uninstall-DDOptimizer.cmd', 'Measure-DDOptimizer.cmd',
         'scripts/Setup.ps1', 'scripts/Install.ps1', 'scripts/Uninstall.ps1', 'scripts/Measure.ps1',
         'scripts/Common.ps1', 'scripts/Deployment.ps1', 'scripts/Dependencies.psd1', 'scripts/LoaderFiles.json',
-        'tools/benchmark/Benchmark.ps1', 'tools/benchmark/Protocol.ps1', 'tools/benchmark/Compare.ps1', 'tools/benchmark/GPU.ps1'
+        'tools/benchmark/Benchmark.ps1', 'tools/benchmark/Protocol.ps1', 'tools/benchmark/Compare.ps1', 'tools/benchmark/GPU.ps1',
+        'tools/benchmark/fixtures/alpha.png', 'tools/benchmark/fixtures/alpha.webm', 'tools/benchmark/fixtures/video.mp4'
     )
     foreach ($relative in $packageFiles) {
         $destination = Join-Path $PackageDirectory $relative
@@ -67,6 +69,34 @@ try {
     if ((Get-DDHash (Join-Path $packageBuild 'DDOptimizer.dll')) -cne $proof.PluginSHA256) {
         throw 'Package plugin hash mismatch.'
     }
+    $bench = Join-Path $PackageDirectory 'tools/benchmark'
+    [IO.File]::Copy($scenario, (Join-Path $bench 'DDScenario.dll'))
+    $media = [ordered]@{}
+    foreach ($name in @('alpha.png','alpha.webm','video.mp4')) {
+        $media[$name] = Get-DDHash (Join-Path $bench ('fixtures/' + $name))
+    }
+    [ordered]@{ ScenarioSHA256 = Get-DDHash $scenario; Media = $media } |
+        ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $bench 'scenario.json') -Encoding UTF8
+
+    $stage = 'automated-trial'
+    $resultDir = Join-Path $run 'trial'
+    try {
+        & (Join-Path $PackageDirectory 'scripts/Measure.ps1') -ResultsDirectory $resultDir -BepInExZip $beZip *> $null
+    } catch {
+        if (-not @(Get-ChildItem -LiteralPath $resultDir -Filter 'results-*.zip' -ErrorAction SilentlyContinue).Count) { throw }
+    }
+    $result = @(Get-ChildItem -LiteralPath $resultDir -Filter 'results-*.zip')
+    if ($result.Count -ne 1) { throw 'Expected one automatic trial result archive.' }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [IO.Compression.ZipFile]::OpenRead($result[0].FullName)
+    try {
+        $reader = [IO.StreamReader]::new($archive.GetEntry('execution.json').Open())
+        try { $execution = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
+    } finally { $archive.Dispose() }
+    if ($execution.Status -notin @('blocked','invalid','partial','provisional')) { throw 'Unknown trial result.' }
+    if ($execution.FailureStage -eq 'rollback') { throw 'Automatic trial rollback failed.' }
+    Write-Output ('QA automatic trial: ' + $execution.Status + ' ' + $execution.FailureStage)
+    [IO.File]::Copy($result[0].FullName, (Join-Path $PackageDirectory 'windows-trial-results.zip'))
     $message = 'QA Windows passed: original hook boundaries, synthetic lifecycle, diagnostics, compiled package install/remove, and verified package files.'
     Write-Output $message
     if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $message -Encoding UTF8 }
