@@ -35,7 +35,7 @@ function Reset-DDTrialState {
 function Find-DDTrialProcess([string]$Token, [datetime]$After) {
     foreach ($process in @(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue)) {
         try {
-            if ($process.Path -cne $installation.Exe -or $process.SessionId -ne $session -or
+            if ($process.Path -ne $installation.Exe -or $process.SessionId -ne $session -or
                 $process.StartTime.ToUniversalTime() -lt $After) { continue }
             $command = (Get-CimInstance Win32_Process -Filter ('ProcessId=' + $process.Id)).CommandLine
             if ($command -match ('(?:^|\s)-ddoptimizer-scenario\s+["]?' + $Token + '(?:["\s]|$)')) { return $process.Id }
@@ -229,7 +229,7 @@ try {
     $zip = $output + '.zip'
     [IO.Compression.ZipFile]::CreateFromDirectory($output, $zip)
     Remove-DDOwnedTree $output
-    Write-Host ('Result: ' + $status + ' · ' + $zip)
+    Write-Host ('Result: ' + $status + ' - ' + $zip)
 }
 if ($status -eq 'blocked') { throw ('Automatic scenario blocked at ' + $failure + '. See execution.json in the result ZIP.') }
 if ($status -ne 'provisional') { throw ('Automatic scenario ' + $status + '. See the result ZIP.') }

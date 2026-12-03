@@ -36,8 +36,9 @@ $loader = Get-DDLoaderState $root
 if ($loader -eq 'Conflict') { throw 'Unrecognized loader state.' }
 $plugin = Get-DDSafePath $root $script:DDPlugin
 $pluginHash = if (Test-Path -LiteralPath $plugin -PathType Leaf) { Get-DDHash $plugin } else { 'unavailable' }
-if (((($Phase -eq 'B') -or $automated) -ne ($pluginHash -ne 'unavailable')) -or
-    (($Phase -eq 'B' -or $automated) -and $loader -ne 'Pinned')) {
+$expectsPlugin = $Phase -eq 'B' -or $automated
+$hasPlugin = $pluginHash -ne 'unavailable'
+if ($expectsPlugin -ne $hasPlugin -or ($expectsPlugin -and $loader -ne 'Pinned')) {
     throw 'Expected no DDOptimizer plugin for A1/A2, and the pinned loader plus 0.2.0 for B.'
 }
 $armed = [DateTime]::UtcNow
@@ -251,6 +252,31 @@ try {
     $status = if ($issues.Count -eq 0) { 'valid' }
         elseif ($stability -eq 'stable' -and $featureValidation -and @($featureValidation.Values | Where-Object Valid).Count) { 'partial' }
         else { 'invalid' }
+    $activity = $null
+    $launchUtc = $null
+    $startupSamples = @()
+    $importSamples = @()
+    if ($automated) {
+        $activity = [ordered]@{
+            Startup = (Get-DDActivityDelta $markers $processStart $startupEnd)
+            Import = (Get-DDActivityDelta $markers $importStart $importEnd)
+            Actions = (Get-DDActivityDelta $markers $importEnd $confirmed)
+            Steady = (Get-DDActivityDelta $markers $begin $end)
+        }
+        $launchTime = Read-DDTime 'launch'
+        if ($launchTime) { $launchUtc = $launchTime.ToString('O') }
+        if ($startupEnd) {
+            $startupSamples = @($full | Where-Object { (Parse-DDUtc $_.Utc) -le $startupEnd })
+        }
+        if ($importEnd -and $importStart) {
+            $importSamples = @($full | Where-Object {
+                $sampleUtc = Parse-DDUtc $_.Utc
+                $sampleUtc -le $importEnd -and $sampleUtc.AddSeconds(-1 * $_.IntervalSeconds) -ge $importStart
+            })
+        }
+    } elseif ($confirmed) {
+        $importSamples = @($full | Where-Object { (Parse-DDUtc $_.Utc) -le $confirmed })
+    }
     $report = [ordered]@{
         Schema = 3; Phase = $Phase; Run = $Run; Scenario = $Scenario; Profile = $Profile; ImportComplete = $null -ne $confirmed
         SteamBuildId = $installation.BuildId; GameSHA256 = $installation.GameHash; Loader = $loader; PluginSHA256 = $pluginHash
@@ -259,27 +285,14 @@ try {
         SettingsEvidence = if ($automated) { 'harness' } elseif ($Phase -eq 'B') { 'plugin' } else { 'operator' }
         Control = if ($automated) { 'same-loader-and-harness' } else { 'legacy' }
         ScenarioSHA256 = $ScenarioHash; StepEvidence = $steps; BoundaryCounters = $boundaries
-        Activity = if ($automated) {
-            [ordered]@{ Startup = Get-DDActivityDelta $markers $processStart $startupEnd
-                Import = Get-DDActivityDelta $markers $importStart $importEnd
-                Actions = Get-DDActivityDelta $markers $importEnd $confirmed
-                Steady = Get-DDActivityDelta $markers $begin $end }
-        }
-        LaunchUtc = if ($automated -and (Read-DDTime 'launch')) { (Read-DDTime 'launch').ToString('O') }
+        Activity = $activity; LaunchUtc = $launchUtc; StartupSamples = $startupSamples
         StartupSeconds = if ($startupEnd) { ($startupEnd - $processStart).TotalSeconds }
-        StartupSamples = @($full | Where-Object { $startupEnd -and (Parse-DDUtc $_.Utc) -le $startupEnd })
         Stability = $stability; ValidationStatus = $status; ValidationIssues = $issues.ToArray(); FeatureValidation = $featureValidation
         ImportEvidence = if ($Phase -eq 'B' -and $featureValidation -and $featureValidation.Lazy.Valid) { 'operator-and-plugin' }
             elseif ($automated -and $importEnd) { 'harness-callbacks' } elseif ($confirmed) { 'operator-and-process' } else { 'unavailable' }
         OperatorConfirmedUtc = if ($confirmed) { $confirmed.ToString('O') } else { 'unavailable' }
         FullBeginUtc = $fullBegin.ToString('O'); FullSamples = $full.ToArray(); Samples = $samples; Markers = $markers
-        ImportSamples = @($full | Where-Object {
-            $sampleUtc = Parse-DDUtc $_.Utc
-            if ($automated) {
-                $importEnd -and $importStart -and $sampleUtc -le $importEnd -and
-                    $sampleUtc.AddSeconds(-$_.IntervalSeconds) -ge $importStart
-            } else { $confirmed -and $sampleUtc -le $confirmed }
-        })
+        ImportSamples = $importSamples
         Workload = [ordered]@{
             SameInBothArms = if ($automated) { 'manifest-verified' } elseif ($SameWorkloadConfirmed) { 'operator-confirmed' } else { 'unknown' }
             MediaSHA256 = $MediaHash; DisplayGeometry = $display -join ' '

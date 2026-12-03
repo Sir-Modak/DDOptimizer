@@ -171,7 +171,7 @@ function Get-DDActivityDelta($Records, $From, $To) {
             $last.Features.$name - $first.Features.$name
         } else { 'unknown' }
     }
-    $delta.Imports = if ($first.Features.Imports -and $last.Features.Imports) {
+    $delta['Imports'] = if ($first.Features.Imports -and $last.Features.Imports) {
         @{ Started = $last.Features.Imports.Started - $first.Features.Imports.Started
             Completed = $last.Features.Imports.Completed - $first.Features.Imports.Completed
             Failed = $last.Features.Imports.Failed - $first.Features.Imports.Failed }

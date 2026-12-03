@@ -23,7 +23,13 @@ foreach ($directory in @('scripts', 'tools', 'tests')) {
     foreach ($file in Get-ChildItem -LiteralPath (Join-Path $repository $directory) -Recurse -File | Where-Object Extension -in @('.ps1', '.psd1')) {
         $tokens = $errors = $null
         [void][Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$errors)
-        Assert-True ($errors.Count -eq 0) ('PowerShell parse failure in ' + $file.Name)
+        if ($errors.Count) {
+            foreach ($parseError in $errors) {
+                Write-Host ('Parse error {0}:{1}:{2} {3}' -f $file.Name, $parseError.Extent.StartLineNumber,
+                    $parseError.Extent.StartColumnNumber, $parseError.ErrorId)
+            }
+            throw ('PowerShell parse failure in ' + $file.Name)
+        }
     }
 }
 
