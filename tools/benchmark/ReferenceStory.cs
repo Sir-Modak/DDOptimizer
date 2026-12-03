@@ -135,6 +135,7 @@ internal sealed partial class EditorScenario
         var headers = Find<StoryHeaderUI>().OrderBy(x => x.IdInStoryMatrix.y).ThenBy(x => x.IdInStoryMatrix.x).ToArray();
         if (headers.Length < 2 || headers[0].IdInStoryMatrix == headers[1].IdInStoryMatrix)
             throw new InvalidOperationException("reference-header-matrix");
+        stage = "reference-header-click-" + index;
         headers[index].OnPointerClick(new PointerEventData(EventSystem.current) { pointerId = -1 });
         foreach (var frame in Wait("reference-story", () => OwnsCampaign(storage) &&
             Find<DDSceneManager>().Any(x => x.IsCurrentSceneStory && !x.IsTransitioningToStory) &&
@@ -277,7 +278,12 @@ internal sealed partial class EditorScenario
             {
                 name = "DDOptimizer reference",
                 splashScreenData = CampaignData.DefaultCampaignData.splashScreenData,
-                StoryMatrix = new StoryHeaderData[2,1] { { new StoryHeaderData() }, { new StoryHeaderData() } }
+                // A blank native header uses an empty UID, not null: TransitionToStory
+                // forwards it to LoadStoryData and Path.Combine before creating a new story.
+                StoryMatrix = new StoryHeaderData[2,1] {
+                    { new StoryHeaderData { UID = string.Empty } },
+                    { new StoryHeaderData { UID = string.Empty } }
+                }
             };
             storage.CreateSaveFileThenOpen(CampaignPath, campaign);
             foreach (var frame in ReferenceHeader(storage, 0)) yield return frame;

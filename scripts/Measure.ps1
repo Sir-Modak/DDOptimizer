@@ -279,6 +279,11 @@ try {
             if (Test-Path -LiteralPath $errorSignal -PathType Leaf) {
                 $detail = [IO.File]::ReadAllText($errorSignal)
                 if ($detail -cmatch '^[a-zA-Z0-9-]{1,120}$') { Trace-DD 'reference-editor' $detail }
+                $stackFile = Join-Path $arm 'error-stack'
+                if (Test-Path -LiteralPath $stackFile -PathType Leaf) {
+                    $stack = [IO.File]::ReadAllText($stackFile)
+                    if ($stack -cmatch '^[a-zA-Z0-9_.|+<>]{1,1000}$') { Trace-DD 'reference-stack' $stack }
+                }
                 throw 'reference-editor-failed'
             }
             if ([DateTime]::UtcNow -ge $deadline) { throw 'reference-timeout' }

@@ -70,6 +70,14 @@ internal sealed partial class EditorScenario : BaseUnityPlugin
         catch (Exception ex)
         {
             Logger.LogWarning("Automated scenario failed at " + stage + ": " + ex);
+            // Report only type/method names, never exception messages, asset paths or user data.
+            var frames = new System.Diagnostics.StackTrace(ex, false).GetFrames();
+            if (frames != null)
+            {
+                var names = frames.Select(f => f.GetMethod()).Where(m => m != null)
+                    .Take(8).Select(m => (m.DeclaringType == null ? "" : m.DeclaringType.Name + ".") + m.Name);
+                Write("error-stack", string.Join("|", names));
+            }
             Write("error", stage + "-" + ex.GetType().Name);
             FinishScenario();
         }
