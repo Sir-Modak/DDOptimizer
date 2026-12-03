@@ -316,6 +316,82 @@ try {
     $distinct | ConvertTo-Json -Depth 9 | Set-Content -LiteralPath $catalogPaths[1]
     Assert-Throws { & $compare -Pair -Report $catalogPaths -Output $summary } '*Workload properties differed*'
 
+    # Synthetic reference fixtures, independent of expiring Actions artifacts.
+    $referencePaths = @(foreach ($path in $automaticPaths) {
+        $item = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+        $item.Scenario = 'reference-ab'
+        $item.ImportComplete = $false
+        foreach ($prop in @{ Scope = 'catalog-scroll'; Focused = $false; CatalogFocusStable = $true
+            CatalogFocused = $false; SteadyFocused = $false; SceneFocus = '0 0' }.GetEnumerator()) {
+            $item.Workload | Add-Member -NotePropertyName $prop.Key -NotePropertyValue $prop.Value -Force
+        }
+        $item | Add-Member -NotePropertyName ReferenceSHA256 -NotePropertyValue ('D' * 64)
+        $item | Add-Member -NotePropertyName ReferenceWorkloadSHA256 -NotePropertyValue ('E' * 64)
+        $item | Add-Member -NotePropertyName ValidationIssues -NotePropertyValue @()
+        $item | Add-Member -NotePropertyName CatalogCycles -NotePropertyValue @(
+            @{ Cycle = 1; InitiallyGenerated = $true; Released = ($item.Phase -eq 'B'); GeneratedOnReturn = $true },
+            @{ Cycle = 2; InitiallyGenerated = $true; Released = ($item.Phase -eq 'B'); GeneratedOnReturn = $true }
+        )
+        $start = if ($item.ProcessStartUtc -is [datetime]) { $item.ProcessStartUtc.ToUniversalTime() } else {
+            [datetime]::Parse($item.ProcessStartUtc, [cultureinfo]::InvariantCulture,
+                [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+        }
+        $rows = @(for ($i = 1; $i -le 12; $i++) {
+            [pscustomobject]@{ Utc = $start.AddSeconds(5 * $i).ToString('O'); Seconds = 5 * $i; IntervalSeconds = 5
+                CPUPercent = 1; RAMPrivateMiB = if ($item.Phase -eq 'B') { 80 } else { 100 }
+                WorkingSetMiB = 60; GPUSource = 'CIM'; GPUValid = $true; GPUDedicatedMiB = 100; GPUSharedMiB = 10 }
+        })
+        foreach ($name in @('StaticSamples','AnimatedSamples','CatalogSamples','OffscreenSamples','ReturnedSamples','StartupSamples')) {
+            $item | Add-Member -NotePropertyName $name -NotePropertyValue $rows -Force
+        }
+        $item.StepEvidence | Add-Member -NotePropertyName 'catalog-start' -NotePropertyValue $start.ToString('O')
+        $item.StepEvidence | Add-Member -NotePropertyName 'catalog-ready' -NotePropertyValue $start.AddSeconds(10).ToString('O')
+        foreach ($m in $item.Markers) {
+            $m.Features.Imports.Started = 1
+            $m.Features.Imports.Completed = 1
+            $m.Features.Imports.Failed = 0
+            $m.Features.Imports.Pending = 0
+            $m.Features.Imports | Add-Member -NotePropertyName NonMedia -NotePropertyValue 0 -Force
+        }
+        $f = Join-Path $work ('reference-' + $item.Phase + '.json')
+        $item | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $f
+        $f
+    })
+    & $compare -Pair -Report $referencePaths -Output $summary
+    $result = Get-Content -LiteralPath $summary -Raw | ConvertFrom-Json
+    Assert-True ($result.Status -eq 'provisional' -and $result.FocusWindows.static.State -eq 'matched' -and
+        $result.FocusWindows.startup.State -eq 'unknown' -and $result.Runs[0].StaticMetrics.RAMPrivateMiB.RelativePercent -eq -20 -and
+        $result.Runs[0].StartupMetrics.RAMPrivateMiB -eq 'unavailable') 'Reference positive fixture failed.'
+    $originalB = Get-Content -LiteralPath $referencePaths[1] -Raw
+    foreach ($case in @('focus','unknown','empty','workload','feature')) {
+        $referenceB = $originalB | ConvertFrom-Json
+        switch ($case) {
+            'focus' { $referenceB.Workload.SceneFocus = '1 0'; $expected = 'reference-window-focus-mismatch' }
+            'unknown' { $referenceB.Workload.CatalogFocused = $null; $expected = 'reference-window-focus-unknown' }
+            'empty' { $referenceB.AnimatedSamples = @(); $expected = 'reference-windows-or-identity-mismatch' }
+            'workload' { $referenceB.Workload.MediaSHA256 = 'F' * 64; $expected = 'workload-mismatch' }
+            'feature' {
+                $referenceB.ValidationStatus = 'invalid'
+                $referenceB.ValidationIssues = @('reference-feature-not-verified')
+                $referenceB.Markers[-1].Features.Lazy = 'fallback'
+                $expected = 'reference-feature-not-verified'
+            }
+        }
+        $referenceB | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $referencePaths[1]
+        & $compare -Pair -Report $referencePaths -Output $summary
+        $result = Get-Content -LiteralPath $summary -Raw | ConvertFrom-Json
+        Assert-True ($result.Status -eq 'invalid' -and $result.Reason -eq $expected -and -not $result.Summary -and
+            $result.Observations[1].Windows.static.Metrics.RAMPrivateMiB.Median -eq 80) ('Reference regression: ' + $case)
+        if ($case -eq 'empty') {
+            Assert-True ($result.ExecutionStatus -eq 'incomplete' -and
+                $result.Observations[1].Windows.animated.Metrics.GPUDedicatedMiB -eq 'unavailable') 'Empty window became zero.'
+        }
+        if ($case -eq 'feature') { Assert-True ($result.FunctionalStatus -eq 'invalid') 'Feature failure hidden.' }
+    }
+    & $compare -Pair -Report @($referencePaths[0]) -Output $summary
+    Assert-True ((Get-Content -LiteralPath $summary -Raw | ConvertFrom-Json).Reason -eq 'pair-incomplete') 'Incomplete pair not classified.'
+    Write-Host 'PASS reference comparison: valid fixture, focus mismatch/unknown, empty window, workload mismatch, feature failure, incomplete pair.'
+
     $script:gpuCalls = 0
     function Get-CimInstance {
         $script:gpuCalls++

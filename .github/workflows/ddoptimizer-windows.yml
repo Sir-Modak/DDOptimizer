@@ -17,6 +17,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: ddoptimizer-validation
@@ -66,6 +67,8 @@ jobs:
       - name: Build candidate and check the changed hook and package
         shell: powershell
         env:
+          DD_OFFLINE_COMPARE: ${{ contains(github.event.head_commit.message, '[offline-compare]') }}
+          DD_REPLAY_TOKEN: ${{ contains(github.event.head_commit.message, '[offline-compare]') && github.token || '' }}
           DD_QA_OPTIMIZED_DIAGNOSTIC: ${{ contains(github.event.head_commit.message, '[diagnostic-b]') }}
         run: |
           $ErrorActionPreference = 'Stop'
@@ -74,6 +77,11 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'QA checkout SHA mismatch.' }
           $changes = @(git -C $checkout status --porcelain --untracked-files=all --ignored 2>$null)
           if ($LASTEXITCODE -ne 0 -or $changes.Count) { throw 'QA checkout is not clean.' }
+          if ($env:DD_OFFLINE_COMPARE -eq 'true') {
+            & (Join-Path $checkout 'tests/Test.ps1') -BenchmarkOnly
+            & (Join-Path $checkout 'tests/Test-ReferenceReports.ps1') -OutputDirectory (Join-Path $env:GITHUB_WORKSPACE ($env:DD_QA_CHECKOUT + '-package'))
+            return
+          }
           try {
             & (Join-Path $checkout 'scripts/Windows-QA.ps1') -RunDirectory (Join-Path $env:RUNNER_TEMP $env:DD_QA_CHECKOUT) `
               -PackageDirectory (Join-Path $env:GITHUB_WORKSPACE ($env:DD_QA_CHECKOUT + '-package'))
@@ -82,7 +90,16 @@ jobs:
             if ($reason -cmatch '^qa-[A-Za-z-]+(?: CS[0-9]{4}(?:, CS[0-9]{4})*)?$') { throw $reason }
             throw 'Windows QA aborted.'
           }
+      - name: Publish offline comparison evidence
+        if: contains(github.event.head_commit.message, '[offline-compare]')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: DDOptimizer-offline-comparison
+          path: ${{ env.DD_QA_CHECKOUT }}-package/offline-comparison.json
+          if-no-files-found: error
+          retention-days: 30
       - name: Publish the verified test ZIP
+        if: "!contains(github.event.head_commit.message, '[offline-compare]')"
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: DDOptimizer-0.2.0-test-win-x64
@@ -90,7 +107,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - name: Preserve failed trial evidence
-        if: failure() && env.DD_QA_CHECKOUT != ''
+        if: failure() && env.DD_QA_CHECKOUT != '' && !contains(github.event.head_commit.message, '[offline-compare]')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: DDOptimizer-failed-trial

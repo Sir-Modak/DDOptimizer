@@ -39,6 +39,7 @@ $cycleEvidence = @()
 $catalogViewport = 'unknown'
 $sceneFocus = 'unknown'
 $catalogFocusStable = $null
+$catalogFocused = $null
 $sceneFocusByWindow = @{}
 $focusEpoch = 0
 $focusValue = $null
@@ -396,6 +397,8 @@ try {
         $catalogFocusPath = Join-Path $AutomationDirectory 'catalog-focus'
         if (Test-Path -LiteralPath $catalogFocusPath -PathType Leaf) {
             $catalogFocusStable = [IO.File]::ReadAllText($catalogFocusPath) -eq '1'
+            # The current adapter emits 1 only when the catalog remained unfocused.
+            if ($catalogFocusStable) { $catalogFocused = $false }
         }
         if ($sceneFocusByWindow.Count -eq 2) {
             $sceneFocus = "$($sceneFocusByWindow.static) $($sceneFocusByWindow.animated)"
@@ -500,7 +503,7 @@ try {
         Workload = [ordered]@{
             SameInBothArms = if ($automated) { 'manifest-verified' } elseif ($SameWorkloadConfirmed) { 'operator-confirmed' } else { 'unknown' }
             MediaSHA256 = $MediaHash; DisplayGeometry = $display -join ' '
-            Scope = $scope; Items = $catalogCount; Focused = $focus; CatalogFocusStable = $catalogFocusStable
+            Scope = $scope; Items = $catalogCount; Focused = $focus; CatalogFocusStable = $catalogFocusStable; CatalogFocused = $catalogFocused
             SteadyFocused = $steadyFocus; SceneFocus = $sceneFocus; Viewport = $catalogViewport
             Images = if ($catalogRun) { $catalogImages } elseif ($PSBoundParameters.ContainsKey('ImageCount')) { $ImageCount } else { 'unknown' }
             Videos = if ($catalogRun) { $catalogVideos } elseif ($PSBoundParameters.ContainsKey('VideoCount')) { $VideoCount } else { 'unknown' }

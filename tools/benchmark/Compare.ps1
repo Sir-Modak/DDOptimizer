@@ -17,7 +17,9 @@ function Convert-DDUtc($Value) {
 
 function Get-DDMetric($Runs, [string]$Metric, [string]$Collection, [bool]$Trial) {
     $source = $null
-    if ($Metric -like 'GPU*' -and @($Runs | Where-Object { $_.$Collection[0].PSObject.Properties['GPUSource'] }).Count) {
+    if ($Metric -like 'GPU*' -and @($Runs | Where-Object {
+        @($_.$Collection | Where-Object { $_ -and $_.PSObject.Properties['GPUSource'] }).Count -gt 0
+    }).Count) {
         foreach ($candidate in @('CIM', 'PDH')) {
             if (@($Runs | Where-Object { @($_.$Collection | Where-Object {
                     $_.GPUSource -eq $candidate -and $_.GPUValid -eq $true -and $_.$Metric -is [ValueType]
@@ -54,16 +56,101 @@ function Get-DDPairDelta($Baseline, $Optimized) {
         RelativePercent = if ($Baseline -gt 0) { [math]::Round(100 * ($Optimized - $Baseline) / $Baseline, 2) } else { 'unavailable' } }
 }
 
-function Save-DDInvalidPair($Reports, [string]$Reason) {
+# Preserve per-arm observations on invalid comparisons without presenting a delta.
+function Get-DDObservedMetric($Samples,[string]$Metric) {
+    $source = $null
+    if ($Metric -like 'GPU*') {
+        $best = 0
+        foreach ($candidate in @('CIM','PDH')) {
+            $count = @($Samples | Where-Object {
+                $_.GPUValid -eq $true -and $_.GPUSource -eq $candidate -and $_.$Metric -is [ValueType] -and $_.$Metric -ge 0
+            }).Count
+            if ($count -gt $best) { $best = $count; $source = $candidate }
+        }
+        if (-not $source) { return 'unavailable' }
+    }
+    $values = @($Samples | Where-Object { -not $source -or ($_.GPUValid -eq $true -and $_.GPUSource -eq $source) } |
+        ForEach-Object { $_.$Metric } | Where-Object { $_ -is [ValueType] -and $_ -isnot [bool] -and $_ -ge 0 })
+    if ($values.Count -eq 0) { return 'unavailable' }
+    $sorted = @($values | Sort-Object)
+    [ordered]@{ Samples = $values.Count; Median = (Get-Median $values)
+        P95 = $sorted[[int][math]::Ceiling(.95 * $sorted.Count) - 1]; Min = $sorted[0]; Max = $sorted[-1]; GPUSource = $source }
+}
+
+function Get-DDReferenceFocus($Report,[string]$Window) {
+    if (-not $Report) { return $null }
+    $work = $Report.Workload
+    switch ($Window) {
+        'static' { if ($work.SceneFocus -cmatch '^([01]) ([01])$') { return ($Matches[1] -eq '1') } }
+        'animated' { if ($work.SceneFocus -cmatch '^([01]) ([01])$') { return ($Matches[2] -eq '1') } }
+        'recovery' { if ($work.SteadyFocused -is [bool]) { return $work.SteadyFocused } }
+        'catalog' { if ($work.CatalogFocusStable -eq $true -and $work.CatalogFocused -is [bool]) { return $work.CatalogFocused } }
+        'startup' { if ($work.StartupFocusStable -eq $true -and $work.Focused -is [bool]) { return $work.Focused } }
+    }
+    $null
+}
+
+function Get-DDReferenceFocusEvidence($Reports) {
+    $a = @($Reports | Where-Object Phase -eq 'A1')
+    $b = @($Reports | Where-Object Phase -eq 'B')
+    $result = [ordered]@{}
+    foreach ($window in @('startup','catalog','static','animated','recovery')) {
+        $left = if ($a.Count -eq 1) { Get-DDReferenceFocus $a[0] $window } else { $null }
+        $right = if ($b.Count -eq 1) { Get-DDReferenceFocus $b[0] $window } else { $null }
+        $state = if ($left -isnot [bool] -or $right -isnot [bool]) { 'unknown' }
+            elseif ($left -ne $right) { 'mismatch' } else { 'matched' }
+        $result[$window] = [ordered]@{ A1 = $left; B = $right; State = $state }
+    }
+    $result
+}
+
+function Get-DDReferenceObservations($Reports) {
+    $collections = [ordered]@{ startup = 'StartupSamples'; catalog = 'CatalogSamples'; offscreen = 'OffscreenSamples'
+        returned = 'ReturnedSamples'; static = 'StaticSamples'; animated = 'AnimatedSamples'; recovery = 'Samples'; full = 'FullSamples' }
+    foreach ($report in $Reports) {
+        $windows = [ordered]@{}
+        foreach ($name in $collections.Keys) {
+            $collection = $collections[$name]
+            $samples = @($report.$collection | Where-Object { $null -ne $_ })
+            $metrics = [ordered]@{}
+            foreach ($metric in @('CPUPercent','RAMPrivateMiB','WorkingSetMiB','GPUDedicatedMiB','GPUSharedMiB')) {
+                $metrics[$metric] = Get-DDObservedMetric $samples $metric
+            }
+            $windows[$name] = [ordered]@{ SampleCount = $samples.Count; Metrics = $metrics }
+        }
+        [ordered]@{ Phase = $report.Phase; Stability = $report.Stability
+            StartupFocusSnapshot = $report.Workload.Focused; Windows = $windows
+            ObservedFPS = $report.ObservedFPS; CatalogCycles = $report.CatalogCycles }
+    }
+}
+
+function Save-DDInvalidPair($Reports, [string]$Reason, [string]$FailureKind = 'validation-rejection') {
+    $reference = @($Reports | Where-Object Scenario -eq 'reference-ab').Count -gt 0
     $partial = @($Reports | Where-Object ValidationStatus -eq 'partial').Count -gt 0
-    [ordered]@{
-        Status = if ($partial) { 'partial' } else { 'invalid' }
-        WorkloadMode = if (@($Reports | Where-Object Scenario -eq 'catalog').Count) { 'startup/catalog-only' } else { 'standard' }
-        Schema = 3; Reason = $Reason; Phases = @($Reports | ForEach-Object {
+    $record = [ordered]@{
+        Status = if ($partial -and -not $reference) { 'partial' } else { 'invalid' }
+        WorkloadMode = if ($reference) { 'fixed-reference' } elseif (@($Reports | Where-Object Scenario -eq 'catalog').Count) { 'startup/catalog-only' } else { 'standard' }
+        Schema = 3; Reason = $Reason; FailureKind = $FailureKind; Phases = @($Reports | ForEach-Object {
             @{ Phase = $_.Phase; ValidationStatus = $_.ValidationStatus; ValidationIssues = $_.ValidationIssues
                 Workload = $_.Workload; FeatureValidation = $_.FeatureValidation }
         })
-    } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $Output -Encoding UTF8
+    }
+    if ($reference) {
+        $complete = @($Reports).Count -eq 2 -and @($Reports | Where-Object Phase -eq 'A1').Count -eq 1 -and
+            @($Reports | Where-Object Phase -eq 'B').Count -eq 1 -and @($Reports | Where-Object {
+                $_.Stability -ne 'stable' -or $_.StaticSamples.Count -ne 12 -or $_.AnimatedSamples.Count -ne 12 -or
+                $_.Samples.Count -ne 12 -or $_.CatalogCycles.Count -ne 2
+            }).Count -eq 0
+        $record.ExecutionStatus = if ($complete) { 'complete' } else { 'incomplete' }
+        $record.FunctionalStatus = if (@($Reports | Where-Object {
+            $_.ValidationIssues -contains 'reference-feature-not-verified' -or $_.ValidationIssues -contains 'reference-eviction-not-confirmed'
+        }).Count) { 'invalid' } elseif ($complete -and @($Reports | Where-Object ValidationStatus -ne 'valid').Count -eq 0) { 'valid' }
+            else { 'unverified' }
+        $record.ComparabilityStatus = 'not-accepted'
+        $record.FocusWindows = Get-DDReferenceFocusEvidence $Reports
+        $record.Observations = @(Get-DDReferenceObservations $Reports)
+    }
+    $record | ConvertTo-Json -Depth 14 | Set-Content -LiteralPath $Output -Encoding UTF8
 }
 $reports = @()
 try {
@@ -88,6 +175,7 @@ try {
         throw 'Missing verified common harness or workload.'
     }
     $matchedNativeFailures = $false
+    $referenceFocus = $null
     $observed = @()
     $intervals = @()
     $baselineLoader = $null
@@ -120,7 +208,7 @@ try {
                 throw 'Reports are not independent, complete, and comparable.'
             }
             foreach ($field in @('Images', 'Videos', 'AssetMiB', 'Width', 'Height', 'Displays', 'SameInBothArms', 'MediaSHA256', 'DisplayGeometry', 'Items', 'Scope', 'Focused', 'SteadyFocused', 'SceneFocus', 'Viewport')) {
-                if ($referenceRun -and $field -eq 'Focused') { continue }
+                if ($referenceRun -and $field -in @('Focused','SteadyFocused','SceneFocus')) { continue }
                 if ($r.Workload.$field -ne $first.Workload.$field) { throw 'Workload properties differed between reports.' }
             }
             $arm = if ($r.Phase -eq 'B' -and $r.Profile -ne 'Thumbnail') { 'optimizer' } else { 'control' }
@@ -179,11 +267,20 @@ try {
             }
         }
         if ($referenceRun) {
+            $referenceFocus = Get-DDReferenceFocusEvidence $run
+            $requiredFocus = @('catalog','static','animated','recovery')
+            if (@($requiredFocus | Where-Object { $referenceFocus[$_].State -eq 'mismatch' }).Count) {
+                throw 'Reference window focus differed.'
+            }
+            if (@($requiredFocus | Where-Object { $referenceFocus[$_].State -ne 'matched' }).Count) {
+                throw 'Reference window focus was not established.'
+            }
             $aImports = $a1[0].Markers[-1].Features.Imports
             $bImports = $b[0].Markers[-1].Features.Imports
             $bFeatures = $b[0].Markers[-1].Features
             $sameLoadOutcomes = $aImports.Started -gt 0 -and $bImports.Started -gt 0 -and
-                $aImports.Pending -eq 0 -and $bImports.Pending -eq 0 -and $aImports.NonMedia -eq $bImports.NonMedia -and
+                $aImports.Pending -eq 0 -and $bImports.Pending -eq 0 -and
+                $aImports.NonMedia -is [ValueType] -and $bImports.NonMedia -is [ValueType] -and $aImports.NonMedia -eq $bImports.NonMedia -and
                 $aImports.Started -eq ($aImports.Completed + $aImports.Failed) -and
                 $bImports.Started -eq ($bImports.Completed + $bImports.Failed) -and
                 $aImports.Failed -eq $bImports.Failed -and ($aImports.Failed -eq 0 -or
@@ -191,6 +288,7 @@ try {
                         $aImports.FailureFingerprint -ceq $bImports.FailureFingerprint))
             if (-not $featureRejected -and -not $sameLoadOutcomes) { throw 'Reference load outcomes differed.' }
             if ($featureRejected -and $sameLoadOutcomes -and $bImports.Failed -gt 0 -and
+                $aImports.Started -eq $bImports.Started -and $aImports.Completed -eq $bImports.Completed -and
                 $bFeatures.Failed -eq 0 -and $bFeatures.RefreshCallbackFailures -eq 0 -and
                 $bFeatures.Pending -eq 0 -and $bFeatures.Waiting -eq 0 -and
                 $bFeatures.Started -eq ($bFeatures.Completed + $bFeatures.Cancelled) -and
@@ -199,8 +297,11 @@ try {
                 $matchedNativeFailures = $true
             }
         }
-        $startupComparable = -not $referenceRun -or ($a1[0].Workload.Focused -eq $b[0].Workload.Focused)
-        $catalogComparable = -not $referenceRun -or ($a1[0].Workload.CatalogFocusStable -eq $true -and $b[0].Workload.CatalogFocusStable -eq $true)
+        if ($referenceRun -and $featureRejected -and -not $matchedNativeFailures) {
+            throw 'Reference features were not verified.'
+        }
+        $startupComparable = -not $referenceRun -or $referenceFocus.startup.State -eq 'matched'
+        $catalogComparable = -not $referenceRun -or $referenceFocus.catalog.State -eq 'matched'
         $byMetric = [ordered]@{}
         $fullMetric = [ordered]@{}
         $importMetric = [ordered]@{}
@@ -277,6 +378,10 @@ try {
         Status = if ($featureRejected -and -not $matchedNativeFailures) { 'invalid' } elseif ($referenceRun) { 'provisional' } elseif ($catalogRun) { 'partial' } elseif ($Pair) { 'provisional' } else { 'release-matrix' }
         WorkloadMode = if ($referenceRun) { 'fixed-reference' } elseif ($catalogRun) { 'startup/catalog-only' } else { 'standard' }
         Reason = if ($matchedNativeFailures) { 'matched-native-load-failures' } elseif ($featureRejected) { 'reference-feature-not-verified' } else { $null }
+        ExecutionStatus = if ($referenceRun) { 'complete' } else { $null }
+        FunctionalStatus = if ($matchedNativeFailures) { 'matched-native-load-failures' } elseif ($referenceRun) { 'valid' } else { $null }
+        ComparabilityStatus = if ($referenceRun) { 'matched-required-windows' } else { $null }
+        FocusWindows = $referenceFocus
         Control = $first.Control; ReferenceSHA256 = $first.ReferenceSHA256
         ReferenceWorkloadSHA256 = $first.ReferenceWorkloadSHA256
         Schema = 3; Scenario = $first.Scenario; Profile = $first.Profile; GameSHA256 = $first.GameSHA256; PluginSHA256 = $modHash
@@ -284,6 +389,40 @@ try {
         Runs = $runs; Summary = if ($Pair) { $runs[0].Metrics } else { $summary }
     } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $Output -Encoding UTF8
 } catch {
-    if ($Pair) { Save-DDInvalidPair $reports 'reports-incomplete-or-not-comparable' }
+    if ($Pair) {
+        if (@($reports | Where-Object Scenario -eq 'reference-ab').Count) {
+            # Whitelist intentional validation errors, never export private exception text.
+            $known = @{
+                'Pair mode requires one A1 and one B report.' = 'pair-incomplete'
+                'Expected one report per phase per run.' = 'pair-phases-invalid'
+                'Reports are not independent, complete, and comparable.' = 'reports-incomplete-or-not-comparable'
+                'Incomplete catalog workload.' = 'catalog-incomplete'
+                'Missing verified common harness or workload.' = 'identity-unverified'
+                'Workload properties differed between reports.' = 'workload-mismatch'
+                'Frame settings varied between reports in the same arm.' = 'settings-mismatch'
+                'Fixed reference windows or identity differed.' = 'reference-windows-or-identity-mismatch'
+                'Reference window duration was incomplete.' = 'reference-window-incomplete'
+                'Harness or plugin identity changed between arms.' = 'harness-mismatch'
+                'Inconsistent plugin build or evidence.' = 'plugin-evidence-invalid'
+                'Missing unique plugin startup marker for the measured process.' = 'startup-marker-missing'
+                'Plugin markers do not bracket the measurement interval.' = 'marker-bracket-missing'
+                'The preview patch or frame settings changed during measurement.' = 'marker-settings-mismatch'
+                'Plugin markers are discontinuous.' = 'marker-discontinuity'
+                'Reported cap is inconsistent with VSync or target FPS.' = 'cap-settings-mismatch'
+                'The workload did not release a preview CPU copy before sampling.' = 'preview-not-exercised'
+                'Frame settings do not match the confirmed measurement.' = 'marker-frame-settings-mismatch'
+                'Reference window focus differed.' = 'reference-window-focus-mismatch'
+                'Reference window focus was not established.' = 'reference-window-focus-unknown'
+                'Reference load outcomes differed.' = 'reference-load-outcomes-mismatch'
+                'Reference features were not verified.' = 'reference-feature-not-verified'
+            }
+            $message = $_.Exception.Message
+            if ($known.ContainsKey($message)) {
+                Save-DDInvalidPair $reports $known[$message]
+                return
+            }
+            Save-DDInvalidPair $reports 'comparison-runtime-error' 'unexpected-error'
+        } else { Save-DDInvalidPair $reports 'reports-incomplete-or-not-comparable' }
+    }
     throw
 }
