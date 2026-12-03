@@ -563,10 +563,35 @@ try {
                 $ai.FailureFingerprint -cne $bi.FailureFingerprint -or $ai.FailureKinds -cne $bi.FailureKinds) { 'native-load-failures-mismatch' }
             if ($ai.Started -ne $bi.Started -or $ai.Completed -ne $bi.Completed) { 'native-load-counts-mismatch' }
         )
+        # Functional correctness and conditions for a subsequent performance
+        # comparison are independent. Never claim comparable performance from
+        # three rendered frames or from a catalog-only focus snapshot.
+        $focusWindows = [ordered]@{}
+        $conditions = [Collections.Generic.List[string]]::new()
+        foreach ($name in @('catalog-focus','smoke-render-static','smoke-render-animated','smoke-render-recovery')) {
+            $left = $a.Signals[$name]
+            $right = $b.Signals[$name]
+            $state = if ($left -cnotmatch '^1 [01]$' -or $right -cnotmatch '^1 [01]$') { 'unstable-or-unknown' }
+                elseif ($left -cne $right) { 'mismatch' } else { 'matched' }
+            $focusWindows[$name] = [ordered]@{ A1 = $left; B = $right; State = $state }
+            if ($state -ne 'matched') { $conditions.Add($name + '-' + $state) }
+        }
+        if ($a.Signals['display'] -cnotmatch '^\d+ \d+ \d+$' -or
+            $a.Signals['display'] -cne $b.Signals['display']) { $conditions.Add('display-mismatch') }
+        $frameSettings = @()
+        foreach ($armReport in @($a,$b)) {
+            if ($armReport.Signals['settings'] -cmatch '^(\d+) (-?\d+) [01]$') { $frameSettings += ($Matches[1] + ' ' + $Matches[2]) }
+        }
+        if ($frameSettings.Count -ne 2 -or $frameSettings[0] -cne $frameSettings[1] -or
+            $frameSettings[0] -cne '1 -1') { $conditions.Add('frame-settings-mismatch') }
         $status = if ($issues.Count -eq 0) { 'smoke-passed' } else { 'invalid' }
         [ordered]@{ Status = $status; WorkloadMode = 'fixed-reference-smoke'; Issues = $issues
+            PluginSHA256 = $build.PluginSHA256; ScenarioSHA256 = $proof.ScenarioSHA256
+            ReferenceSHA256 = $storyHash; WorkloadSHA256 = $reference.ManifestSHA256
             ImportsA1 = $ai; ImportsB = $bi; PerformanceMeasured = $false
-            FocusA1 = $a.Signals['catalog-focus']; FocusB = $b.Signals['catalog-focus'] } |
+            FocusA1 = $a.Signals['catalog-focus']; FocusB = $b.Signals['catalog-focus']
+            FocusWindows = $focusWindows; ShortConditionsStatus = if ($conditions.Count) { 'not-matched' } else { 'matched' }
+            ConditionIssues = $conditions.ToArray() } |
             ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $output 'comparison.json') -Encoding UTF8
         Trace-DD $stage $status
     } elseif ($OptimizedDiagnostic) {
