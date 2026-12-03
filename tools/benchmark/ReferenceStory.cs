@@ -554,6 +554,22 @@ internal sealed partial class EditorScenario
             var loader = Find<OpenFileHandler>().Single();
             foreach (var frame in Wait("benchmark-registered-dlc", () => targets.All(asset =>
                 loader.LoadAllFromCache().Any(entry => SameAsset(entry.LoadedFile, asset))), 90f)) yield return frame;
+            if (File.Exists(Path.Combine(root, "import-probe")))
+            {
+                var optimizer = AppDomain.CurrentDomain.GetAssemblies().Single(a => a.GetName().Name == "DDOptimizer");
+                var evidenceMethod = optimizer.GetType("CatalogTexturePatch").GetMethod("ImportOutcomeEvidence", BindingFlags.Static | BindingFlags.NonPublic);
+                string evidence = null;
+                foreach (var frame in Wait("import-probe-outcomes", () =>
+                {
+                    evidence = (string)evidenceMethod.Invoke(null, null);
+                    return evidence != "unavailable" && !string.IsNullOrEmpty(evidence);
+                }, 12f)) yield return frame;
+                Write("import-outcomes", evidence);
+                Write("probe-manifest", Manifest(storage));
+                foreach (var frame in VerifySmokeRender("probe")) yield return frame;
+                Step("probe-ready");
+                while (true) yield return null;
+            }
             int catalogFocusEpoch = focusEpoch;
             bool catalogFocused = Application.isFocused;
             Step("catalog-start");

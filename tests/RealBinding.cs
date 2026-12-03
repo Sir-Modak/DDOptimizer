@@ -212,6 +212,26 @@ internal static class RealBinding
                 }
             }
         }
+        // The exact original null result is an existing, not-newer sprite,
+        // not an image decoder error. No other null-return boundary is allowed.
+        var spriteCreate = handlerType.Methods.Single(m => m.Name == "CreateOrUpdateLoadedSprite" && m.Parameters.Count == 4);
+        var spriteInstructions = spriteCreate.Body.Instructions;
+        var nullReturns = spriteInstructions.Where(i => i.OpCode.Code == Code.Ret && i.Previous.OpCode.Code == Code.Ldnull).ToArray();
+        Require(nullReturns.Length == 1 && nullReturns[0].Offset == 162 &&
+            spriteInstructions.Count(i => CallName(i) == "op_GreaterThan") == 2 &&
+            spriteInstructions.Any(i => i.Offset == 90 && i.Operand is Instruction target && target.Offset == 161) &&
+            spriteInstructions.Any(i => i.Offset == 17 && i.Operand is Instruction absent && absent.Offset == 163),
+            "Native duplicate-current sprite branch changed.");
+        var spriteClosure = handlerType.NestedTypes.Single(t => t.Methods.Any(m => m.Name == "<HandleSpriteLoading>b__0"));
+        var spriteCompletion = spriteClosure.Methods.Single(m => m.Name == "<HandleSpriteLoading>b__0");
+        var spriteReturn = spriteCreate.ReturnType.Resolve();
+        Require(spriteClosure.Fields.Any(f => f.Name == "fileInfo" && f.FieldType.FullName == "System.IO.FileInfo") &&
+            spriteClosure.Fields.Any(f => f.Name == "onLoadUnableToFinish" && f.FieldType.FullName == "System.Action") &&
+            spriteReturn.BaseType.FullName.Contains("UnityEngine.Sprite") &&
+            spriteReturn.BaseType.Resolve().Properties.Any(p => p.Name == "Asset" && p.GetMethod != null),
+            "Native sprite cache evidence fields changed.");
+        Require(HasCall(RunTranspiler(lazy, "ObserveSpriteCompletion", CreateInstructions(spriteCompletion)), "ObserveSpriteResult", 1),
+            "Native sprite result observation could not be bound.");
         var preloadCalls = gameModule.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasBody)
             .SelectMany(m => m.Body.Instructions.Where(i => i.Operand is MethodReference call && call.FullName == nativeLoad.FullName)
                 .Select(i => new { Method = m, Instruction = i })).ToArray();

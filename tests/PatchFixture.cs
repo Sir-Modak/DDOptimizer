@@ -167,6 +167,7 @@ internal sealed class PatchFixture
             throw new Exception("Native callback did not complete its import.");
         VerifyImportObservation();
         VerifyInternalDispatchObservation();
+        VerifySpriteDuplicateEvidence();
 
         Sprite Publish(TestVideo owner, Action notification = null)
         {
@@ -366,6 +367,75 @@ internal sealed class PatchFixture
             CatalogTexturePatch.ImportsFailed != failed + 2 || CatalogTexturePatch.ImportsPending != 0)
             throw new Exception("Synchronous internal decline was not finalized.");
         Console.WriteLine("PASS internal load observation: native preload, forwarded dispatch, async/sync decline, unchanged public callbacks.");
+    }
+
+    private sealed class SpriteFixture
+    {
+        public bool Disposed;
+        public string Path { get; set; }
+        public Sprite MainAsset { get; set; }
+        public DateTime LastModifiedTime { get; set; }
+    }
+
+    private sealed class SpriteCacheFixture
+    {
+        public readonly Dictionary<string, SpriteFixture> Cache = new Dictionary<string, SpriteFixture>();
+    }
+
+    private sealed class SpriteCompletionFixture
+    {
+        public Action Unable;
+        public SpriteCacheFixture Handler;
+        public FileInfo File;
+    }
+
+    private static void HandleSpriteLoading(string path, FileInfo file, DateTime time, string tag,
+        bool cached, Action<int, string> completed, Action unavailable) { }
+
+    private static void VerifySpriteDuplicateEvidence()
+    {
+        var flags = BindingFlags.Static | BindingFlags.NonPublic;
+        var patch = typeof(CatalogTexturePatch);
+        void Bind(string name, object member) => patch.GetField(name, flags).SetValue(null, member);
+        Bind("spriteUnable", typeof(SpriteCompletionFixture).GetField("Unable"));
+        Bind("spriteHandler", typeof(SpriteCompletionFixture).GetField("Handler"));
+        Bind("spriteFileInfo", typeof(SpriteCompletionFixture).GetField("File"));
+        Bind("spriteCache", typeof(SpriteCacheFixture).GetField("Cache"));
+        Bind("spriteDisposed", typeof(SpriteFixture).GetField("Disposed"));
+        Bind("spritePath", typeof(SpriteFixture).GetProperty("Path"));
+        Bind("spriteContent", typeof(SpriteFixture).GetProperty("MainAsset"));
+        Bind("spriteModified", typeof(SpriteFixture).GetProperty("LastModifiedTime"));
+        string path = System.IO.Path.GetTempFileName();
+        try
+        {
+            var cache = new SpriteCacheFixture();
+            var asset = new SpriteFixture { Path = path, MainAsset = Sprite.Create(new Texture2D(8, 8), default, default),
+                LastModifiedTime = DateTime.UtcNow.AddSeconds(5) };
+            cache.Cache.Add(path, asset);
+            var handler = typeof(PatchFixture).GetMethod("HandleSpriteLoading", flags);
+            foreach (bool valid in new[] { true, false })
+            {
+                Action<int, string> success = null;
+                Action<Exception> error = null;
+                Action unavailable = null;
+                long failed = CatalogTexturePatch.ImportsFailed;
+                CatalogTexturePatch.BeforeLoad<int, string>(path, ref success, ref error, ref unavailable, out var state);
+                CatalogTexturePatch.BeforeNativeDispatch(handler, ref success, ref unavailable);
+                CatalogTexturePatch.AfterLoad(state, null);
+                asset.Disposed = !valid;
+                var closure = new SpriteCompletionFixture { Handler = cache, File = new FileInfo(path), Unable = unavailable };
+                CatalogTexturePatch.ObserveSpriteResult(null, closure);
+                unavailable();
+                if (state.DuplicateCurrent != valid || CatalogTexturePatch.ImportsFailed != failed + 1 ||
+                    CatalogTexturePatch.ImportsPending != 0)
+                    throw new Exception("Duplicate-current sprite evidence changed native outcome or accepted a disposed sprite.");
+            }
+            if (!CatalogTexturePatch.ImportFailureSummary.Contains("sprite-duplicate-current:1") ||
+                !CatalogTexturePatch.ImportFailureSummary.Contains("native-declined-sprite:1"))
+                throw new Exception("Distinct native sprite outcomes were not retained.");
+            Console.WriteLine("PASS sprite duplicate evidence: retained valid cache vs disposed cache, native failure count unchanged.");
+        }
+        finally { File.Delete(path); }
     }
 
     private static void VerifyWaitingLifetime()

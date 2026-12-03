@@ -18,7 +18,8 @@ internal static class CatalogTexturePatch
         internal Import Parent;
         internal string SynchronousFailure;
         internal string DispatchKind = "unknown";
-        internal string DeclineReason => "native-declined-" + DispatchKind;
+        internal bool DuplicateCurrent;
+        internal string DeclineReason => DuplicateCurrent && DispatchKind == "sprite" ? "sprite-duplicate-current" : "native-declined-" + DispatchKind;
         internal string PathForClassification => path;
         internal Import(string path) { this.path = path; }
         internal void Decline(string reason)
@@ -36,6 +37,7 @@ internal static class CatalogTexturePatch
                 System.Threading.Interlocked.Increment(ref importFailed);
                 RecordImportFailure(path, failure);
             }
+            RecordImportOutcome(path, success ? "completed" : failure ?? "unknown");
             System.Threading.Interlocked.Decrement(ref importPending);
         }
     }
@@ -45,6 +47,39 @@ internal static class CatalogTexturePatch
     private static byte[] importKey;
     private static bool fingerprintFailed;
     private static readonly List<string> ImportFailures = new List<string>();
+    private static readonly List<string> ImportOutcomes = new List<string>();
+    private static bool outcomeEvidenceFailed;
+    private static readonly ConditionalWeakTable<Action, Import> SpriteCallbacks = new ConditionalWeakTable<Action, Import>();
+    private static FieldInfo spriteUnable, spriteHandler, spriteFileInfo, spriteCache, spriteDisposed;
+    private static PropertyInfo spritePath, spriteContent, spriteModified;
+    internal static string ImportOutcomeEvidence()
+    {
+        lock (ImportFailures)
+        {
+            if (importKey == null || outcomeEvidenceFailed || ImportsPending != 0 ||
+                ImportOutcomes.Count != ImportsStarted || ImportsStarted != ImportsCompleted + ImportsFailed)
+                return "unavailable";
+            return string.Join("\n", ImportOutcomes.OrderBy(x => x, StringComparer.Ordinal));
+        }
+    }
+
+    private static void RecordImportOutcome(string path, string kind)
+    {
+        if (importKey == null) return;
+        lock (ImportFailures)
+        {
+            if (outcomeEvidenceFailed) return;
+            if (ImportOutcomes.Count >= 4096) { outcomeEvidenceFailed = true; return; }
+            try
+            {
+                if (kind.StartsWith("native-error-", StringComparison.Ordinal)) kind = "native-error";
+                else if (kind.StartsWith("load-exception-", StringComparison.Ordinal)) kind = "load-exception";
+                using (var hmac = new System.Security.Cryptography.HMACSHA256(importKey))
+                    ImportOutcomes.Add(Hex(hmac.ComputeHash(System.Text.Encoding.UTF8.GetBytes((path ?? "").ToUpperInvariant()))) + " " + kind);
+            }
+            catch (Exception) { outcomeEvidenceFailed = true; }
+        }
+    }
     private static readonly Dictionary<string, long> ImportFailureKinds = new Dictionary<string, long>(StringComparer.Ordinal);
     internal static string ImportFailureSummary
     {
@@ -297,6 +332,83 @@ internal static class CatalogTexturePatch
         harmony.Patch(load, prefix: new HarmonyMethod(prefix), transpiler: Hook(nameof(ObserveLoadExits)),
             finalizer: Hook(nameof(AfterLoad)));
         foreach (var handler in handlers) harmony.Patch(handler, prefix: new HarmonyMethod(dispatch));
+        // Only a reference benchmark has an ephemeral HMAC key. Observe the
+        // exact native sprite completion boundary without changing its result.
+        if (importKey != null)
+        {
+            var owner = load.DeclaringType;
+            var create = owner.GetMethods(Instance).Single(m => m.Name == "CreateOrUpdateLoadedSprite" &&
+                m.GetParameters().Length == 4);
+            var closure = owner.GetNestedTypes(BindingFlags.Public | BindingFlags.NonPublic)
+                .Single(t => t.GetMethod("<HandleSpriteLoading>b__0", Instance) != null);
+            var completion = closure.GetMethod("<HandleSpriteLoading>b__0", Instance);
+            spriteUnable = closure.GetField("onLoadUnableToFinish", Instance);
+            spriteHandler = closure.GetField("<>4__this", Instance);
+            spriteFileInfo = closure.GetField("fileInfo", Instance);
+            spriteCache = owner.GetField("loadedSprites", Instance);
+            var loaded = create.ReturnType;
+            spriteDisposed = loaded.BaseType.BaseType.GetField("disposed", Instance);
+            spritePath = loaded.GetProperty("Path", Instance);
+            spriteContent = loaded.GetProperty("Asset", Instance);
+            spriteModified = loaded.GetProperty("LastModifiedTime", Instance);
+            if (spriteUnable?.FieldType != typeof(Action) || spriteHandler?.FieldType != owner ||
+                spriteFileInfo?.FieldType != typeof(System.IO.FileInfo) || spriteCache == null ||
+                !typeof(System.Collections.IDictionary).IsAssignableFrom(spriteCache.FieldType) ||
+                spriteDisposed?.FieldType != typeof(bool) || spritePath?.PropertyType != typeof(string) ||
+                spriteContent?.PropertyType != typeof(Sprite) || spriteModified?.PropertyType != typeof(DateTime))
+                throw new InvalidOperationException("Native sprite evidence bindings changed.");
+            harmony.Patch(completion, transpiler: Hook(nameof(ObserveSpriteCompletion)));
+        }
+    }
+
+    public static IEnumerable<CodeInstruction> ObserveSpriteCompletion(IEnumerable<CodeInstruction> instructions)
+    {
+        var list = instructions.ToList();
+        var calls = list.Where(i => i.opcode == OpCodes.Call && i.operand is MethodInfo m &&
+            m.Name == "CreateOrUpdateLoadedSprite").ToArray();
+        if (calls.Length != 1) throw new InvalidOperationException("Native sprite publication boundary changed.");
+        int at = list.IndexOf(calls[0]) + 1;
+        if (at >= list.Count || list[at].opcode != OpCodes.Stloc_0 ||
+            list[at].labels.Count != 0 || list[at].blocks.Count != 0)
+            throw new InvalidOperationException("Native sprite publication stack changed.");
+        // Preserve the actual result on the stack. The original notification,
+        // callback and return value are untouched.
+        list.InsertRange(at, new[] {
+            new CodeInstruction(OpCodes.Dup), new CodeInstruction(OpCodes.Ldarg_0),
+            new CodeInstruction(OpCodes.Call, typeof(CatalogTexturePatch).GetMethod(nameof(ObserveSpriteResult)))
+        });
+        return list;
+    }
+
+    public static void ObserveSpriteResult(object result, object closure)
+    {
+        if (result != null || importKey == null) return;
+        try
+        {
+            var callback = (Action)spriteUnable.GetValue(closure);
+            if (callback == null || !SpriteCallbacks.TryGetValue(callback, out var import) ||
+                import.DispatchKind != "sprite") return;
+            var handler = spriteHandler.GetValue(closure);
+            var file = (System.IO.FileInfo)spriteFileInfo.GetValue(closure);
+            var cache = (System.Collections.IDictionary)spriteCache.GetValue(handler);
+            // The pinned native method returns null only if the cache already
+            // has the decoded path and neither source timestamp is newer.
+            // Verify that the retained sprite is actually usable; otherwise
+            // retain the original failure classification.
+            string path = import.PathForClassification;
+            if (string.IsNullOrEmpty(path) || file == null ||
+                !string.Equals(System.IO.Path.GetFullPath(path), file.FullName, StringComparison.OrdinalIgnoreCase) ||
+                !cache.Contains(path)) return;
+            object cached = cache[path];
+            if (cached == null || (bool)spriteDisposed.GetValue(cached) ||
+                !string.Equals((string)spritePath.GetValue(cached), path, StringComparison.Ordinal)) return;
+            var modified = (DateTime)spriteModified.GetValue(cached);
+            var image = spriteContent.GetValue(cached) as Sprite;
+            if (file.Exists && file.LastWriteTimeUtc <= modified && file.CreationTimeUtc <= modified &&
+                image != null && image.texture != null && image.texture.width > 0 && image.texture.height > 0)
+                import.DuplicateCurrent = true;
+        }
+        catch (Exception) { /* Evidence unavailable; never affect native loading. */ }
     }
 
     public static void BeforeNativeDispatch<TType, TFile>(MethodBase __originalMethod,
@@ -323,6 +435,13 @@ internal static class CatalogTexturePatch
             __5 = (type, file) => measurement.End(file != null, "null-result");
         if (__6 == null)
             __6 = () => measurement.Decline(measurement.DeclineReason);
+        if (importKey != null && measurement.DispatchKind == "sprite")
+        {
+            // The callback is a per-Load wrapper, not a shared native subscriber.
+            if (!SpriteCallbacks.TryGetValue(__6, out var previous))
+                SpriteCallbacks.Add(__6, measurement);
+            else if (!ReferenceEquals(previous, measurement)) outcomeEvidenceFailed = true;
+        }
     }
 
     internal static void Install(Harmony harmony, Assembly game, Type row)

@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param([string]$GameRoot, [string]$BepInExZip, [string]$ResultsDirectory = (Join-Path $PSScriptRoot '..'),
-    [switch]$Full, [switch]$RecoverPreviousTrial, [switch]$PrepareReference, [switch]$OptimizedDiagnostic, [switch]$ReferenceSmoke)
+    [switch]$Full, [switch]$RecoverPreviousTrial, [switch]$PrepareReference, [switch]$OptimizedDiagnostic, [switch]$ReferenceSmoke, [switch]$ImportProbe)
 $scenarioName = if ($PrepareReference) { 'reference' } elseif ($Full) { 'auto' } else { 'reference-ab' }
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Deployment.ps1')
@@ -165,6 +165,7 @@ function Get-DDReferenceSmokeEvidence([string]$Directory, [string]$Phase, [datet
         'animated-transition-2','animated-verified-2','static-transition-2','static-verified-2','steady-ready',
         'smoke-render-static','smoke-render-animated','smoke-render-recovery','catalog-manifest','catalog-viewport',
         'catalog-focus','cycle-1','cycle-2','display','settings')
+    if ($ImportProbe) { $required = @('startup-end','probe-ready','probe-manifest','smoke-render-probe','display','settings') }
     $signals = [ordered]@{}
     foreach ($name in ($required + @('error','error-stack'))) {
         $file = Join-Path $Directory $name
@@ -184,13 +185,18 @@ function Get-DDReferenceSmokeEvidence([string]$Directory, [string]$Phase, [datet
     if (-not $identityValid) { $issues.Add('editor-identity-unverified') }
     if ($signals.Contains('error')) { $issues.Add('native-scenario-error') }
     foreach ($name in $required) { if (-not $signals.Contains($name)) { $issues.Add('missing-' + $name) } }
-    if ($signals['catalog-manifest'] -cnotmatch '^[A-F0-9]{64} \d+ \d+ \d+$' -or
-        $signals['catalog-viewport'] -cnotmatch '^[A-F0-9]{64} 3$') { $issues.Add('catalog-identity-unverified') }
-    foreach ($name in @('smoke-render-static','smoke-render-animated','smoke-render-recovery')) {
-        if ($signals[$name] -cnotmatch '^[01] [01]$') { $issues.Add('render-unverified-' + $name) }
+    if ($ImportProbe) {
+        if ($signals['probe-manifest'] -cnotmatch '^[A-F0-9]{64} \d+ \d+ \d+$' -or
+            $signals['smoke-render-probe'] -cnotmatch '^[01] [01]$') { $issues.Add('probe-identity-unverified') }
+    } else {
+        if ($signals['catalog-manifest'] -cnotmatch '^[A-F0-9]{64} \d+ \d+ \d+$' -or
+            $signals['catalog-viewport'] -cnotmatch '^[A-F0-9]{64} 3$') { $issues.Add('catalog-identity-unverified') }
+        foreach ($name in @('smoke-render-static','smoke-render-animated','smoke-render-recovery')) {
+            if ($signals[$name] -cnotmatch '^[01] [01]$') { $issues.Add('render-unverified-' + $name) }
+        }
+        $cycle = if ($Phase -eq 'B') { '1 1 1' } else { '1 0 1' }
+        foreach ($n in 1..2) { if ($signals['cycle-' + $n] -cne $cycle) { $issues.Add('cycle-' + $n + '-unverified') } }
     }
-    $cycle = if ($Phase -eq 'B') { '1 1 1' } else { '1 0 1' }
-    foreach ($n in 1..2) { if ($signals['cycle-' + $n] -cne $cycle) { $issues.Add('cycle-' + $n + '-unverified') } }
     $f = if ($markers.Count) { $markers[-1].Features }
     if (@($markers | Where-Object Kind -eq 'start').Count -ne 1 -or -not $f) { $issues.Add('markers-unverified') }
     else {
@@ -203,20 +209,40 @@ function Get-DDReferenceSmokeEvidence([string]$Directory, [string]$Phase, [datet
             $i.FailureFingerprint -cnotmatch '^[A-F0-9]{64}$' -or $i.FailureKinds -eq 'unavailable') {
             $issues.Add('import-observation-incomplete')
         }
-        if ($Phase -eq 'B' -and ($f.Pending -ne 0 -or $f.Waiting -ne 0 -or $f.Failed -ne 0 -or
+        if (-not $ImportProbe -and $Phase -eq 'B' -and ($f.Pending -ne 0 -or $f.Waiting -ne 0 -or $f.Failed -ne 0 -or
             $f.RefreshCallbackFailures -ne 0 -or $f.Started -ne ($f.Completed + $f.Cancelled + $f.Failed) -or
             $f.Completed -le 0 -or $f.Evicted -le 0 -or $f.Deferred -le 0 -or $markers[-1].Released -le 0 -or
             $markers[-1].DecodersReleased -le 0 -or $f.DirectAllocations -le 0 -or $f.LayoutQueued -le 0)) {
             $issues.Add('optimized-lifecycle-unverified')
         }
     }
+    $outcomes = @()
+    if ($ImportProbe) {
+        $path = Join-Path $Directory 'import-outcomes'
+        if ((Test-Path -LiteralPath $path -PathType Leaf) -and (Get-Item -LiteralPath $path).Length -le 400000) {
+            $lines = @([IO.File]::ReadAllLines($path))
+            if ($lines.Count -gt 0 -and $lines.Count -le 4096 -and
+                @($lines | Where-Object { $_ -cnotmatch '^[A-F0-9]{64} [a-z-]{1,48}$' }).Count -eq 0) {
+                $outcomes = @(foreach ($line in $lines) {
+                    $parts = $line.Split(' ')
+                    [pscustomobject]@{ Identity = $parts[0]; Outcome = $parts[1] }
+                })
+            }
+        }
+        if (-not $f -or $outcomes.Count -ne $f.Imports.Started -or
+            @($outcomes | Where-Object Outcome -eq 'completed').Count -ne $f.Imports.Completed -or
+            @($outcomes | Where-Object Outcome -ne 'completed').Count -ne $f.Imports.Failed) {
+            $issues.Add('probe-outcome-ledger-incomplete')
+        }
+    }
     [pscustomobject]@{ Phase = $Phase; Status = if ($issues.Count) { 'invalid' } else { 'valid' }; Issues = $issues.ToArray()
-        Signals = $signals; Markers = $markers; Features = $f }
+        Signals = $signals; Markers = $markers; Features = $f; ImportOutcomes = $outcomes }
 }
 
 try {
     Assert-DDWindows
     if ($ReferenceSmoke -and ($Full -or $PrepareReference -or $OptimizedDiagnostic)) { throw 'incompatible-smoke-mode' }
+    if ($ImportProbe -and -not $ReferenceSmoke) { throw 'probe-requires-smoke-mode' }
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     if (-not [Environment]::UserInteractive) { throw 'No interactive Windows session.' }
     if ($Full -and $env:DDOPTIMIZER_ISOLATED_SID -cne $identity.User.Value) {
@@ -444,6 +470,8 @@ try {
             . (Join-Path $package 'tools/benchmark/Protocol.ps1')
             [IO.File]::WriteAllText((Join-Path $arm 'smoke'), '')
             [IO.File]::WriteAllText((Join-Path $arm 'catalog'), '')
+            if ($ImportProbe) { [IO.File]::WriteAllText((Join-Path $arm 'import-probe'), '') }
+            $readySignal = if ($ImportProbe) { 'probe-ready' } else { 'steady-ready' }
             $stage = 'smoke-launch-' + $phase
             $idle = Wait-DDSteamIdle $installation.Root
             $observation = New-DDLaunchObservation $arm $installation.Root $steam
@@ -470,7 +498,7 @@ try {
                     if ($observation.ForeignObserved -or $observation.Exited) { break }
                     if (-not $observation.CandidateObserved -and [DateTime]::UtcNow -ge $processDeadline) { break }
                     if (Test-Path -LiteralPath (Join-Path $arm 'error') -PathType Leaf) { break }
-                    if (Test-Path -LiteralPath (Join-Path $arm 'steady-ready') -PathType Leaf) {
+                    if (Test-Path -LiteralPath (Join-Path $arm $readySignal) -PathType Leaf) {
                         $report = Get-DDReferenceSmokeEvidence $arm $phase $launch
                         if ($report.Status -eq 'valid') { break }
                         if ($null -eq $settleDeadline) { $settleDeadline = [DateTime]::UtcNow.AddSeconds(15) }
@@ -573,7 +601,37 @@ try {
         }
     }
 
-    if ($ReferenceSmoke) {
+    if ($ImportProbe) {
+        # This is diagnostic evidence, not acceptance of either the optimizer
+        # or performance. Do not waive differing genuine failures.
+        $stage = 'import-probe-comparison'
+        $a = $smokeReports[0]; $b = $smokeReports[1]
+        $successA = @($a.ImportOutcomes | Where-Object Outcome -eq 'completed' | ForEach-Object Identity | Sort-Object -Unique)
+        $successB = @($b.ImportOutcomes | Where-Object Outcome -eq 'completed' | ForEach-Object Identity | Sort-Object -Unique)
+        $failA = @($a.ImportOutcomes | Where-Object Outcome -notin @('completed','sprite-duplicate-current') |
+            ForEach-Object { $_.Identity + ' ' + $_.Outcome } | Sort-Object)
+        $failB = @($b.ImportOutcomes | Where-Object Outcome -notin @('completed','sprite-duplicate-current') |
+            ForEach-Object { $_.Identity + ' ' + $_.Outcome } | Sort-Object)
+        $duplicatesA = @($a.ImportOutcomes | Where-Object Outcome -eq 'sprite-duplicate-current')
+        $duplicatesB = @($b.ImportOutcomes | Where-Object Outcome -eq 'sprite-duplicate-current')
+        $issues = @(
+            if ($a.Signals['probe-manifest'] -cne $b.Signals['probe-manifest']) { 'cache-manifest-mismatch' }
+            if (($successA -join "\n") -cne ($successB -join "\n")) { 'unique-success-mismatch' }
+            if (($failA -join "\n") -cne ($failB -join "\n")) { 'genuine-failure-mismatch' }
+            if (@($duplicatesA | Where-Object { $_.Identity -notin $successA }).Count -or
+                @($duplicatesB | Where-Object { $_.Identity -notin $successB }).Count) { 'duplicate-without-completed-identity' }
+        )
+        $status = 'import-probe-complete'
+        [ordered]@{ Status = $status; WorkloadMode = 'fixed-reference-startup-probe'; Issues = $issues
+            PluginSHA256 = $build.PluginSHA256; ScenarioSHA256 = $proof.ScenarioSHA256
+            ImportsA1 = $a.Features.Imports; ImportsB = $b.Features.Imports
+            UniqueSuccessA1 = $successA.Count; UniqueSuccessB = $successB.Count
+            VerifiedDuplicatesA1 = $duplicatesA; VerifiedDuplicatesB = $duplicatesB
+            GenuineFailuresA1 = $failA; GenuineFailuresB = $failB
+            PerformanceMeasured = $false; FunctionalAcceptance = $false } |
+            ConvertTo-Json -Depth 7 | Set-Content -LiteralPath (Join-Path $output 'comparison.json') -Encoding UTF8
+        Trace-DD $stage $status
+    } elseif ($ReferenceSmoke) {
         $stage = 'smoke-comparison'
         $a = $smokeReports[0]
         $b = $smokeReports[1]
@@ -712,4 +770,4 @@ try {
     Write-Host ('Result: ' + $status + ' - ' + $zip)
 }
 if ($status -eq 'blocked') { throw ('Automatic scenario blocked at ' + $failure + '. See execution.json in the result ZIP.') }
-if ($status -notin @('provisional','reference-prepared','reference-verified','smoke-passed') -and ($Full -or $status -ne 'partial' -or $failure)) { throw ('Automatic scenario ' + $status + '. See the result ZIP.') }
+if ($status -notin @('provisional','reference-prepared','reference-verified','smoke-passed','import-probe-complete') -and ($Full -or $status -ne 'partial' -or $failure)) { throw ('Automatic scenario ' + $status + '. See the result ZIP.') }

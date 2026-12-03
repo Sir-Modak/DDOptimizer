@@ -93,8 +93,9 @@ try {
     $resultDir = Join-Path $run 'trial'
     try {
         $optimizedOnly = $env:DD_QA_OPTIMIZED_DIAGNOSTIC -eq 'true'
-        $smoke = $env:DD_QA_REFERENCE_SMOKE -eq 'true'
-        & (Join-Path $PackageDirectory 'scripts/Measure.ps1') -ResultsDirectory $resultDir -BepInExZip $beZip -RecoverPreviousTrial -OptimizedDiagnostic:$optimizedOnly -ReferenceSmoke:$smoke *> $null
+        $probe = $env:DD_QA_IMPORT_PROBE -eq 'true'
+        $smoke = $env:DD_QA_REFERENCE_SMOKE -eq 'true' -or $probe
+        & (Join-Path $PackageDirectory 'scripts/Measure.ps1') -ResultsDirectory $resultDir -BepInExZip $beZip -RecoverPreviousTrial -OptimizedDiagnostic:$optimizedOnly -ReferenceSmoke:$smoke -ImportProbe:$probe *> $null
     } catch {
         if (-not @(Get-ChildItem -LiteralPath $resultDir -Filter 'results-*.zip' -ErrorAction SilentlyContinue).Count) { throw }
     }
@@ -108,7 +109,7 @@ try {
         $reader = [IO.StreamReader]::new($archive.GetEntry('comparison.json').Open())
         try { $comparison = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
     } finally { $archive.Dispose() }
-    if ($execution.Status -notin @('blocked','invalid','partial','provisional','reference-prepared','reference-verified','smoke-passed')) { throw 'Unknown trial result.' }
+    if ($execution.Status -notin @('blocked','invalid','partial','provisional','reference-prepared','reference-verified','smoke-passed','import-probe-complete')) { throw 'Unknown trial result.' }
     $measurement = 'no-comparable-metrics'
     if ($comparison.Runs.Count -eq 1 -and $comparison.Runs[0].Workload.Scope -in @('startup-only', 'catalog-scroll')) {
         $measurement = $comparison.Runs[0].Workload.Scope
@@ -123,9 +124,11 @@ try {
     if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $trialMessage -Encoding UTF8 }
     [IO.File]::Copy($result[0].FullName, (Join-Path $PackageDirectory 'windows-trial-results.zip'))
     if ($execution.FailureStage -in @('rollback','previous-rollback')) { throw 'Automatic trial rollback failed.' }
-    if ($smoke -and $execution.Status -ne 'smoke-passed') { throw 'Functional smoke did not pass.' }
+    if ($probe -and $execution.Status -ne 'import-probe-complete') { throw 'Import probe did not complete.' }
+    if ($smoke -and -not $probe -and $execution.Status -ne 'smoke-passed') { throw 'Functional smoke did not pass.' }
 
-    $message = 'QA Windows passed: original hook boundaries, synthetic lifecycle, diagnostics, compiled package install/remove, and verified package files.'
+    $message = if ($probe) { 'QA Windows: startup probe completed; diagnostic data only, no functional or performance acceptance.' }
+        else { 'QA Windows passed: original hook boundaries, synthetic lifecycle, diagnostics, compiled package install/remove, and verified package files.' }
     Write-Output $message
     if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $message -Encoding UTF8 }
 } catch {

@@ -69,6 +69,7 @@ jobs:
         env:
           DD_OFFLINE_COMPARE: ${{ contains(github.event.head_commit.message, '[offline-compare]') }}
           DD_REPLAY_TOKEN: ${{ contains(github.event.head_commit.message, '[offline-compare]') && github.token || '' }}
+          DD_QA_IMPORT_PROBE: ${{ contains(github.event.head_commit.message, '[import-probe]') }}
           DD_QA_REFERENCE_SMOKE: ${{ contains(github.event.head_commit.message, '[reference-smoke]') }}
           DD_QA_RUNTIME_CHECK_ONLY: ${{ contains(github.event.head_commit.message, '[runtime-check]') }}
           DD_QA_OPTIMIZED_DIAGNOSTIC: ${{ contains(github.event.head_commit.message, '[diagnostic-b]') }}
