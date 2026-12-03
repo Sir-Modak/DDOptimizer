@@ -171,14 +171,12 @@ try {
             }
         }
         if ($automated) {
+            $cpuA = $a1[0].BoundaryCounters.'import-end'.CPUSeconds - $a1[0].BoundaryCounters.'import-start'.CPUSeconds
+            $cpuB = $b[0].BoundaryCounters.'import-end'.CPUSeconds - $b[0].BoundaryCounters.'import-start'.CPUSeconds
             $timings = [ordered]@{
-                StartupSeconds = Get-DDPairDelta $a1[0].StartupSeconds $b[0].StartupSeconds
-                ImportSeconds = Get-DDPairDelta $a1[0].Workload.ImportSeconds $b[0].Workload.ImportSeconds
-                ImportCPUSeconds = Get-DDPairDelta (
-                    $a1[0].BoundaryCounters.'import-end'.CPUSeconds - $a1[0].BoundaryCounters.'import-start'.CPUSeconds
-                ) (
-                    $b[0].BoundaryCounters.'import-end'.CPUSeconds - $b[0].BoundaryCounters.'import-start'.CPUSeconds
-                )
+                StartupSeconds = (Get-DDPairDelta $a1[0].StartupSeconds $b[0].StartupSeconds)
+                ImportSeconds = (Get-DDPairDelta $a1[0].Workload.ImportSeconds $b[0].Workload.ImportSeconds)
+                ImportCPUSeconds = (Get-DDPairDelta $cpuA $cpuB)
             }
         }
         @{ Run = $a1[0].Run; Metrics = $byMetric; FullMetrics = $fullMetric; ImportMetrics = $importMetric

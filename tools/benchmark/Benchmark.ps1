@@ -277,6 +277,11 @@ try {
     } elseif ($confirmed) {
         $importSamples = @($full | Where-Object { (Parse-DDUtc $_.Utc) -le $confirmed })
     }
+    $startupSeconds = if ($startupEnd) { ($startupEnd - $processStart).TotalSeconds } else { 'unknown' }
+    $importEvidence = 'unavailable'
+    if ($automated -and $importEnd) { $importEvidence = 'harness-callbacks' }
+    elseif ($Phase -eq 'B' -and $featureValidation -and $featureValidation.Lazy.Valid) { $importEvidence = 'operator-and-plugin' }
+    elseif ($confirmed) { $importEvidence = 'operator-and-process' }
     $report = [ordered]@{
         Schema = 3; Phase = $Phase; Run = $Run; Scenario = $Scenario; Profile = $Profile; ImportComplete = $null -ne $confirmed
         SteamBuildId = $installation.BuildId; GameSHA256 = $installation.GameHash; Loader = $loader; PluginSHA256 = $pluginHash
@@ -286,10 +291,9 @@ try {
         Control = if ($automated) { 'same-loader-and-harness' } else { 'legacy' }
         ScenarioSHA256 = $ScenarioHash; StepEvidence = $steps; BoundaryCounters = $boundaries
         Activity = $activity; LaunchUtc = $launchUtc; StartupSamples = $startupSamples
-        StartupSeconds = if ($startupEnd) { ($startupEnd - $processStart).TotalSeconds }
+        StartupSeconds = $startupSeconds
         Stability = $stability; ValidationStatus = $status; ValidationIssues = $issues.ToArray(); FeatureValidation = $featureValidation
-        ImportEvidence = if ($Phase -eq 'B' -and $featureValidation -and $featureValidation.Lazy.Valid) { 'operator-and-plugin' }
-            elseif ($automated -and $importEnd) { 'harness-callbacks' } elseif ($confirmed) { 'operator-and-process' } else { 'unavailable' }
+        ImportEvidence = $importEvidence
         OperatorConfirmedUtc = if ($confirmed) { $confirmed.ToString('O') } else { 'unavailable' }
         FullBeginUtc = $fullBegin.ToString('O'); FullSamples = $full.ToArray(); Samples = $samples; Markers = $markers
         ImportSamples = $importSamples
