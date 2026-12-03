@@ -5,6 +5,7 @@ on:
       - 'codex/ddoptimizer-0.2.0'
     paths:
       - 'tools/source-collector/Scene-Preflight.ps1'
+      - 'tools/source-collector/Runner-State.ps1'
   workflow_dispatch:
     inputs:
       reviewed_sha:
@@ -63,6 +64,7 @@ jobs:
         shell: powershell
         env:
           APPROVED_SHA: ${{ github.event_name == 'push' && github.sha || vars.DDOPTIMIZER_RESEARCH_SHA }}
+          P0_CHECK: ${{ contains(github.event.head_commit.message, '[p0-check]') }}
         run: |
           $ErrorActionPreference = 'Stop'
           $checkout = Join-Path $env:GITHUB_WORKSPACE $env:DD_RESEARCH_CHECKOUT
@@ -72,7 +74,9 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $changes.Count) { throw 'Research checkout is not clean.' }
           try {
             $report = Join-Path $env:GITHUB_WORKSPACE ($env:DD_RESEARCH_CHECKOUT + '-evidence')
-            if ($env:GITHUB_EVENT_NAME -eq 'push') {
+            if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:P0_CHECK -eq 'true') {
+              & (Join-Path $checkout 'tools/source-collector/Runner-State.ps1') -OutputDirectory $report
+            } elseif ($env:GITHUB_EVENT_NAME -eq 'push') {
               & (Join-Path $checkout 'tools/source-collector/Scene-Preflight.ps1') -OutputDirectory $report
             } else {
               & (Join-Path $checkout 'tools/source-collector/Research.ps1') -OutputDirectory $report
