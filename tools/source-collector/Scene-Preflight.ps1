@@ -56,7 +56,26 @@ if ($env:GITHUB_EVENT_NAME -eq 'push') {
                 if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { continue }
                 $modified = (Get-Item -LiteralPath $file).LastWriteTimeUtc
                 $tail = @(Get-Content -LiteralPath $file -Tail 160)
+                $signaturePatterns = [ordered]@{
+                    UnityCrashSentinel = '(?i)^Crash!+\s*$'
+                    CrashHandlerInit = '(?i)CrashHandler|Crash Reporting|CrashReport'
+                    AccessViolation = '(?i)Access Violation|0xC0000005'
+                    StackTrace = '(?i)^Stacktrace|^- Native stacktrace|Obtained \d+ stack frames'
+                    Codec = '(?i)vp8|video decoder|libvpx|Media Foundation|AVPro'
+                    DXGI = '(?i)DXGI|GfxDevice|D3D11|Vulkan'
+                    Allocator = '(?i)Could not allocate|Allocation failed|VirtualAlloc'
+                    MonoFailure = '(?i)mono.*fatal|Unhandled Exception|StackOverflowException'
+                    Shutdown = '(?i)Shutting down|Cleanup mono|Application.Quit'
+                }
+                $tailFlags = @($signaturePatterns.Keys | Where-Object { @($tail | Select-String -Pattern $signaturePatterns[$_]).Count })
+                $nativeFrames = @(foreach ($line in $tail) {
+                    foreach ($match in [regex]::Matches($line, '(?i)\b(?:UnityPlayer|mono-2\.0-bdwgc|ntdll|d3d11|dxgi|AVProVideo|nvwgf2umx|atidxx64)\.dll\b')) {
+                        $match.Value.ToLowerInvariant()
+                    }
+                })
                 $categories[$name] = [ordered]@{
+                    Classified = $tailFlags; NativeModules = @($nativeFrames | Select-Object -Unique)
+
                     Utc = $modified.ToString('O')
                     Crash = @($tail | Where-Object { $_ -match '(?i)crash|access violation|fatal error' }).Count
                     OutOfMemory = @($tail | Where-Object { $_ -match '(?i)out of memory|Could not allocate|E_OUTOFMEMORY' }).Count
