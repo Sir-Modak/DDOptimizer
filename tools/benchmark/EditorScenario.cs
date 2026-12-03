@@ -38,9 +38,10 @@ internal sealed partial class EditorScenario : BaseUnityPlugin
         string permit = Path.Combine(root, "permit");
         if (!File.Exists(permit)) { root = null; return; }
         string mode = File.ReadAllText(permit);
-        if (mode != "catalog" && mode != "synthetic" && mode != "reference") { root = null; return; }
+        if (mode != "catalog" && mode != "synthetic" && mode != "reference" && mode != "reference-benchmark") { root = null; return; }
         using (var process = System.Diagnostics.Process.GetCurrentProcess()) Write("pid", process.Id.ToString());
-        scenario = mode == "reference" ? RunReference() : mode == "catalog" ? RunCatalog() : RunSynthetic();
+        scenario = mode == "reference" ? RunReference() : mode == "reference-benchmark" ? RunReferenceBenchmark() :
+            mode == "catalog" ? RunCatalog() : RunSynthetic();
     }
 
     private void Update()
@@ -113,11 +114,6 @@ internal sealed partial class EditorScenario : BaseUnityPlugin
         var optimizer = AppDomain.CurrentDomain.GetAssemblies().First(a => a.GetName().Name == "DDOptimizer");
         optimizer.GetType("DDOptimizer").GetMethod("MeasureBoundary", BindingFlags.Static | BindingFlags.NonPublic)
             .Invoke(null, null);
-        using (var process = System.Diagnostics.Process.GetCurrentProcess())
-        {
-            Write(name + "-stats", FormattableString.Invariant(
-                $"{process.TotalProcessorTime.TotalSeconds:R} {process.PrivateMemorySize64} {process.WorkingSet64}"));
-        }
         Write(name, DateTime.UtcNow.ToString("O"));
     }
 

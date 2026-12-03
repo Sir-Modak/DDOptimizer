@@ -89,21 +89,20 @@ internal sealed class PatchFixture
         public readonly TestPool Pool = new TestPool();
         public bool Disposed = false, ContentRefresh = false;
         public Action Refreshed = null;
-        public static bool Gate;
         public void Frame(VideoPlayer player, long number) { }
         public void Prepare(VideoPlayer player) { }
-        public IEnumerator PrepareSequentially()
-        {
-            while (Gate) yield return null;
-            Gate = true;
-            yield return null;
-            Gate = false;
-        }
+        public void Create() { CatalogTexturePatch.BeforeCreate(this, out _); }
     }
 
     private sealed class TestPool
     {
         public int Returns;
+        public GameObject SpawnObject(object position, object rotation)
+        {
+            var player = new VideoPlayer();
+            player.gameObject = new GameObject { AttachedComponent = player };
+            return player.gameObject;
+        }
         public void RemoveObject(GameObject player) { player.activeSelf = false; Returns++; }
     }
 
@@ -122,7 +121,8 @@ internal sealed class PatchFixture
         void Bind(string name, object member) => patch.GetField(name, flags).SetValue(null, member);
         patch.GetProperty("Active", flags).SetValue(null, true);
         Bind("disposed", video.GetField("Disposed"));
-        Bind("generating", video.GetField("Gate"));
+        Bind("spawnObject", typeof(TestPool).GetMethod("SpawnObject"));
+        Bind("createThumbnail", video.GetMethod("Create"));
         Bind("thumbnail", video.GetField("Current"));
         Bind("defaultThumbnail", video.GetField("Default"));
         Bind("contentRefresh", video.GetField("ContentRefresh"));
@@ -142,39 +142,37 @@ internal sealed class PatchFixture
         var second = Asset();
         CatalogTexturePatch.Defer(first);
         CatalogTexturePatch.Defer(second);
-        CatalogTexturePatch.BeforeGenerate(first, out var firstStart);
-        CatalogTexturePatch.BeforeGenerate(first, out var duplicate);
-        CatalogTexturePatch.BeforeGenerate(second, out var secondStart);
-        var firstRoutine = first.PrepareSequentially();
-        var secondRoutine = second.PrepareSequentially();
-        CatalogTexturePatch.GuardSequential(first, ref firstRoutine);
-        CatalogTexturePatch.GuardSequential(second, ref secondRoutine);
-        if (!firstStart || duplicate || !secondStart || CatalogTexturePatch.Pending != 2 ||
-            !firstRoutine.MoveNext() || !secondRoutine.MoveNext() || CatalogTexturePatch.Pending != 1)
-            throw new Exception("Native preparation did not deduplicate or wait for the gate.");
+        var third = Asset();
+        CatalogTexturePatch.BeforeGenerate(first);
+        CatalogTexturePatch.BeforeGenerate(first);
+        CatalogTexturePatch.BeforeGenerate(second);
+        CatalogTexturePatch.BeforeGenerate(third);
+        if (CatalogTexturePatch.Waiting != 1 || CatalogTexturePatch.Pending != 3 || third.Player != null)
+            throw new Exception("Native preparation did not deduplicate or respect the lease limit.");
+        CatalogTexturePatch.BeforeDispose(third, true);
+        third.Disposed = true;
         CatalogTexturePatch.BeforeDispose(second, true);
         second.Disposed = true;
-        if (secondRoutine.MoveNext() || !TestVideo.Gate || firstRoutine.MoveNext() || TestVideo.Gate || CatalogTexturePatch.Pending != 0)
-            throw new Exception("Cancelling a waiting import broke the active coroutine gate.");
+        if (CatalogTexturePatch.Pending != 1) throw new Exception("Cancelling preparation retained a slot.");
+
+        Action<int, string> callback = (kind, path) => { };
+        Action<Exception> error = null;
+        Action unavailable = null;
+        CatalogTexturePatch.BeforeLoad(ref callback, ref error, ref unavailable, out _);
+        callback(0, "test");
+        if (CatalogTexturePatch.ImportsPending != 0 || CatalogTexturePatch.ImportsCompleted != 1)
+            throw new Exception("Native callback did not complete its import.");
 
         Sprite Publish(TestVideo owner)
         {
-            CatalogTexturePatch.BeforeGenerate(owner, out var schedule);
-            var coroutine = owner.PrepareSequentially();
-            CatalogTexturePatch.GuardSequential(owner, ref coroutine);
-            if (!schedule || !coroutine.MoveNext()) throw new Exception("Reload was not scheduled.");
-            var player = new VideoPlayer();
-            player.gameObject = new GameObject { AttachedComponent = player };
-            owner.Player = player.gameObject;
-            CatalogTexturePatch.BeforeCreate(owner, out var started);
-            if (started != player) throw new Exception("Decoder lease not registered.");
+            CatalogTexturePatch.BeforeGenerate(owner);
+            var player = owner.Player.GetComponent<VideoPlayer>();
             CatalogTexturePatch.BeforeFrame(player, out var state);
             var texture = CatalogTexturePatch.RecordTexture(new Texture2D(640, 480));
             owner.Current = Sprite.Create(texture, default, default);
             owner.Player = null;
             CatalogTexturePatch.TakenFrame(player);
             CatalogTexturePatch.AfterFrame(player, state, null);
-            if (coroutine.MoveNext()) throw new Exception("Synthetic prepare did not release its gate.");
             return owner.Current;
         }
 
@@ -221,7 +219,7 @@ internal sealed class PatchFixture
         CatalogTexturePatch.BeforeCreate(first, out _);
         CatalogTexturePatch.BeforeRefresh(first);
         if (first.Player != null || first.Pool.Returns != 1 || wrong.Stops != 1 || wrong.url != "" ||
-            CatalogTexturePatch.Pending != 0 || CatalogTexturePatch.Cancelled != 1 || CatalogTexturePatch.QueuedCancelled != 1)
+            CatalogTexturePatch.Pending != 0 || CatalogTexturePatch.Cancelled != 2 || CatalogTexturePatch.QueuedCancelled != 1)
             throw new Exception("Reimport did not cancel its previous decoder before pool return.");
         Console.WriteLine("PASS synthetic catalog lifetime, multi-row eviction, pinned consumers and cancelled preparation.");
     }

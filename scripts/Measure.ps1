@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param([string]$GameRoot, [string]$BepInExZip, [string]$ResultsDirectory = (Join-Path $PSScriptRoot '..'),
     [switch]$Full, [switch]$RecoverPreviousTrial, [switch]$PrepareReference)
-$scenarioName = if ($PrepareReference) { 'reference' } elseif ($Full) { 'auto' } else { 'catalog' }
+$scenarioName = if ($PrepareReference) { 'reference' } elseif ($Full) { 'auto' } else { 'reference-ab' }
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Deployment.ps1')
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -215,8 +215,25 @@ try {
     $adapter = Join-Path $package 'tools/benchmark/DDScenario.dll'
     $proof = Get-Content -LiteralPath (Join-Path $package 'tools/benchmark/scenario.json') -Raw | ConvertFrom-Json
     if ((Get-DDHash $adapter) -cne $proof.ScenarioSHA256) { throw 'Scenario hash mismatch.' }
-    foreach ($name in @('alpha.png','alpha.webm','video.mp4')) {
-        if ((Get-DDHash (Join-Path $fixtures $name)) -cne $proof.Media.$name) { throw 'Fixture hash mismatch.' }
+    if ($Full) {
+        foreach ($name in @('alpha.png','alpha.webm','video.mp4')) {
+            if ((Get-DDHash (Join-Path $fixtures $name)) -cne $proof.Media.$name) { throw 'Fixture hash mismatch.' }
+        }
+    }
+    if (-not $Full -and -not $PrepareReference) {
+        $stage = 'reference-preflight'
+        . (Join-Path $package 'tools/benchmark/ReferencePlan.ps1')
+        $reference = Read-DDReferencePlan $package $installation
+        $referenceDirectory = Join-Path $reference.Root 'reference-story'
+        $sourceStory = Get-DDReferenceFile $referenceDirectory 'reference.ddstory'
+        $referenceReceipt = Get-Content -LiteralPath (Get-DDReferenceFile $referenceDirectory 'reference.json') -Raw | ConvertFrom-Json
+        $storyHash = '50EDB829929720E67F6016151EBFCDC47F995BC6B7BE0F94645C75161369B702'
+        if ($referenceReceipt.StorySHA256 -cne $storyHash -or (Get-DDHash $sourceStory) -cne $storyHash -or
+            $referenceReceipt.WorkloadSHA256 -cne $reference.ManifestSHA256 -or $referenceReceipt.GameSHA256 -cne $installation.GameHash) {
+            throw 'reference-integrity-mismatch'
+        }
+        [ordered]@{ StorySHA256 = $storyHash; WorkloadSHA256 = $reference.ManifestSHA256; GameSHA256 = $installation.GameHash } |
+            ConvertTo-Json | Set-Content -LiteralPath (Join-Path $output 'manifest.json') -Encoding UTF8
     }
     $manifestKey = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
     if ($PrepareReference) {
@@ -322,11 +339,8 @@ try {
         [void][IO.Directory]::CreateDirectory($arm)
         $params = @{ GameRoot = $installation.Root; Run = 1; Scenario = $scenarioName; Profile = 'Thumbnail'; VSync = 1; TargetFPS = -1
             OutputDirectory = $output; AutomationDirectory = $arm; ScenarioHash = $proof.ScenarioSHA256; SameWorkloadConfirmed = $true }
-        $media = New-DDTrialMedia (Join-Path $arm 'media')
-        if (-not $Full) {
-            foreach ($name in @('alpha.png','alpha.webm')) { Remove-Item -LiteralPath (Join-Path $arm ('media/' + $name)) }
-        }
         if ($Full) {
+            $media = New-DDTrialMedia (Join-Path $arm 'media')
             $manifest = $media | ConvertTo-Json -Depth 3 -Compress
             $manifestFile = Join-Path $output 'manifest.json'
             if ($phase -eq 'A1') { [IO.File]::WriteAllText($manifestFile, $manifest) }
@@ -337,8 +351,20 @@ try {
             $params.AssetMiB = ($media | ForEach-Object { $_.Bytes } | Measure-Object -Sum).Sum / 1MB
             [IO.File]::WriteAllText((Join-Path $arm 'permit'), 'synthetic')
         } else {
+            if ($phase -eq 'B') {
+                $next = Read-DDReferencePlan $package $installation
+                if ($next.ManifestSHA256 -cne $reference.ManifestSHA256 -or (Get-DDHash $sourceStory) -cne $storyHash) {
+                    throw 'reference-changed-between-arms'
+                }
+            }
+            $copy = Join-Path $arm 'scenario.ddstory'
+            [IO.File]::Copy($sourceStory, $copy, $false)
+            if ((Get-DDHash $copy) -cne $storyHash) { throw 'reference-copy-failed' }
+            $params.ReferenceSHA256 = $storyHash
+            $params.ReferenceWorkloadSHA256 = $reference.ManifestSHA256
+            [IO.File]::WriteAllLines((Join-Path $arm 'reference-plan'), [string[]]$reference.Lines, [Text.UTF8Encoding]::new($false))
             [IO.File]::WriteAllText((Join-Path $arm 'manifest-key'), $manifestKey)
-            [IO.File]::WriteAllText((Join-Path $arm 'permit'), 'catalog')
+            [IO.File]::WriteAllText((Join-Path $arm 'permit'), 'reference-benchmark')
         }
         $job = Start-Job -ArgumentList (Join-Path $package 'tools/benchmark/Benchmark.ps1'),$params,$phase -ScriptBlock {
             param($benchmark,$options,$name)
@@ -362,7 +388,7 @@ try {
             if ($Full) { $editorArgs += @('-screen-width','1280','-screen-height','720','-screen-fullscreen','0') }
             Start-Process -FilePath $steam -ArgumentList $editorArgs
             Trace-DD $stage 'started'
-            $finished = Wait-Job $job -Timeout 330
+            $finished = Wait-Job $job -Timeout 540
             if (-not $finished) { throw 'Scenario timed out.' }
             Receive-Job $job -ErrorAction Stop
             if ($job.State -ne 'Completed') { throw 'Sampler failed.' }
@@ -396,6 +422,9 @@ try {
     $comparison = Join-Path $output 'comparison.json'
     & (Join-Path $package 'tools/benchmark/Compare.ps1') -Pair -Report $reports -Output $comparison
     $status = (Get-Content -LiteralPath $comparison -Raw | ConvertFrom-Json).Status
+    if (-not $Full -and ((Get-DDHash $sourceStory) -cne $storyHash -or (Get-DDHash $reference.ManifestPath) -cne $reference.ManifestSHA256)) {
+        throw 'reference-changed-during-trial'
+    }
     }
 } catch {
     $failure = $stage

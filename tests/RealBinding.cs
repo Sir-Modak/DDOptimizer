@@ -143,7 +143,7 @@ internal static class RealBinding
         var layout = optimizer.GetType("CatalogLayoutPatch", true)!;
         var methods = (IDictionary)lazy.GetMethod("Bind", BindingFlags.Static | BindingFlags.NonPublic)!
             .Invoke(null, new object[] { game, game.GetType(row.FullName, true)! })!;
-        Require(methods.Count == 18 && methods.Values.Cast<MethodBase>().All(m => m.GetMethodBody() != null),
+        Require(methods.Count == 17 && methods.Values.Cast<MethodBase>().All(m => m.GetMethodBody() != null),
             "An original lazy binding is missing.");
         var opcodes = typeof(Emit.OpCodes).GetFields().Where(x => x.FieldType == typeof(Emit.OpCode))
             .Select(f => (Emit.OpCode)f.GetValue(null)!).ToDictionary(x => x.Name!);

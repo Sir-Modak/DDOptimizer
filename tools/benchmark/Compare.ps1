@@ -35,7 +35,9 @@ function Get-DDMetric($Runs, [string]$Metric, [string]$Collection, [bool]$Trial)
         $minimum = if ($Trial) { 3 } else { 12 }
         if ($values.Count -lt $minimum) { $phases[$item.Phase] = 'unavailable'; continue }
         $limits = $values | Measure-Object -Minimum -Maximum
-        $phases[$item.Phase] = @{ Median = (Get-Median $values); Min = $limits.Minimum; Max = $limits.Maximum; Samples = $values.Count }
+        $sortedValues = @($values | Sort-Object)
+        $p95 = $sortedValues[[int][math]::Ceiling(0.95 * $sortedValues.Count) - 1]
+        $phases[$item.Phase] = @{ Median = (Get-Median $values); P95 = $p95; Min = $limits.Minimum; Max = $limits.Maximum; Samples = $values.Count }
     }
     $delta = $percent = 'unavailable'
     if ('unavailable' -notin @($phases.Values)) {
@@ -75,7 +77,8 @@ try {
     }
     $first = $reports[0]
     $automated = $first.Control -eq 'same-loader-and-harness'
-    $catalogRun = $automated -and $first.Scenario -eq 'catalog'
+    $referenceRun = $automated -and $first.Scenario -eq 'reference-ab'
+    $catalogRun = $automated -and $first.Scenario -in @('catalog','reference-ab')
     if ($catalogRun -and $first.Workload.Scope -ne 'catalog-scroll') { throw 'Incomplete catalog workload.' }
     if ($automated -and (-not $Pair -or $first.ScenarioSHA256 -cnotmatch '^[A-F0-9]{64}$' -or
         $first.Workload.MediaSHA256 -cnotmatch '^[A-F0-9]{64}$' -or $first.Workload.SameInBothArms -ne 'manifest-verified')) {
@@ -112,7 +115,7 @@ try {
                 $r.LogicalProcessors -ne $first.LogicalProcessors) {
                 throw 'Reports are not independent, complete, and comparable.'
             }
-            foreach ($field in @('Images', 'Videos', 'AssetMiB', 'Width', 'Height', 'Displays', 'SameInBothArms', 'MediaSHA256', 'DisplayGeometry', 'Items', 'Scope', 'Focused', 'SteadyFocused', 'Viewport')) {
+            foreach ($field in @('Images', 'Videos', 'AssetMiB', 'Width', 'Height', 'Displays', 'SameInBothArms', 'MediaSHA256', 'DisplayGeometry', 'Items', 'Scope', 'Focused', 'SteadyFocused', 'SceneFocus', 'Viewport')) {
                 if ($r.Workload.$field -ne $first.Workload.$field) { throw 'Workload properties differed between reports.' }
             }
             $arm = if ($r.Phase -eq 'B' -and $r.Profile -ne 'Thumbnail') { 'optimizer' } else { 'control' }
@@ -124,6 +127,12 @@ try {
             $observed += $session
             $intervals += @{ Start = $start; End = $end }
             $previousEnd = $end
+            if ($referenceRun -and ($r.ReferenceSHA256 -cnotmatch '^[A-F0-9]{64}$' -or
+                $r.ReferenceWorkloadSHA256 -cnotmatch '^[A-F0-9]{64}$' -or $r.ReferenceSHA256 -cne $first.ReferenceSHA256 -or
+                $r.ReferenceWorkloadSHA256 -cne $first.ReferenceWorkloadSHA256 -or
+                $r.StaticSamples.Count -ne 12 -or $r.AnimatedSamples.Count -ne 12 -or $r.CatalogCycles.Count -ne 2)) {
+                throw 'Fixed reference windows or identity differed.'
+            }
             if ($automated -and ($r.Control -ne $first.Control -or $r.ScenarioSHA256 -cne $first.ScenarioSHA256 -or
                 $r.PluginSHA256 -cne $first.PluginSHA256 -or $r.SettingsEvidence -ne 'harness' -or $r.Loader -ne 'Pinned')) {
                 throw 'Harness or plugin identity changed between arms.'
@@ -162,8 +171,14 @@ try {
         $catalogMetric = [ordered]@{}
         $offscreenMetric = [ordered]@{}
         $returnedMetric = [ordered]@{}
+        $staticMetric = [ordered]@{}
+        $animatedMetric = [ordered]@{}
         foreach ($metric in $metrics) {
             $byMetric[$metric] = Get-DDMetric $run $metric 'Samples' $Pair
+            if ($referenceRun) {
+                $staticMetric[$metric] = Get-DDMetric $run $metric 'StaticSamples' $true
+                $animatedMetric[$metric] = Get-DDMetric $run $metric 'AnimatedSamples' $true
+            }
             if ($catalogRun -and $first.Workload.Scope -eq 'catalog-scroll') {
                 foreach ($window in @('CatalogSamples','OffscreenSamples','ReturnedSamples')) {
                     $result = if ($a1[0].$window.Count -and $b[0].$window.Count) {
@@ -206,7 +221,7 @@ try {
         }
         @{ Run = $a1[0].Run; Metrics = $byMetric; FullMetrics = $fullMetric; ImportMetrics = $importMetric
             StartupMetrics = $startupMetric; CatalogMetrics = $catalogMetric; OffscreenMetrics = $offscreenMetric
-            ReturnedMetrics = $returnedMetric; Timings = $timings; Workload = $first.Workload; Phases = @($run | ForEach-Object {
+            ReturnedMetrics = $returnedMetric; StaticMetrics = $staticMetric; AnimatedMetrics = $animatedMetric; Timings = $timings; Workload = $first.Workload; Phases = @($run | ForEach-Object {
             @{ Phase = $_.Phase; ImportSeconds = $_.Workload.ImportSeconds; ObservedFPS = $_.ObservedFPS
                 ImportEvidence = $_.ImportEvidence; NotTested = $_.NotTested; CatalogCycles = $_.CatalogCycles
                 FeatureValidation = $_.FeatureValidation; Features = if ($_.Markers.Count) { $_.Markers[-1].Features } else { $null } }
@@ -221,9 +236,10 @@ try {
         } else { 'unavailable' }
     }
     [ordered]@{
-        Status = if ($catalogRun) { 'partial' } elseif ($Pair) { 'provisional' } else { 'release-matrix' }
-        WorkloadMode = if ($catalogRun) { 'startup/catalog-only' } else { 'standard' }
-        Control = $first.Control
+        Status = if ($referenceRun) { 'provisional' } elseif ($catalogRun) { 'partial' } elseif ($Pair) { 'provisional' } else { 'release-matrix' }
+        WorkloadMode = if ($referenceRun) { 'fixed-reference' } elseif ($catalogRun) { 'startup/catalog-only' } else { 'standard' }
+        Control = $first.Control; ReferenceSHA256 = $first.ReferenceSHA256
+        ReferenceWorkloadSHA256 = $first.ReferenceWorkloadSHA256
         Schema = 3; Scenario = $first.Scenario; Profile = $first.Profile; GameSHA256 = $first.GameSHA256; PluginSHA256 = $modHash
         BaselineLoader = $baselineLoader; ModifiedLoader = 'Pinned'; SettingsByArm = $settingsByArm
         Runs = $runs; Summary = if ($Pair) { $runs[0].Metrics } else { $summary }

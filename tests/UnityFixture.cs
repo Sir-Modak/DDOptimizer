@@ -67,6 +67,7 @@ namespace UnityEngine
         public static Vector2 Min(Vector2 a, Vector2 b) { return a; }
         public static Vector2 Max(Vector2 a, Vector2 b) { return b; }
     }
+    public struct Quaternion { }
     public struct Vector3 { }
     public enum RenderTextureFormat { ARGB32 }
     public enum RenderTextureReadWrite { Default }

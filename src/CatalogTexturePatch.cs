@@ -1,5 +1,4 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -56,13 +55,13 @@ internal static class CatalogTexturePatch
     private static readonly List<WeakReference> Queue = new List<WeakReference>();
     private static readonly Dictionary<VideoPlayer, Lease> Leases = new Dictionary<VideoPlayer, Lease>();
     private static readonly Vector3[] Corners = new Vector3[4];
-    private static MethodInfo generate, frame, prepare, returnObject;
+    private static MethodInfo generate, frame, prepare, returnObject, spawnObject, createThumbnail;
     private static FieldInfo disposed, prefab, pool;
     private static PropertyInfo mainAsset, rowFile;
     private static MethodInfo getThumbnail;
     private static MethodInfo rowRefresh;
     private static FieldInfo preference;
-    private static FieldInfo defaultThumbnail, generating, rowImage, siblingImage, contentRefresh, refreshed;
+    private static FieldInfo defaultThumbnail, rowImage, siblingImage, contentRefresh, refreshed;
     private static int waiting;
     private static FieldInfo hoverRow, boundProp, inspectorImage, thumbnail;
 
@@ -118,8 +117,6 @@ internal static class CatalogTexturePatch
         defaultThumbnail = video.GetField("defaultThumbnail", Instance);
         contentRefresh = video.GetField("contentRefreshPending", Instance);
         refreshed = video.BaseType.BaseType.GetField("refreshed", Instance);
-        generating = video.GetField("thumbnailGenerationInProgress", BindingFlags.Static | BindingFlags.NonPublic);
-        var sequential = video.GetMethod("GenerateThumbnailSequentially", Instance);
         var drag = row.GetMethod("OnBeginDrag");
         var hasThumbnail = video.GetProperty("HasGeneratedThumbnail", Instance)?.GetGetMethod();
         var createProp = video.GetMethod("CreateProp", new[] { typeof(Vector3) });
@@ -141,7 +138,7 @@ internal static class CatalogTexturePatch
             parameters[0].ParameterType != typeof(string) || parameters[2].ParameterType != typeof(bool) ||
             parameters[3].ParameterType != typeof(Action<Exception>) || parameters[4].ParameterType != typeof(Action))
             throw new InvalidOperationException("Unexpected file load callbacks.");
-        wrapLoad = typeof(CatalogTexturePatch).GetMethod(nameof(WrapLoad), BindingFlags.Static | BindingFlags.NonPublic)
+        wrapLoad = typeof(CatalogTexturePatch).GetMethod(nameof(BeforeLoad))
             .MakeGenericMethod(action.GetGenericArguments());
         var refresh = video.GetMethod("Refresh", new[] { typeof(string) });
         generate = video.GetMethod("GenerateThumbnail", Instance);
@@ -151,17 +148,19 @@ internal static class CatalogTexturePatch
         pool = video.GetField("videoPlayerPooler", Instance);
         disposed = video.BaseType.BaseType.GetField("disposed", Instance);
         returnObject = pool?.FieldType.GetMethod("RemoveObject", new[] { typeof(GameObject) });
+        spawnObject = pool?.FieldType.GetMethod("SpawnObject", new[] { typeof(Vector3?), typeof(Quaternion?) });
+        createThumbnail = create;
         rowFile = row.GetProperty("LoadedFile");
         mainAsset = bind?.GetParameters().Single().ParameterType.GetProperty("MainAsset", Instance);
         InstallStage = "validate-bindings";
         if (generate == null || frame == null || prepare == null || prefab?.FieldType != typeof(GameObject) ||
-            disposed?.FieldType != typeof(bool) || returnObject == null || rowFile == null || hasThumbnail == null || mainAsset == null || preference == null ||
+            disposed?.FieldType != typeof(bool) || returnObject == null || spawnObject?.ReturnType != typeof(GameObject) || rowFile == null || hasThumbnail == null || mainAsset == null || preference == null ||
             new MethodBase[] { constructor, create, setFile, createProp, bind, hasThumbnail }.Any(m => m == null || Harmony.GetPatchInfo(m) != null) ||
             destroy == null || drag == null || overlay == null || hoverRow == null || refresh == null ||
             boundProp == null || inspectorImage?.FieldType != typeof(Image) || thumbnail?.FieldType != typeof(Sprite) ||
-            getThumbnail == null || defaultThumbnail?.FieldType != typeof(Sprite) || generating?.FieldType != typeof(bool) ||
+            getThumbnail == null || defaultThumbnail?.FieldType != typeof(Sprite) ||
             contentRefresh?.FieldType != typeof(bool) || refreshed?.FieldType != typeof(Action) ||
-            sequential?.ReturnType != typeof(IEnumerator) || setSibling == null || redraw == null || createRow == null ||
+            setSibling == null || redraw == null || createRow == null ||
             rowImage?.FieldType != typeof(Image) || siblingImage?.FieldType != typeof(Image) ||
             Harmony.GetPatchInfo(getThumbnail) != null || Harmony.GetPatchInfo(createRow) != null)
             throw new InvalidOperationException("Unexpected lazy thumbnail methods.");
@@ -170,7 +169,7 @@ internal static class CatalogTexturePatch
         {
             ["create"] = create, ["destroy"] = destroy, ["setFile"] = setFile, ["setSibling"] = setSibling,
             ["redraw"] = redraw, ["createRow"] = createRow, ["getThumbnail"] = getThumbnail,
-            ["generate"] = generate, ["sequential"] = sequential, ["frame"] = frame, ["drag"] = drag,
+            ["generate"] = generate, ["frame"] = frame, ["drag"] = drag,
             ["createProp"] = createProp, ["hasThumbnail"] = hasThumbnail, ["bind"] = bind, ["overlay"] = overlay,
             ["load"] = load, ["refresh"] = refresh, ["constructor"] = constructor
         };
@@ -197,9 +196,7 @@ internal static class CatalogTexturePatch
         InstallStage = "patch-getThumbnail";
         harmony.Patch(methods["getThumbnail"], postfix: Hook(nameof(ProtectEscapedThumbnail)));
         InstallStage = "patch-generate";
-        harmony.Patch(methods["generate"], prefix: Hook(nameof(BeforeGenerate)), finalizer: Hook(nameof(AfterGenerate)));
-        InstallStage = "patch-sequential";
-        harmony.Patch(methods["sequential"], postfix: Hook(nameof(GuardSequential)));
+        harmony.Patch(methods["generate"], prefix: Hook(nameof(BeforeGenerate)));
         InstallStage = "patch-frame";
         harmony.Patch(methods["frame"], prefix: Hook(nameof(BeforeFrame)), finalizer: Hook(nameof(AfterFrame)));
         InstallStage = "patch-drag";
@@ -213,7 +210,7 @@ internal static class CatalogTexturePatch
         InstallStage = "patch-overlay";
         harmony.Patch(methods["overlay"], prefix: Hook(nameof(BeforeOverlay)));
         InstallStage = "patch-load";
-        harmony.Patch(methods["load"], prefix: Hook(nameof(BeforeLoad)), finalizer: Hook(nameof(AfterLoad)));
+        harmony.Patch(methods["load"], prefix: new HarmonyMethod(wrapLoad), finalizer: Hook(nameof(AfterLoad)));
         InstallStage = "patch-refresh";
         harmony.Patch(methods["refresh"], prefix: Hook(nameof(BeforeRefresh)));
         InstallStage = "patch-constructor";
@@ -224,21 +221,18 @@ internal static class CatalogTexturePatch
 
     private static HarmonyMethod Hook(string name) => new HarmonyMethod(typeof(CatalogTexturePatch), name);
 
-    public static void BeforeLoad(object[] __args, out Import __state)
+    public static void BeforeLoad<TType, TFile>(ref Action<TType, TFile> __1,
+        ref Action<Exception> __3, ref Action __4, out Import __state)
     {
         __state = null;
         if (!Active) return;
-        try { __state = (Import)wrapLoad.Invoke(null, new object[] { __args }); }
-        catch (Exception) { Fallback("hook"); }
-    }
-
-    private static Import WrapLoad<TType, TFile>(object[] args)
-    {
+        // HarmonyX 2.9 supplies __args as a copy. Typed ref parameters update the
+        // actual arguments consumed by the native synchronous and async loaders.
         var measurement = new Import();
-        var success = (Action<TType, TFile>)args[1];
-        var error = (Action<Exception>)args[3];
-        var unavailable = (Action)args[4];
-        args[1] = (Action<TType, TFile>)((type, file) =>
+        var success = __1;
+        var error = __3;
+        var unavailable = __4;
+        __1 = (type, file) =>
         {
             try
             {
@@ -246,20 +240,20 @@ internal static class CatalogTexturePatch
                 measurement.End(file != null);
             }
             catch { measurement.End(false); throw; }
-        });
-        args[3] = (Action<Exception>)(exception =>
+        };
+        __3 = exception =>
         {
             try { error?.Invoke(exception); }
             finally { measurement.End(false); }
-        });
-        args[4] = (Action)(() =>
+        };
+        __4 = () =>
         {
             try { unavailable?.Invoke(); }
             finally { measurement.End(false); }
-        });
+        };
         System.Threading.Interlocked.Increment(ref importStarted);
         System.Threading.Interlocked.Increment(ref importPending);
-        return measurement;
+        __state = measurement;
     }
 
     public static void AfterLoad(Import __state, Exception __exception)
@@ -395,7 +389,7 @@ internal static class CatalogTexturePatch
             state.Deferred = false;
             state.RetryBlocked = false;
             CancelDecoder(state);
-            // A waiting native coroutine reads the latest path when it acquires the gate.
+            // Queued work reads the updated path when the main-thread pump starts it.
         }
         catch (Exception) { Fallback("reload"); }
     }
@@ -450,66 +444,37 @@ internal static class CatalogTexturePatch
         }
     }
 
-    public static bool BeforeGenerate(object __instance, out bool __state)
+    public static bool BeforeGenerate(object __instance)
     {
-        __state = false;
-        if (!Active && !Assets.TryGetValue(__instance, out _)) return true;
+        if (!Active) return true;
         var state = Track(__instance);
         if ((bool)disposed.GetValue(__instance) || state.Waiting || state.Decoder != null) return false;
-        state.Waiting = __state = true;
+        state.Waiting = true;
         state.Deferred = false;
         waiting++;
-        return true;
+        StartQueued(__instance, state);
+        return false;
     }
 
-    public static void AfterGenerate(object __instance, bool __state, Exception __exception)
+    private static void StartQueued(object owner, Preview state)
     {
-        if (!__state || __exception == null) return;
-        var state = Track(__instance);
+        if (!state.Waiting || Leases.Count >= 2) return;
         EndWait(state);
-        state.Deferred = Active;
-        Fallback("schedule");
-    }
-
-    public static void GuardSequential(object __instance, ref IEnumerator __result)
-    {
-        if (Assets.TryGetValue(__instance, out var state) && state.Waiting)
-            __result = RunSequential(__instance, state, __result);
-    }
-
-    private static IEnumerator RunSequential(object owner, Preview state, IEnumerator original)
-    {
-        bool ownsGate = false;
         try
         {
-            while (true)
+            if ((bool)disposed.GetValue(owner)) return;
+            if (prefab.GetValue(owner) == null)
             {
-                if (!ownsGate && (bool)disposed.GetValue(owner)) yield break;
-                bool canEnter = !ownsGate && !(bool)generating.GetValue(null);
-                bool moved;
-                try { moved = original.MoveNext(); }
-                catch (Exception)
-                {
-                    if (canEnter || ownsGate) generating.SetValue(null, false);
-                    state.Deferred = Active;
-                    state.RetryBlocked = !Active;
-                    Fallback("native-coroutine");
-                    throw;
-                }
-                if (!moved) yield break;
-                if (canEnter)
-                {
-                    ownsGate = true;
-                    EndWait(state);
-                }
-                yield return original.Current;
+                var player = spawnObject.Invoke(pool.GetValue(owner), new object[] { null, null });
+                if (player == null) throw new InvalidOperationException("No pooled thumbnail decoder.");
+                prefab.SetValue(owner, player);
             }
+            createThumbnail.Invoke(owner, null);
         }
-        finally
+        catch (Exception)
         {
-            if (ownsGate) generating.SetValue(null, false);
-            if (!ownsGate) EndWait(state);
-            (original as IDisposable)?.Dispose();
+            state.Deferred = true;
+            Fallback("native-prepare");
         }
     }
 
@@ -579,14 +544,16 @@ internal static class CatalogTexturePatch
                 if ((bool)disposed.GetValue(owner)) continue;
                 if (!Active)
                 {
+                    if (state.Waiting) { EndWait(state); state.Deferred = true; }
                     TryRequest(owner, state);
                     continue;
                 }
+                if (state.Waiting) StartQueued(owner, state);
                 state.Rows.RemoveAll(reference => (reference.Target as Component) == null);
                 if (state.Rows.Any(reference => IsVisible(reference.Target as Behaviour, owner)))
                 {
                     state.LastVisible = now;
-                    if (Pending < 2) TryRequest(owner, state);
+                    if (Leases.Count < 2 && waiting == 0) TryRequest(owner, state);
                 }
                 else if (!state.Waiting && state.Decoder == null && state.Owned != null &&
                     state.Owned == CatalogThumbnail(owner) && now - state.LastVisible >= 5f && CatalogOwns(owner, state))
@@ -859,7 +826,8 @@ internal static class CatalogTexturePatch
                     CancelDecoder(state);
                     state.Deferred = true;
                 }
-                if (!quitting && state.Deferred && !state.Waiting && !(bool)disposed.GetValue(owner))
+                if (state.Waiting) { EndWait(state); state.Deferred = true; }
+                if (!quitting && state.Deferred && !(bool)disposed.GetValue(owner))
                     generate.Invoke(owner, null);
             }
             catch (Exception) { Fallback("shutdown"); }

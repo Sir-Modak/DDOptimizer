@@ -17,6 +17,7 @@ using DynamicDungeons.Stories;
 using DynamicDungeons.StoryBackground;
 using UnityEngine;
 using UnityEngine.EventSystems;
+using UnityEngine.UI;
 using UIMisc;
 
 internal sealed partial class EditorScenario
@@ -483,6 +484,144 @@ internal sealed partial class EditorScenario
         }, 12f)) yield return frame;
         if (videos.Count != (mapAsset.Id == "background" ? 8 : 0)) throw new InvalidOperationException("reference-video-count");
         ReferenceEvidence(phase, "verified-videos-" + videos.Count + "-assets-" + assets.Length);
+    }
+
+    private IEnumerable ObserveReferenceScene(SaveFileStorage storage, int index, ReferenceAsset[] assets)
+    {
+        foreach (var frame in ReferenceHeader(storage, index)) yield return frame;
+        string map = assets.Single(a => a.Role == "background").Id;
+        if (!referenceSnapshots.ContainsKey(map))
+        {
+            var snapshot = new ReferenceSnapshot();
+            foreach (var asset in assets)
+            {
+                foreach (var frame in Wait("benchmark-binding-" + asset.Id, () => MatchingProps(asset).Length == 1, 60f))
+                    yield return frame;
+                snapshot.PropIds.Add(asset.Id, MatchingProps(asset).Single().PropId);
+            }
+            referenceSnapshots.Add(map, snapshot);
+        }
+        foreach (var frame in ConfirmReference(storage, assets, false)) yield return frame;
+    }
+
+    private IEnumerable MeasureReferenceWindow(string name)
+    {
+        expectedFocus = Application.isFocused;
+        Write(name + "-focus", expectedFocus ? "1" : "0");
+        watchFocus = true;
+        try
+        {
+            Step(name + "-ready");
+            foreach (var frame in Wait(name + "-sampler", () => File.Exists(Path.Combine(root, name + "-done")), 90f))
+                yield return frame;
+            Step(name + "-end");
+        }
+        finally { watchFocus = false; }
+    }
+
+    private IEnumerator RunReferenceBenchmark()
+    {
+        bool oldBackground = Application.runInBackground;
+        Application.runInBackground = true;
+        try
+        {
+            var entries = ReadReferencePlan();
+            var animated = entries.Where(x => x.Id != "static-background" && x.Id != "webp").ToArray();
+            var still = entries.Where(x => x.Id == "static-background" || x.Id == "ship" || x.Id == "leviathan").ToArray();
+            foreach (var frame in Wait("benchmark-storage", () => Find<SaveFileStorage>().Length == 1, 90f)) yield return frame;
+            var storage = Find<SaveFileStorage>().Single();
+            stage = "benchmark-open-copy";
+            if (storage.IsSaveFileOpen || !File.Exists(CampaignPath)) throw new InvalidOperationException("benchmark-copy-not-owned");
+            storage.OpenSaveFile(CampaignPath, null, null);
+            foreach (var frame in ObserveReferenceScene(storage, 1, still)) yield return frame;
+
+            expectedFocus = Application.isFocused;
+            Write("display", FormattableString.Invariant($"{Screen.width} {Screen.height} {Display.displays.Length}"));
+            Write("settings", FormattableString.Invariant($"{QualitySettings.vSyncCount} {Application.targetFrameRate} {(expectedFocus ? 1 : 0)}"));
+            Step("startup-end");
+            foreach (var frame in Wait("start-catalog", () => File.Exists(Path.Combine(root, "catalog")), 60f)) yield return frame;
+            var targets = new[] { "lightning", "dragon-purple", "crows" }
+                .Select(id => entries.Single(a => a.Id == id)).ToArray();
+            var loader = Find<OpenFileHandler>().Single();
+            foreach (var frame in Wait("benchmark-registered-dlc", () => targets.All(asset =>
+                loader.LoadAllFromCache().Any(entry => SameAsset(entry.LoadedFile, asset))), 90f)) yield return frame;
+            Step("catalog-start");
+            var ui = Find<StoryMainUI>().Single();
+            ui.OpenLibrary();
+            var rows = new DragableLoadedFile[targets.Length];
+            foreach (var frame in Wait("benchmark-catalog-rows", () =>
+            {
+                for (int i = 0; i < targets.Length; i++) rows[i] = Row(targets[i].Path);
+                return rows.All(row => row != null && CatalogViewport(row.GetComponentInParent<ScrollRect>(true)));
+            })) yield return frame;
+            var viewport = rows[0].GetComponentInParent<ScrollRect>();
+            if (rows.Any(row => row.GetComponentInParent<ScrollRect>() != viewport))
+                throw new InvalidOperationException("benchmark-catalog-different-panels");
+            float position = viewport.verticalNormalizedPosition;
+            try
+            {
+                ScrollTo(rows[0], viewport);
+                foreach (var frame in Wait("benchmark-catalog-first", () => Visible(rows[0], viewport) && Generated(rows[0]), 90f))
+                    yield return frame;
+                string manifest = Manifest(storage);
+                Write("catalog-manifest", manifest);
+                Write("catalog-scope", "catalog-scroll");
+                using (var sha = SHA256.Create())
+                {
+                    string id = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(string.Join(",", targets.Select(x => x.Id))))).Replace("-", "");
+                    Write("catalog-viewport", FormattableString.Invariant($"{id} {rows.Length}"));
+                }
+                Step("catalog-ready");
+                for (int i = 1; i < rows.Length; i++)
+                {
+                    var away = rows[i];
+                    Step("scroll-away-" + i);
+                    ScrollTo(away, viewport);
+                    foreach (var frame in Wait("benchmark-scroll-away-" + i, () => Visible(away, viewport) &&
+                        !Visible(rows[0], viewport) && Generated(away), 65f)) yield return frame;
+                    float hold = Time.realtimeSinceStartup + 10f;
+                    while (Time.realtimeSinceStartup < hold) yield return null;
+                    if (!OwnsCampaign(storage) || Visible(rows[0], viewport)) throw new InvalidOperationException("benchmark-scroll-visibility");
+                    bool released = !Generated(rows[0]);
+                    Step("offscreen-" + i);
+                    ScrollTo(rows[0], viewport);
+                    foreach (var frame in Wait("benchmark-scroll-return-" + i, () => Visible(rows[0], viewport) &&
+                        Generated(rows[0]), 65f)) yield return frame;
+                    Write("cycle-" + i, released ? "1 1 1" : "1 0 1");
+                    Step("scroll-return-" + i);
+                }
+                if (manifest != Manifest(storage)) throw new InvalidOperationException("benchmark-catalog-changed");
+            }
+            finally
+            {
+                if (viewport != null && OwnsCampaign(storage))
+                {
+                    viewport.StopMovement();
+                    viewport.verticalNormalizedPosition = position;
+                }
+            }
+
+            foreach (var frame in MeasureReferenceWindow("static")) yield return frame;
+            for (int i = 1; i <= 2; i++)
+            {
+                Step("animated-transition-" + i);
+                foreach (var frame in ReturnReference(storage)) yield return frame;
+                foreach (var frame in ObserveReferenceScene(storage, 0, animated)) yield return frame;
+                Step("animated-verified-" + i);
+                if (i == 1)
+                    foreach (var frame in MeasureReferenceWindow("animated")) yield return frame;
+                Step("static-transition-" + i);
+                foreach (var frame in ReturnReference(storage)) yield return frame;
+                foreach (var frame in ObserveReferenceScene(storage, 1, still)) yield return frame;
+                Step("static-verified-" + i);
+            }
+            expectedFocus = Application.isFocused;
+            Write("steady-focus", expectedFocus ? "1" : "0");
+            Step("steady-ready");
+            watchFocus = true;
+            while (true) yield return null;
+        }
+        finally { Application.runInBackground = oldBackground; }
     }
 
     private IEnumerator RunReference()
