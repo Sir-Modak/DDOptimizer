@@ -27,6 +27,52 @@ function Equal-SceneValue($Left,$Right) {
     (ConvertTo-Json -InputObject $Left -Compress -Depth 20) -ceq (ConvertTo-Json -InputObject $Right -Compress -Depth 20)
 }
 
+# Incident 47148212047: preserve only classified exit evidence, not raw logs.
+if ($env:GITHUB_EVENT_NAME -eq 'push') {
+    $from = [DateTimeOffset]::Parse('2026-12-03T16:16:45Z').LocalDateTime
+    $until = [DateTimeOffset]::Parse('2026-12-03T16:17:20Z').LocalDateTime
+    $events = @(foreach ($log in @('Application','System')) {
+        $ids = if ($log -eq 'Application') { @(1000,1001,1002,1026) } else { @(2004,4101) }
+        $records = @(Get-WinEvent -FilterHashtable @{LogName=$log; Id=$ids; StartTime=$from; EndTime=$until} -ErrorAction SilentlyContinue)
+        foreach ($record in $records) {
+            $message = $record.Message
+            if ($log -eq 'Application' -and $message -notmatch 'Dynamic Dungeons Editor(?:\.exe)?') { continue }
+            $code = [regex]::Match($message, '(?i)\b(?:0x)?(?:c0000005|c0000017|c0000409|80000003|887a0005|887a0006|887a0007)\b').Value
+            $module = [regex]::Match($message, '(?i)\b(?:UnityPlayer|mono-2\.0-bdwgc|ntdll|d3d11|dxgi|AVProVideo|nvwgf2umx|atidxx64)\.dll\b').Value
+            [ordered]@{ Id=$record.Id; Utc=$record.TimeCreated.ToUniversalTime().ToString('O'); ExceptionCode=$code; Module=$module }
+        }
+    })
+    $installation = Find-DDInstallation
+    $meta = Get-DDSafePath $installation.Root 'Dynamic Dungeons Editor_Data/app.info'
+    $categories = [ordered]@{}
+    if (Test-Path -LiteralPath $meta -PathType Leaf) {
+        $identity = [IO.File]::ReadAllLines($meta)
+        if ($identity.Length -ge 2 -and @($identity[0..1] | Where-Object { $_ -notmatch '^[A-Za-z0-9][A-Za-z0-9 ._-]{0,80}$' -or $_ -match '[ .]$' }).Count -eq 0) {
+            $low = Join-Path (Split-Path -Parent ([Environment]::GetFolderPath('LocalApplicationData'))) 'LocalLow'
+            $parent = Join-Path (Join-Path $low $identity[0]) $identity[1]
+            Assert-DDDirectoryTree $parent
+            foreach ($name in @('Player.log','Player-prev.log')) {
+                $file = Get-DDSafePath $parent $name
+                if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { continue }
+                $modified = (Get-Item -LiteralPath $file).LastWriteTimeUtc
+                $tail = @(Get-Content -LiteralPath $file -Tail 160)
+                $categories[$name] = [ordered]@{
+                    Utc = $modified.ToString('O')
+                    Crash = @($tail | Where-Object { $_ -match '(?i)crash|access violation|fatal error' }).Count
+                    OutOfMemory = @($tail | Where-Object { $_ -match '(?i)out of memory|Could not allocate|E_OUTOFMEMORY' }).Count
+                    DeviceLost = @($tail | Where-Object { $_ -match '(?i)DEVICE_REMOVED|DEVICE_HUNG|device lost' }).Count
+                    Quit = @($tail | Where-Object { $_ -match '(?i)OnApplicationQuit|Application.Quit|Shutting down' }).Count
+                }
+            }
+        }
+    }
+    [void][IO.Directory]::CreateDirectory($OutputDirectory)
+    $diagnostic = [ordered]@{ Run = 47148212047; Events = $events; Player = $categories }
+    $diagnostic | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'scene-preflight.json') -Encoding UTF8
+    Write-Output ($diagnostic | ConvertTo-Json -Depth 6 -Compress)
+    return
+}
+
 $installation = Find-DDInstallation
 $output = [IO.Path]::GetFullPath($OutputDirectory)
 if (Test-Path -LiteralPath $output) { throw 'scene-output-exists' }
