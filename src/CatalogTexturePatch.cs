@@ -78,6 +78,9 @@ internal static class CatalogTexturePatch
     internal static int Waiting => waiting;
     internal static string Failure { get; private set; } = "none";
 
+    internal static string InstallStage { get; private set; } = "not-started";
+    internal static void RejectInstall() { Fallback("install-rejected"); }
+
     private static void Fallback(string reason)
     {
         if (Failure == "none") Failure = reason;
@@ -97,6 +100,7 @@ internal static class CatalogTexturePatch
 
     internal static void Install(Harmony harmony, Assembly game, Type row)
     {
+        InstallStage = "resolve-bindings";
         Type video = game.GetType("DynamicDungeons.FileHandling.LoadedFiles.LoadedVideoUrl", true);
         Type prop = game.GetType("DynamicDungeons.Props.PropVideo", true);
         Type inspector = game.GetType("DynamicDungeons.Props.Inspector.BasePropInspector", true);
@@ -147,6 +151,7 @@ internal static class CatalogTexturePatch
         rowFile = row.GetProperty("LoadedFile");
         loadedAsset = prop.GetProperty("LoadedAsset", Instance);
         mainAsset = bind?.GetParameters().Single().ParameterType.GetProperty("MainAsset", Instance);
+        InstallStage = "validate-bindings";
         if (generate == null || frame == null || prepare == null || prefab?.FieldType != typeof(GameObject) ||
             disposed?.FieldType != typeof(bool) || returnObject == null || rowFile == null || loadedAsset == null || mainAsset == null ||
             new MethodBase[] { constructor, create, setFile, open, bind }.Any(m => m == null || Harmony.GetPatchInfo(m) != null) ||
@@ -159,27 +164,46 @@ internal static class CatalogTexturePatch
             Harmony.GetPatchInfo(getThumbnail) != null || Harmony.GetPatchInfo(createRow) != null)
             throw new InvalidOperationException("Unexpected lazy thumbnail methods.");
 
+        InstallStage = "patch-create";
         harmony.Patch(create, prefix: Hook(nameof(BeforeCreate)), transpiler: Hook(nameof(FixFailedCreate)),
             finalizer: Hook(nameof(AfterCreate)));
         var cancel = Hook(nameof(BeforeDispose));
         cancel.priority = Priority.First;
+        InstallStage = "patch-destroy";
         harmony.Patch(destroy, prefix: cancel);
+        InstallStage = "patch-setFile";
         harmony.Patch(setFile, prefix: Hook(nameof(Detach)), postfix: Hook(nameof(Attach)));
+        InstallStage = "patch-setSibling";
         harmony.Patch(setSibling, postfix: Hook(nameof(AttachSibling)));
+        InstallStage = "patch-redraw";
         harmony.Patch(redraw, transpiler: Hook(nameof(ReadCatalogThumbnail)));
+        InstallStage = "patch-createRow";
         harmony.Patch(createRow, transpiler: Hook(nameof(ReadCatalogThumbnail)));
+        InstallStage = "patch-getThumbnail";
         harmony.Patch(getThumbnail, postfix: Hook(nameof(ProtectEscapedThumbnail)));
+        InstallStage = "patch-generate";
         harmony.Patch(generate, prefix: Hook(nameof(BeforeGenerate)), finalizer: Hook(nameof(AfterGenerate)));
+        InstallStage = "patch-sequential";
         harmony.Patch(sequential, postfix: Hook(nameof(GuardSequential)));
+        InstallStage = "patch-frame";
         harmony.Patch(frame, prefix: Hook(nameof(BeforeFrame)), finalizer: Hook(nameof(AfterFrame)));
+        InstallStage = "patch-drag";
         harmony.Patch(drag, prefix: Hook(nameof(BeforeDrag)));
+        InstallStage = "patch-open";
         harmony.Patch(open, prefix: Hook(nameof(BeforeScene)));
+        InstallStage = "patch-showFrame";
         harmony.Patch(showFrame, prefix: Hook(nameof(BeforeScene)));
+        InstallStage = "patch-bind";
         harmony.Patch(bind, prefix: Hook(nameof(BeforeInspect)), postfix: Hook(nameof(AfterInspect)));
+        InstallStage = "patch-overlay";
         harmony.Patch(overlay, prefix: Hook(nameof(BeforeOverlay)));
+        InstallStage = "patch-load";
         harmony.Patch(load, prefix: Hook(nameof(BeforeLoad)), finalizer: Hook(nameof(AfterLoad)));
+        InstallStage = "patch-refresh";
         harmony.Patch(refresh, prefix: Hook(nameof(BeforeRefresh)));
+        InstallStage = "patch-constructor";
         harmony.Patch(constructor, transpiler: Hook(nameof(DeferConstructor)));
+        InstallStage = "complete";
         Active = true;
     }
 

@@ -85,13 +85,25 @@ public sealed class DDOptimizer : BaseUnityPlugin
             {
                 layoutHarmony = new Harmony(Id + ".layout");
                 try { CatalogLayoutPatch.Install(layoutHarmony, row); layoutState = "active"; }
-                catch (Exception) { layoutHarmony.UnpatchSelf(); layoutState = "rejected"; }
+                catch (Exception ex)
+                {
+                    layoutState = "rejected";
+                    Logger.LogWarning("Catalog layout installation failed: " + ex);
+                    CatalogLayoutPatch.Disable();
+                    layoutHarmony.UnpatchSelf();
+                }
             }
             if (lazy && lazyState != "rejected")
             {
                 lazyHarmony = new Harmony(Id + ".lazy");
                 try { CatalogTexturePatch.Install(lazyHarmony, game, row); lazyState = "active"; }
-                catch (Exception) { lazyHarmony.UnpatchSelf(); lazyState = "rejected"; }
+                catch (Exception ex)
+                {
+                    lazyState = "rejected";
+                    Logger.LogWarning("Catalog lazy installation failed at " + CatalogTexturePatch.InstallStage + ": " + ex);
+                    CatalogTexturePatch.RejectInstall();
+                    lazyHarmony.UnpatchSelf();
+                }
             }
 
             previousFps = Application.targetFrameRate;
@@ -142,7 +154,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
 
     private void Update()
     {
-        CatalogTexturePatch.Tick();
+        if (lazyState == "active") CatalogTexturePatch.Tick();
         if (!report || Time.realtimeSinceStartup < nextReport) return;
         nextReport = Time.realtimeSinceStartup + 5f;
         double now = frameTimer.Elapsed.TotalSeconds;

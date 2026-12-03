@@ -4,7 +4,8 @@ param(
     [string]$BepInExZip,
     [string]$SdkZip,
     [string]$OutputDirectory = (Join-Path $PSScriptRoot '../artifacts/build'),
-    [switch]$VerifyReproducible
+    [switch]$VerifyReproducible,
+    [string]$ExtractSdkTo
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Common.ps1')
@@ -19,7 +20,12 @@ try {
     $sdkArchive = Join-Path $work 'sdk.zip'
     if ($SdkZip) { Copy-Item -LiteralPath $SdkZip -Destination $sdkArchive }
     Get-DDArchive $sdkArchive $script:DDDependencies.SdkUrl $script:DDDependencies.SdkHash SHA512
-    $sdk = Join-Path $work 'sdk'
+    $sdk = if ($ExtractSdkTo) {
+        $destination = [IO.Path]::GetFullPath($ExtractSdkTo)
+        if (Test-Path -LiteralPath $destination) { throw 'SDK extraction destination already exists.' }
+        Assert-DDDirectoryTree (Split-Path -Parent $destination)
+        $destination
+    } else { Join-Path $work 'sdk' }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::ExtractToDirectory($sdkArchive, $sdk)
     $dotnet = Join-Path $sdk 'dotnet.exe'

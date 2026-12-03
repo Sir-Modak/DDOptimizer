@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Dotnet,
-    [Parameter(Mandatory)][string]$BepInExZip
+    [Parameter(Mandatory)][string]$BepInExZip,
+    [switch]$LifecycleOnly
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../scripts/Common.ps1')
@@ -24,6 +25,7 @@ try {
     $refs += @('BepInEx.dll', '0Harmony.dll') | ForEach-Object { '/reference:' + (Join-Path $loader "BepInEx/core/$_") }
     $sources = @('DDOptimizer.cs', 'ThumbnailPatch.cs', 'CatalogTexturePatch.cs', 'CatalogLayoutPatch.cs') |
         ForEach-Object { Join-Path $PSScriptRoot "../src/$_" }
+    if (-not $LifecycleOnly) {
     $hashes = @(foreach ($copy in 1..2) {
         $directory = Join-Path $work "$copy"
         [IO.Directory]::CreateDirectory($directory) | Out-Null
@@ -34,6 +36,7 @@ try {
     })
     if ($hashes.Count -ne 2 -or $hashes[0] -ne $hashes[1]) { throw 'Fixture rebuild is not deterministic.' }
     Write-Host ('PASS C# fixture: deterministic SHA256 ' + $hashes[0] + ' against real BepInEx/Harmony and synthetic Unity API.')
+    }
     . (Join-Path $PSScriptRoot '../tools/source-collector/MethodBody.ps1')
     [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes((Join-Path $loader 'BepInEx/core/Mono.Cecil.dll')))
     $syntheticAssembly = [Mono.Cecil.AssemblyDefinition]::ReadAssembly($unity)

@@ -18,11 +18,9 @@ try {
     $stage = 'dependencies'
     Get-DDArchive $sdkZip $script:DDDependencies.SdkUrl $script:DDDependencies.SdkHash SHA512
     Get-DDArchive $beZip $script:DDDependencies.BepInExUrl $script:DDDependencies.BepInExHash SHA256
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [IO.Compression.ZipFile]::ExtractToDirectory($sdkZip, $sdk)
 
     $stage = 'real-build'
-    & (Join-Path $PSScriptRoot 'Build.ps1') -SdkZip $sdkZip -BepInExZip $beZip -OutputDirectory $build
+    & (Join-Path $PSScriptRoot 'Build.ps1') -SdkZip $sdkZip -BepInExZip $beZip -OutputDirectory $build -ExtractSdkTo $sdk
     $proof = Get-Content -LiteralPath (Join-Path $build 'build.json') -Raw | ConvertFrom-Json
     if ($proof.PluginSHA256 -cnotmatch '^[A-F0-9]{64}$' -or $proof.GameSHA256 -ne $script:DDDependencies.GameHash -or
         $proof.MatchingBuilds -ne 1) { throw 'Build evidence invalid.' }
@@ -41,6 +39,8 @@ try {
     $unity = Get-DDSafePath $installation.Root "$script:DDManaged/UnityEngine.CoreModule.dll"
     & $dotnet $harness $installation.Assembly $unity (Join-Path $build 'DDOptimizer.dll') *> $null
     if ($LASTEXITCODE -ne 0) { throw 'Real metadata binding probe failed.' }
+    $stage = 'lifecycle-fixture'
+    & (Join-Path $PSScriptRoot '../tests/Test-Compile.ps1') -Dotnet $dotnet -BepInExZip $beZip -LifecycleOnly
     $stage = 'diagnostics'
     & (Join-Path $PSScriptRoot '../tests/Test.ps1') -BenchmarkOnly
     $stage = 'package-round-trip'
@@ -67,7 +67,7 @@ try {
     if ((Get-DDHash (Join-Path $packageBuild 'DDOptimizer.dll')) -cne $proof.PluginSHA256) {
         throw 'Package plugin hash mismatch.'
     }
-    $message = 'QA Windows passed: original hook boundaries, compiled package install/remove, and verified package files.'
+    $message = 'QA Windows passed: original hook boundaries, synthetic lifecycle, diagnostics, compiled package install/remove, and verified package files.'
     Write-Output $message
     if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $message -Encoding UTF8 }
 } catch {
