@@ -104,6 +104,14 @@ try {
     $codeSuffix = ''
     if ($_.Exception.Message -cmatch '^Compilation failed\. Compiler diagnostics: (CS\d{4}(?:, CS\d{4})*)$') { $codeSuffix = ' ' + $Matches[1] }
     Write-Output ('QA Windows exception type: ' + $_.Exception.GetType().Name)
+    $where = $_.InvocationInfo
+    if ($where.ScriptName) {
+        Write-Output ('QA Windows failure location: ' + [IO.Path]::GetFileName($where.ScriptName) + ':' + $where.ScriptLineNumber)
+    }
+    $reason = $_.Exception.Message
+    if ($stage -eq 'diagnostics' -and $reason -cmatch '^(?:PowerShell parse failure in [A-Za-z0-9.-]+|[A-Za-z][A-Za-z0-9 /()-]{1,120}[.])$') {
+        Write-Output ('QA diagnostics: ' + $reason)
+    }
     throw ('qa-' + $stage + $codeSuffix)
 } finally {
     $env:DOTNET_CLI_HOME = $previousHome
