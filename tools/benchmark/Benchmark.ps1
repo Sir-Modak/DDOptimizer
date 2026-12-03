@@ -97,6 +97,7 @@ try {
     $begin = $null
     $confirmed = if (-not $ConfirmationFile) { $fullBegin } else { $null }
     $stability = 'timeout'
+    $samplingStage = 'initialization'
     $issues = [Collections.Generic.List[string]]::new()
     $readMarkers = {
         if (Test-Path -LiteralPath $log -PathType Leaf) {
@@ -109,13 +110,16 @@ try {
         for ($i = 1; $i -le 300; $i++) {
             $delay = [math]::Ceiling(1000 * (5 * $i - $watch.Elapsed.TotalSeconds))
             if ($delay -gt 0) { Start-Sleep -Milliseconds ([int]$delay) }
+            $samplingStage = 'process-sample'
             $p.Refresh()
-            if ($p.HasExited -or $p.StartTime.ToUniversalTime() -ne $processStart) { throw 'Measured process exited or changed.' }
+            if ($p.HasExited) { throw ('editor-exited-' + $p.ExitCode.ToString('X8')) }
+            if ($p.StartTime.ToUniversalTime() -ne $processStart) { throw 'editor-identity-changed' }
             $cpu = $p.TotalProcessorTime.TotalSeconds
             $now = $watch.Elapsed.TotalSeconds
             $utc = $fullBegin.AddSeconds($now)
             $interval = $now - $previous
-            if ($interval -lt 3 -or $interval -gt 8 -or $cpu -lt $lastCpu) { throw 'Sampling interval or CPU counter was invalid.' }
+            if ($interval -lt 3 -or $interval -gt 8 -or $cpu -lt $lastCpu) { throw 'sampling-interval-invalid' }
+            $samplingStage = 'gpu-sample'
             $gpu = Get-DDGpuSample $editorPid
             $sample = [pscustomobject]@{
                 Utc = $utc.ToString('O'); Seconds = [math]::Round($now, 3); IntervalSeconds = [math]::Round($interval, 3)
@@ -129,6 +133,7 @@ try {
             $full.Add($sample)
             $lastCpu = $cpu
             $previous = $now
+            $samplingStage = 'scenario-signals'
             if ($automated) {
                 $failure = Join-Path $AutomationDirectory 'error'
                 if (Test-Path -LiteralPath $failure) {
@@ -204,6 +209,10 @@ try {
     } catch {
         $stability = 'interrupted'
         $issues.Add('sampling-interrupted')
+        $detail = $_.Exception.Message
+        if ($detail -cmatch '^(editor-exited-[A-F0-9]{8}|editor-identity-changed|sampling-interval-invalid)$') {
+            $issues.Add($detail)
+        } else { $issues.Add('sampling-stage-' + $samplingStage) }
     }
     $end = $fullBegin.AddSeconds($previous)
     $samples = @($stable.ToArray())

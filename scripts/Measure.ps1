@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param([string]$GameRoot, [string]$BepInExZip, [string]$ResultsDirectory = (Join-Path $PSScriptRoot '..'),
-    [switch]$Full, [switch]$RecoverPreviousTrial, [switch]$PrepareReference)
+    [switch]$Full, [switch]$RecoverPreviousTrial, [switch]$PrepareReference, [switch]$OptimizedDiagnostic)
 $scenarioName = if ($PrepareReference) { 'reference' } elseif ($Full) { 'auto' } else { 'reference-ab' }
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Deployment.ps1')
@@ -331,7 +331,8 @@ try {
         $status = 'reference-prepared'
         Trace-DD 'reference-stage' 'verified'
     } else {
-    foreach ($phase in @('A1', 'B')) {
+    $phases = if ($OptimizedDiagnostic) { @('B') } else { @('A1', 'B') }
+    foreach ($phase in $phases) {
         $stage = 'prepare-' + $phase
         $token = [guid]::NewGuid().ToString('N')
         $arm = Join-Path ([IO.Path]::GetTempPath()) ('ddoptimizer-ab-' + $token)
@@ -384,7 +385,8 @@ try {
             $owned = @{ Directory = $arm; Token = $token; After = $launch }
             [IO.File]::WriteAllText((Join-Path $arm 'launch'), $launch.ToString('O'))
             $mode = if ($phase -eq 'A1') { '-ddoptimizer-control' } else { '-ddoptimizer-trial' }
-            $editorArgs = @('-applaunch','1694430',$mode,'-ddoptimizer-scenario',$token)
+            $editorArgs = @('-applaunch','1694430',$mode,'-ddoptimizer-scenario',$token,
+                '-logFile', ('"' + (Join-Path $arm 'unity.log') + '"'))
             if ($Full) { $editorArgs += @('-screen-width','1280','-screen-height','720','-screen-fullscreen','0') }
             Start-Process -FilePath $steam -ArgumentList $editorArgs
             Trace-DD $stage 'started'
@@ -417,11 +419,21 @@ try {
         }
     }
 
-    $stage = 'comparison'
-    $reports = @(Join-Path $output ("$scenarioName-Thumbnail-1-A1.json"); Join-Path $output ("$scenarioName-Thumbnail-1-B.json"))
-    $comparison = Join-Path $output 'comparison.json'
-    & (Join-Path $package 'tools/benchmark/Compare.ps1') -Pair -Report $reports -Output $comparison
-    $status = (Get-Content -LiteralPath $comparison -Raw | ConvertFrom-Json).Status
+    if ($OptimizedDiagnostic) {
+        $stage = 'optimized-diagnostic'
+        $phaseReport = Get-Content -LiteralPath (Join-Path $output "$scenarioName-Thumbnail-1-B.json") -Raw | ConvertFrom-Json
+        $status = if ($phaseReport.ValidationStatus -eq 'valid') { 'partial' } else { 'invalid' }
+        [ordered]@{ Status = $status; WorkloadMode = 'fixed-reference'; Reason = 'optimized-arm-only'
+            ValidationIssues = $phaseReport.ValidationIssues } |
+            ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $output 'comparison.json') -Encoding UTF8
+        Trace-DD $stage $phaseReport.ValidationStatus
+    } else {
+        $stage = 'comparison'
+        $reports = @(Join-Path $output ("$scenarioName-Thumbnail-1-A1.json"); Join-Path $output ("$scenarioName-Thumbnail-1-B.json"))
+        $comparison = Join-Path $output 'comparison.json'
+        & (Join-Path $package 'tools/benchmark/Compare.ps1') -Pair -Report $reports -Output $comparison
+        $status = (Get-Content -LiteralPath $comparison -Raw | ConvertFrom-Json).Status
+    }
     if (-not $Full -and ((Get-DDHash $sourceStory) -cne $storyHash -or (Get-DDHash $reference.ManifestPath) -cne $reference.ManifestSHA256)) {
         throw 'reference-changed-during-trial'
     }

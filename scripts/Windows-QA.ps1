@@ -82,7 +82,8 @@ try {
     $stage = 'automated-trial'
     $resultDir = Join-Path $run 'trial'
     try {
-        & (Join-Path $PackageDirectory 'scripts/Measure.ps1') -ResultsDirectory $resultDir -BepInExZip $beZip -RecoverPreviousTrial *> $null
+        $optimizedOnly = $env:DD_QA_OPTIMIZED_DIAGNOSTIC -eq 'true'
+        & (Join-Path $PackageDirectory 'scripts/Measure.ps1') -ResultsDirectory $resultDir -BepInExZip $beZip -RecoverPreviousTrial -OptimizedDiagnostic:$optimizedOnly *> $null
     } catch {
         if (-not @(Get-ChildItem -LiteralPath $resultDir -Filter 'results-*.zip' -ErrorAction SilentlyContinue).Count) { throw }
     }

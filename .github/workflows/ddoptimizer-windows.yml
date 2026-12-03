@@ -65,6 +65,8 @@ jobs:
           fetch-depth: 1
       - name: Build candidate and check the changed hook and package
         shell: powershell
+        env:
+          DD_QA_OPTIMIZED_DIAGNOSTIC: ${{ contains(github.event.head_commit.message, '[diagnostic-b]') }}
         run: |
           $ErrorActionPreference = 'Stop'
           $checkout = Join-Path $env:GITHUB_WORKSPACE $env:DD_QA_CHECKOUT
