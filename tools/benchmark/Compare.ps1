@@ -87,6 +87,7 @@ try {
         $first.Workload.MediaSHA256 -cnotmatch '^[A-F0-9]{64}$' -or $first.Workload.SameInBothArms -ne 'manifest-verified')) {
         throw 'Missing verified common harness or workload.'
     }
+    $matchedNativeFailures = $false
     $observed = @()
     $intervals = @()
     $baselineLoader = $null
@@ -177,15 +178,29 @@ try {
                 $baselineLoader = $r.Loader
             }
         }
-        if ($referenceRun -and -not $featureRejected) {
+        if ($referenceRun) {
             $aImports = $a1[0].Markers[-1].Features.Imports
             $bImports = $b[0].Markers[-1].Features.Imports
-            if ($aImports.Started -lt 1 -or $bImports.Started -lt 1 -or $aImports.Pending -ne 0 -or $bImports.Pending -ne 0 -or
-                $aImports.NonMedia -ne $bImports.NonMedia -or $aImports.Failed -ne $aImports.NonMedia -or
-                $bImports.Failed -ne $bImports.NonMedia) { throw 'Reference load outcomes differed.' }
+            $bFeatures = $b[0].Markers[-1].Features
+            $sameLoadOutcomes = $aImports.Started -gt 0 -and $bImports.Started -gt 0 -and
+                $aImports.Pending -eq 0 -and $bImports.Pending -eq 0 -and $aImports.NonMedia -eq $bImports.NonMedia -and
+                $aImports.Started -eq ($aImports.Completed + $aImports.Failed) -and
+                $bImports.Started -eq ($bImports.Completed + $bImports.Failed) -and
+                $aImports.Failed -eq $bImports.Failed -and ($aImports.Failed -eq 0 -or
+                    ($aImports.FailureFingerprint -cmatch '^[A-F0-9]{64}$' -and
+                        $aImports.FailureFingerprint -ceq $bImports.FailureFingerprint))
+            if (-not $featureRejected -and -not $sameLoadOutcomes) { throw 'Reference load outcomes differed.' }
+            if ($featureRejected -and $sameLoadOutcomes -and $bImports.Failed -gt 0 -and
+                $bFeatures.Failed -eq 0 -and $bFeatures.RefreshCallbackFailures -eq 0 -and
+                $bFeatures.Pending -eq 0 -and $bFeatures.Waiting -eq 0 -and
+                $bFeatures.Started -eq ($bFeatures.Completed + $bFeatures.Cancelled) -and
+                $b[0].FeatureValidation.Lazy.Reason -eq 'import-or-decoder-failed' -and
+                @($b[0].FeatureValidation.PSObject.Properties | Where-Object { $_.Name -ne 'Lazy' -and -not $_.Value.Valid }).Count -eq 0) {
+                $matchedNativeFailures = $true
+            }
         }
         $startupComparable = -not $referenceRun -or ($a1[0].Workload.Focused -eq $b[0].Workload.Focused)
-        $catalogComparable = -not $referenceRun -or ($a1[0].Workload.CatalogFocused -eq $true -and $b[0].Workload.CatalogFocused -eq $true)
+        $catalogComparable = -not $referenceRun -or ($a1[0].Workload.CatalogFocusStable -eq $true -and $b[0].Workload.CatalogFocusStable -eq $true)
         $byMetric = [ordered]@{}
         $fullMetric = [ordered]@{}
         $importMetric = [ordered]@{}
@@ -259,9 +274,9 @@ try {
         } else { 'unavailable' }
     }
     [ordered]@{
-        Status = if ($featureRejected) { 'invalid' } elseif ($referenceRun) { 'provisional' } elseif ($catalogRun) { 'partial' } elseif ($Pair) { 'provisional' } else { 'release-matrix' }
+        Status = if ($featureRejected -and -not $matchedNativeFailures) { 'invalid' } elseif ($referenceRun) { 'provisional' } elseif ($catalogRun) { 'partial' } elseif ($Pair) { 'provisional' } else { 'release-matrix' }
         WorkloadMode = if ($referenceRun) { 'fixed-reference' } elseif ($catalogRun) { 'startup/catalog-only' } else { 'standard' }
-        Reason = if ($featureRejected) { 'reference-feature-not-verified' } else { $null }
+        Reason = if ($matchedNativeFailures) { 'matched-native-load-failures' } elseif ($featureRejected) { 'reference-feature-not-verified' } else { $null }
         Control = $first.Control; ReferenceSHA256 = $first.ReferenceSHA256
         ReferenceWorkloadSHA256 = $first.ReferenceWorkloadSHA256
         Schema = 3; Scenario = $first.Scenario; Profile = $first.Profile; GameSHA256 = $first.GameSHA256; PluginSHA256 = $modHash

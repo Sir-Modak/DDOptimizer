@@ -66,6 +66,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
                 Logger.LogWarning("Unsupported game assembly. Optimizations disabled.");
                 return;
             }
+            if (control || trial) CatalogTexturePatch.ConfigureImportFingerprint(Environment.GetCommandLineArgs());
             if (control)
             {
                 // Both arms observe bounded native load outcomes with identical callbacks.
@@ -189,7 +190,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
     private void WriteMarker(string kind, int measuredFpsMilli)
     {
         Logger.LogInfo(String.Format(CultureInfo.InvariantCulture,
-            "DDOPT03 {0} {1:O} {2} {3} {4} {5} {6} {7} {8} {9} {10} {11} {12} {13} {14} {15} {16} {17} {18} {19} {20} {21} {22} {23} {24} {25} {26} {27} {28} {29} {30} {31} {32} {33} {34} {35} {36} {37} {38} {39} {40}",
+            "DDOPT03 {0} {1:O} {2} {3} {4} {5} {6} {7} {8} {9} {10} {11} {12} {13} {14} {15} {16} {17} {18} {19} {20} {21} {22} {23} {24} {25} {26} {27} {28} {29} {30} {31} {32} {33} {34} {35} {36} {37} {38} {39} {40} {41}",
             kind, DateTime.UtcNow, pid, Version, gameHash, pluginHash,
             patchState == "active" && ((previews && !ThumbnailPatch.IsEnabled) || (decoders && !ThumbnailPatch.DecoderEnabled))
                 ? "fallback" : patchState,
@@ -210,7 +211,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
             CatalogLayoutPatch.Forced, CatalogLayoutPatch.LastForce, CatalogTexturePatch.InstallStage,
             CatalogTexturePatch.RefreshCallbackFailures,
             System.Text.RegularExpressions.Regex.IsMatch(CatalogTexturePatch.LastRefreshCallback, @"^[A-Za-z0-9_.-]{1,120}$")
-                ? CatalogTexturePatch.LastRefreshCallback : "unknown", CatalogTexturePatch.ImportsNonMedia));
+                ? CatalogTexturePatch.LastRefreshCallback : "unknown", CatalogTexturePatch.ImportsNonMedia, CatalogTexturePatch.ImportFailureFingerprint));
     }
 
     private void RemovePatch()

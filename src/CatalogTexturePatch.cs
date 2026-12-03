@@ -13,14 +13,17 @@ internal static class CatalogTexturePatch
 {
     public sealed class Import
     {
+        private readonly string path;
         private int ended;
-        internal void End(bool success, bool nonMedia = false)
+        internal Import(string path) { this.path = path; }
+        internal void End(bool success, string failure = null, bool nonMedia = false)
         {
             if (System.Threading.Interlocked.Exchange(ref ended, 1) != 0) return;
             if (success) System.Threading.Interlocked.Increment(ref imported);
             else
             {
                 if (nonMedia) System.Threading.Interlocked.Increment(ref importNonMedia);
+                RecordImportFailure(path, failure);
                 System.Threading.Interlocked.Increment(ref importFailed);
             }
             System.Threading.Interlocked.Decrement(ref importPending);
@@ -28,6 +31,51 @@ internal static class CatalogTexturePatch
     }
     private static long importStarted, imported, importFailed, importNonMedia;
     private static int importPending;
+    private static byte[] importKey;
+    private static readonly List<string> ImportFailures = new List<string>();
+    internal static string ImportFailureFingerprint
+    {
+        get
+        {
+            if (importKey == null) return "unavailable";
+            lock (ImportFailures)
+            {
+                if (ImportFailures.Count > 64 || ImportFailures.Count != ImportsFailed) return "unavailable";
+                using (var hmac = new System.Security.Cryptography.HMACSHA256(importKey))
+                    return Hex(hmac.ComputeHash(System.Text.Encoding.UTF8.GetBytes(string.Join("\n", ImportFailures.OrderBy(x => x, StringComparer.Ordinal)))));
+            }
+        }
+    }
+
+    private static string Hex(byte[] value) => BitConverter.ToString(value).Replace("-", "");
+
+    internal static void ConfigureImportFingerprint(string[] args)
+    {
+        int index = Array.IndexOf(args, "-ddoptimizer-scenario");
+        if (index < 0 || index + 1 >= args.Length || !Guid.TryParseExact(args[index + 1], "N", out _)) return;
+        try
+        {
+            var directory = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "ddoptimizer-ab-" + args[index + 1]);
+            var permit = System.IO.Path.Combine(directory, "permit");
+            var keyPath = System.IO.Path.Combine(directory, "manifest-key");
+            if (!System.IO.File.Exists(permit) || !System.IO.File.Exists(keyPath) ||
+                System.IO.File.ReadAllText(permit) != "reference-benchmark" || new System.IO.FileInfo(keyPath).Length != 64) return;
+            importKey = System.IO.File.ReadAllBytes(keyPath);
+        }
+        catch (System.IO.IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private static void RecordImportFailure(string path, string failure)
+    {
+        if (importKey == null) return;
+        lock (ImportFailures)
+        {
+            if (ImportFailures.Count >= 65) return;
+            using (var hmac = new System.Security.Cryptography.HMACSHA256(importKey))
+                ImportFailures.Add(Hex(hmac.ComputeHash(System.Text.Encoding.UTF8.GetBytes((path ?? "").ToUpperInvariant() + "\n" + failure))));
+        }
+    }
     private static FieldInfo openableTypes;
     private static MethodInfo matchesFile;
     internal static long ImportsStarted => System.Threading.Interlocked.Read(ref importStarted);
@@ -252,7 +300,7 @@ internal static class CatalogTexturePatch
     {
         // HarmonyX 2.9 supplies __args as a copy. Typed ref parameters update the
         // actual arguments consumed by the native synchronous and async loaders.
-        var measurement = new Import();
+        var measurement = new Import(__0);
         var success = __1;
         var error = __3;
         var unavailable = __4;
@@ -261,20 +309,20 @@ internal static class CatalogTexturePatch
             try
             {
                 success?.Invoke(type, file);
-                measurement.End(file != null);
+                measurement.End(file != null, "null-result");
             }
-            catch { measurement.End(false); throw; }
+            catch { measurement.End(false, "subscriber-exception"); throw; }
         };
         __3 = exception =>
         {
             try { error?.Invoke(exception); }
-            finally { measurement.End(false); }
+            finally { measurement.End(false, "native-error-" + (exception?.GetType().Name ?? "unknown")); }
         };
         __4 = () =>
         {
             try { unavailable?.Invoke(); }
-            catch { measurement.End(false); throw; }
-            measurement.End(false, IsNativeNonMedia(__0));
+            catch { measurement.End(false, "subscriber-exception"); throw; }
+            measurement.End(false, "native-declined", IsNativeNonMedia(__0));
         };
         System.Threading.Interlocked.Increment(ref importStarted);
         System.Threading.Interlocked.Increment(ref importPending);
@@ -294,7 +342,7 @@ internal static class CatalogTexturePatch
 
     public static void AfterLoad(Import __state, Exception __exception)
     {
-        if (__exception != null) __state?.End(false);
+        if (__exception != null) __state?.End(false, "load-exception-" + __exception.GetType().Name);
     }
 
     public static IEnumerable<CodeInstruction> DeferConstructor(IEnumerable<CodeInstruction> instructions)
