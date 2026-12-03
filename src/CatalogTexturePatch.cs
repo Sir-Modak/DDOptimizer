@@ -19,7 +19,12 @@ internal static class CatalogTexturePatch
         internal string SynchronousFailure;
         internal string DispatchKind = "unknown";
         internal bool DuplicateCurrent;
-        internal string DeclineReason => DuplicateCurrent && DispatchKind == "sprite" ? "sprite-duplicate-current" : "native-declined-" + DispatchKind;
+        internal bool SpriteNullPublication;
+        internal string SpriteRequestFailure;
+        internal string DeclineReason => DispatchKind != "sprite" ? "native-declined-" + DispatchKind :
+            DuplicateCurrent ? "sprite-duplicate-current" :
+            SpriteNullPublication ? "sprite-null-publication-unverified" :
+            SpriteRequestFailure ?? "native-declined-sprite";
         // Load normalizes the caller's path before dispatch (native IL_001F).
         // Keep the actual cache key; early rejections still use the raw input.
         internal string NativePath;
@@ -55,6 +60,8 @@ internal static class CatalogTexturePatch
     private static readonly ConditionalWeakTable<Action, Import> SpriteCallbacks = new ConditionalWeakTable<Action, Import>();
     private static FieldInfo spriteUnable, spriteHandler, spriteFileInfo, spriteCache, spriteDisposed;
     private static PropertyInfo spritePath, spriteContent, spriteModified;
+    private static FieldInfo textureUnable, textureLoader;
+    private static PropertyInfo textureResult;
     internal static string ImportOutcomeEvidence()
     {
         lock (ImportFailures)
@@ -360,8 +367,66 @@ internal static class CatalogTexturePatch
                 spriteDisposed?.FieldType != typeof(bool) || spritePath?.PropertyType != typeof(string) ||
                 spriteContent?.PropertyType != typeof(Sprite) || spriteModified?.PropertyType != typeof(DateTime))
                 throw new InvalidOperationException("Native sprite evidence bindings changed.");
+            // The exact LoadImage method passes this same failure callback
+            // unchanged to LoadTexture. Observe the first native get_error
+            // branch, before the callback is invoked, without replacing it.
+            var iterator = owner.Assembly.GetType("DynamicDungeons.FileHandling.FileHandler+<LoadTexture>d__5", true);
+            var moveNext = iterator.GetMethod("MoveNext", Instance);
+            textureUnable = iterator.GetField("onLoadFailed", Instance);
+            textureLoader = iterator.GetField("<loader>5__2", Instance);
+            textureResult = textureLoader?.FieldType.GetProperty("result", Instance);
+            if (moveNext?.ReturnType != typeof(bool) || textureUnable?.FieldType != typeof(Action) ||
+                textureResult == null || !textureResult.PropertyType.IsEnum ||
+                Enum.GetName(textureResult.PropertyType, 2) != "ConnectionError" ||
+                Enum.GetName(textureResult.PropertyType, 3) != "ProtocolError" ||
+                Enum.GetName(textureResult.PropertyType, 4) != "DataProcessingError")
+                throw new InvalidOperationException("Native texture request evidence bindings changed.");
             harmony.Patch(completion, transpiler: Hook(nameof(ObserveSpriteCompletion)));
+            harmony.Patch(moveNext, transpiler: Hook(nameof(ObserveTextureRequest)));
         }
+    }
+
+    public static IEnumerable<CodeInstruction> ObserveTextureRequest(IEnumerable<CodeInstruction> instructions)
+    {
+        var list = instructions.ToList();
+        var reads = list.Where(i => i.opcode == OpCodes.Callvirt && i.operand is MethodInfo m &&
+            m.Name == "get_error" && m.DeclaringType.FullName == "UnityEngine.Networking.UnityWebRequest").ToArray();
+        if (reads.Length != 2) throw new InvalidOperationException("Native texture error reads changed.");
+        int at = list.IndexOf(reads[0]) + 1;
+        if (at + 1 >= list.Count || list[at].opcode != OpCodes.Call ||
+            !(list[at].operand is MethodInfo check) || check.DeclaringType != typeof(string) ||
+            check.Name != "IsNullOrEmpty" || (list[at + 1].opcode != OpCodes.Brfalse &&
+            list[at + 1].opcode != OpCodes.Brfalse_S) || list[at].labels.Count != 0 ||
+            list[at].blocks.Count != 0)
+            throw new InvalidOperationException("Native texture error decision changed.");
+        // Original string remains on the stack; only the observer sees a copy.
+        list.InsertRange(at, new[] {
+            new CodeInstruction(OpCodes.Dup), new CodeInstruction(OpCodes.Ldarg_0),
+            new CodeInstruction(OpCodes.Call, typeof(CatalogTexturePatch).GetMethod(nameof(ObserveTextureError)))
+        });
+        return list;
+    }
+
+    public static void ObserveTextureError(string error, object iterator)
+    {
+        if (string.IsNullOrEmpty(error) || importKey == null) return;
+        try
+        {
+            var callback = (Action)textureUnable.GetValue(iterator);
+            if (callback == null || !SpriteCallbacks.TryGetValue(callback, out var import) ||
+                import.DispatchKind != "sprite") return;
+            // Do not store/log the original error text, URI or file path.
+            import.SpriteRequestFailure = "sprite-request-error";
+            var request = textureLoader.GetValue(iterator);
+            if (request == null) return;
+            switch (Convert.ToInt32(textureResult.GetValue(request)))
+            {
+                case 2: import.SpriteRequestFailure = "sprite-request-connection"; break;
+                case 3: import.SpriteRequestFailure = "sprite-request-protocol"; break;
+                case 4: import.SpriteRequestFailure = "sprite-request-decode"; break;
+            }
+        }
+        catch (Exception) { /* Evidence unavailable; never affect the native request. */ }
     }
 
     public static IEnumerable<CodeInstruction> ObserveSpriteCompletion(IEnumerable<CodeInstruction> instructions)
@@ -391,6 +456,7 @@ internal static class CatalogTexturePatch
             var callback = (Action)spriteUnable.GetValue(closure);
             if (callback == null || !SpriteCallbacks.TryGetValue(callback, out var import) ||
                 import.DispatchKind != "sprite") return;
+            import.SpriteNullPublication = true;
             var handler = spriteHandler.GetValue(closure);
             var file = (System.IO.FileInfo)spriteFileInfo.GetValue(closure);
             var cache = (System.Collections.IDictionary)spriteCache.GetValue(handler);

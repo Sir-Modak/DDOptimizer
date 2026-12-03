@@ -438,7 +438,7 @@ internal sealed class PatchFixture
                     throw new Exception("Duplicate-current sprite evidence changed native outcome or accepted a disposed sprite.");
             }
             if (!CatalogTexturePatch.ImportFailureSummary.Contains("sprite-duplicate-current:1") ||
-                !CatalogTexturePatch.ImportFailureSummary.Contains("native-declined-sprite:1"))
+                !CatalogTexturePatch.ImportFailureSummary.Contains("sprite-null-publication-unverified:1"))
                 throw new Exception("Distinct native sprite outcomes were not retained.");
             // A real native request failure may occur even when the file is
             // independently cached; without the null-publication signal it
@@ -454,11 +454,54 @@ internal sealed class PatchFixture
             unable();
             if (genuine.DuplicateCurrent || CatalogTexturePatch.ImportsFailed != failedBefore + 1 ||
                 CatalogTexturePatch.ImportsPending != 0 ||
-                !CatalogTexturePatch.ImportFailureSummary.Contains("native-declined-sprite:2"))
+                !CatalogTexturePatch.ImportFailureSummary.Contains("native-declined-sprite:1"))
                 throw new Exception("Real request failure was concealed by a cache hit.");
+            VerifyNativeTextureError(path, handler, Bind);
             Console.WriteLine("PASS sprite duplicate evidence: canonical cache key, disposed cache rejection, genuine request failure preserved.");
         }
         finally { File.Delete(path); }
+    }
+
+    private enum RequestResult { InProgress, Success, ConnectionError, ProtocolError, DataProcessingError }
+    private sealed class RequestFixture
+    {
+        public RequestResult Result { get; set; }
+    }
+    private sealed class RequestIteratorFixture
+    {
+        public Action Unable;
+        public RequestFixture Loader;
+    }
+    private static void VerifyNativeTextureError(string path, MethodBase handler, Action<string, object> bind)
+    {
+        bind("textureUnable", typeof(RequestIteratorFixture).GetField("Unable"));
+        bind("textureLoader", typeof(RequestIteratorFixture).GetField("Loader"));
+        bind("textureResult", typeof(RequestFixture).GetProperty("Result"));
+        var cases = new[] {
+            new { Result = RequestResult.ConnectionError, Reason = "sprite-request-connection" },
+            new { Result = RequestResult.ProtocolError, Reason = "sprite-request-protocol" },
+            new { Result = RequestResult.DataProcessingError, Reason = "sprite-request-decode" },
+            new { Result = RequestResult.Success, Reason = "sprite-request-error" }
+        };
+        foreach (var item in cases)
+        {
+            Action<int, string> success = null;
+            Action<Exception> error = null;
+            Action unavailable = null;
+            long failed = CatalogTexturePatch.ImportsFailed;
+            CatalogTexturePatch.BeforeLoad<int, string>(path, ref success, ref error, ref unavailable, out var state);
+            CatalogTexturePatch.BeforeNativeDispatch(handler, path, ref success, ref unavailable);
+            CatalogTexturePatch.AfterLoad(state, null);
+            var iterator = new RequestIteratorFixture { Unable = unavailable, Loader = new RequestFixture { Result = item.Result } };
+            CatalogTexturePatch.ObserveTextureError("", iterator);
+            if (state.SpriteRequestFailure != null) throw new Exception("Successful request was treated as failed.");
+            CatalogTexturePatch.ObserveTextureError("synthetic private error", iterator);
+            unavailable();
+            if (state.DeclineReason != item.Reason || state.DuplicateCurrent || state.SpriteNullPublication ||
+                CatalogTexturePatch.ImportsFailed != failed + 1 || CatalogTexturePatch.ImportsPending != 0)
+                throw new Exception("Native request error classification or callback accounting failed.");
+        }
+        Console.WriteLine("PASS exact texture error branch: connection/protocol/decode/other, original failure count preserved.");
     }
 
     private static void VerifyWaitingLifetime()

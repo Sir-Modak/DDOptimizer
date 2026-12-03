@@ -232,6 +232,21 @@ internal static class RealBinding
             "Native sprite cache evidence fields changed.");
         Require(HasCall(RunTranspiler(lazy, "ObserveSpriteCompletion", CreateInstructions(spriteCompletion)), "ObserveSpriteResult", 1),
             "Native sprite result observation could not be bound.");
+        var fileHandler = gameModule.GetType("DynamicDungeons.FileHandling.FileHandler");
+        var textureIterator = fileHandler.NestedTypes.Single(t => t.Name == "<LoadTexture>d__5");
+        var textureMoveNext = textureIterator.Methods.Single(m => m.Name == "MoveNext");
+        var textureOps = textureMoveNext.Body.Instructions;
+        Require(textureOps.Count(i => CallName(i) == "get_error") == 2 &&
+            textureOps.Any(i => i.Offset == 187 && i.Operand is Instruction target && target.Offset == 239) &&
+            textureIterator.Fields.Any(f => f.Name == "onLoadFailed" && f.FieldType.FullName == "System.Action") &&
+            textureIterator.Fields.Any(f => f.Name == "<loader>5__2" &&
+                f.FieldType.FullName == "UnityEngine.Networking.UnityWebRequest"),
+            "Native texture error decision changed.");
+        var loadImage = fileHandler.Methods.Single(m => m.Name == "LoadImage" && m.Parameters.Count == 3);
+        var forward = loadImage.Body.Instructions.Single(i => CallName(i) == "LoadTexture");
+        Require(forward.Previous.OpCode.Code == Code.Ldarg_2 &&
+            HasCall(RunTranspiler(lazy, "ObserveTextureRequest", CreateInstructions(textureMoveNext)), "ObserveTextureError", 1),
+            "Native texture error callback forwarding or observation changed.");
         var preloadCalls = gameModule.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasBody)
             .SelectMany(m => m.Body.Instructions.Where(i => i.Operand is MethodReference call && call.FullName == nativeLoad.FullName)
                 .Select(i => new { Method = m, Instruction = i })).ToArray();
