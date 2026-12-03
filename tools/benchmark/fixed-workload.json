@@ -1,0 +1,335 @@
+{
+  "SchemaVersion": 1,
+  "SourceAudit": "2026-12-03",
+  "Sources": {
+    "DLC": "<GameRoot>\\dlc",
+    "Assets": "<Desktop>\\Для ДнД\\Общий банк\\assets"
+  },
+  "SelectionPolicy": "fixed-no-substitution",
+  "Catalog": {
+    "Source": "DLC",
+    "ExpectedDiskVideoCount": 675,
+    "ExpectedDiskImageCount": 122,
+    "UseRegisteredObjects": true,
+    "ScrollTargetIds": [
+      "lightning",
+      "dragon-purple",
+      "crows"
+    ],
+    "RequireActualVisibilityAndRegeneration": true
+  },
+  "Phases": [
+    {
+      "Id": "animated-scene",
+      "AssetIds": [
+        "background",
+        "weather",
+        "dragon-purple",
+        "dragon-red",
+        "lightning",
+        "fire-trap",
+        "energy-ray",
+        "crows",
+        "tile",
+        "ship",
+        "leviathan"
+      ],
+      "SteadySeconds": 60,
+      "ExpectedActiveVideos": 8,
+      "ExpectedImageProps": 3
+    },
+    {
+      "Id": "static-scene",
+      "AssetIds": [
+        "static-background",
+        "ship",
+        "leviathan"
+      ],
+      "SteadySeconds": 60,
+      "ExpectedActiveVideos": 0,
+      "ExpectedImageProps": 2
+    },
+    {
+      "Id": "webp-compatibility",
+      "AssetIds": [
+        "webp"
+      ],
+      "Mode": "separate-format-check",
+      "RequiredForCoreComparison": false,
+      "IfUnsupported": "record-unsupported-no-conversion-no-substitution"
+    }
+  ],
+  "Assets": [
+    {
+      "Id": "background",
+      "Source": "DLC",
+      "RelativePath": "1695440\\Default - Backgrounds\\FROZEN_GRIDS_1_gridless.m4v",
+      "Role": "background",
+      "ExpectedBytes": 104915000,
+      "Width": 3840,
+      "Height": 2160,
+      "Codec": "h264",
+      "Alpha": "not-declared",
+      "FPS": 30,
+      "DurationSeconds": 33.7,
+      "BitrateBitsPerSecond": 24171944,
+      "RGBA32FrameMiB": 31.6406,
+      "RGBA32WithFullMipChainMiB": 42.1875,
+      "MegapixelsPerSecond": 248.832
+    },
+    {
+      "Id": "weather",
+      "Source": "DLC",
+      "RelativePath": "1695440\\Default - Weather Presets (Ctrl+Alt+Drag)\\ADD_BLOOD_RAIN.mp4",
+      "Role": "weather-add",
+      "ExpectedBytes": 132896710,
+      "Width": 1920,
+      "Height": 1080,
+      "Codec": "h264",
+      "Alpha": "not-declared",
+      "FPS": 30,
+      "DurationSeconds": 23.6,
+      "BitrateBitsPerSecond": 45048249,
+      "RGBA32FrameMiB": 7.9102,
+      "RGBA32WithFullMipChainMiB": 10.5469,
+      "MegapixelsPerSecond": 62.208
+    },
+    {
+      "Id": "dragon-purple",
+      "Source": "DLC",
+      "RelativePath": "1695440\\Default - Tokens\\dragons\\Dragon_Purple_1_FLY_ANIMATED_TOKEN_2200x1600_VP8.webm",
+      "Role": "video-prop",
+      "ExpectedBytes": 12519828,
+      "Width": 2200,
+      "Height": 1600,
+      "Codec": "vp8",
+      "Alpha": "declared",
+      "FPS": 30,
+      "DurationSeconds": 3,
+      "BitrateBitsPerSecond": 33386208,
+      "RGBA32FrameMiB": 13.4277,
+      "RGBA32WithFullMipChainMiB": 17.9036,
+      "MegapixelsPerSecond": 105.6,
+      "PositionNormalized": [
+        0.24,
+        0.72
+      ],
+      "WidthFractionOfMap": 0.25
+    },
+    {
+      "Id": "dragon-red",
+      "Source": "DLC",
+      "RelativePath": "1695440\\Default - Tokens\\dragons\\Dragon_Red_Burning_FLY_ANIMATED_TOKEN_2200x1600_VP8.webm",
+      "Role": "video-prop",
+      "ExpectedBytes": 11998142,
+      "Width": 2200,
+      "Height": 1600,
+      "Codec": "vp8",
+      "Alpha": "declared",
+      "FPS": 30,
+      "DurationSeconds": 3,
+      "BitrateBitsPerSecond": 31995045,
+      "RGBA32FrameMiB": 13.4277,
+      "RGBA32WithFullMipChainMiB": 17.9036,
+      "MegapixelsPerSecond": 105.6,
+      "PositionNormalized": [
+        0.75,
+        0.72
+      ],
+      "WidthFractionOfMap": 0.25
+    },
+    {
+      "Id": "lightning",
+      "Source": "DLC",
+      "RelativePath": "1695440\\04 — Заклинания — 3-й уровень\\Призыв молнии — жёлтый.webm",
+      "Role": "video-prop",
+      "ExpectedBytes": 3215119,
+      "Width": 2400,
+      "Height": 2400,
+      "Codec": "vp8",
+      "Alpha": "declared",
+      "FPS": 30,
+      "DurationSeconds": 4,
+      "BitrateBitsPerSecond": 6430238,
+      "RGBA32FrameMiB": 21.9727,
+      "RGBA32WithFullMipChainMiB": 29.2969,
+      "MegapixelsPerSecond": 172.8,
+      "PositionNormalized": [
+        0.5,
+        0.5
+      ],
+      "WidthFractionOfMap": 0.28
+    },
+    {
+      "Id": "fire-trap",
+      "Source": "DLC",
+      "RelativePath": "1695440\\11 — Ловушки и опасности\\Двойная огненная ловушка — оранжевый.webm",
+      "Role": "video-prop",
+      "ExpectedBytes": 4340277,
+      "Width": 1400,
+      "Height": 1400,
+      "Codec": "vp8",
+      "Alpha": "declared",
+      "FPS": 30,
+      "DurationSeconds": 5,
+      "BitrateBitsPerSecond": 6944443,
+      "RGBA32FrameMiB": 7.4768,
+      "RGBA32WithFullMipChainMiB": 9.9691,
+      "MegapixelsPerSecond": 58.8,
+      "PositionNormalized": [
+        0.25,
+        0.25
+      ],
+      "WidthFractionOfMap": 0.2
+    },
+    {
+      "Id": "energy-ray",
+      "Source": "DLC",
+      "RelativePath": "1695440\\15 — Магические эффекты\\Энергетический луч — длинный, тёмно-фиолетово-красный.webm",
+      "Role": "video-prop",
+      "ExpectedBytes": 3554114,
+      "Width": 4000,
+      "Height": 400,
+      "Codec": "vp8",
+      "Alpha": "declared",
+      "FPS": 30,
+      "DurationSeconds": 3,
+      "BitrateBitsPerSecond": 9477637,
+      "RGBA32FrameMiB": 6.1035,
+      "RGBA32WithFullMipChainMiB": 8.138,
+      "MegapixelsPerSecond": 48,
+      "PositionNormalized": [
+        0.5,
+        0.8
+      ],
+      "WidthFractionOfMap": 0.6
+    },
+    {
+      "Id": "crows",
+      "Source": "DLC",
+      "RelativePath": "1695440\\Default - Webm effects\\animals\\DynamicDungeon_Circling_Crows_v1.webm",
+      "Role": "video-prop",
+      "ExpectedBytes": 14864974,
+      "Width": 1920,
+      "Height": 1080,
+      "Codec": "vp8",
+      "Alpha": "declared",
+      "FPS": 30,
+      "DurationSeconds": 16.666,
+      "BitrateBitsPerSecond": 7135472,
+      "RGBA32FrameMiB": 7.9102,
+      "RGBA32WithFullMipChainMiB": 10.5469,
+      "MegapixelsPerSecond": 62.208,
+      "PositionNormalized": [
+        0.5,
+        0.5
+      ],
+      "WidthFractionOfMap": 1
+    },
+    {
+      "Id": "tile",
+      "Source": "DLC",
+      "RelativePath": "1695440\\Default - Modular Dungeon Tiles\\Room_8x8_v2.png",
+      "Role": "image-prop",
+      "ExpectedBytes": 488051,
+      "Width": 555,
+      "Height": 552,
+      "Codec": "png",
+      "Alpha": "declared",
+      "FPS": null,
+      "DurationSeconds": null,
+      "BitrateBitsPerSecond": null,
+      "RGBA32FrameMiB": 1.1687,
+      "RGBA32WithFullMipChainMiB": 1.5582,
+      "MegapixelsPerSecond": null,
+      "PositionNormalized": [
+        0.75,
+        0.25
+      ],
+      "WidthFractionOfMap": 0.18
+    },
+    {
+      "Id": "ship",
+      "Source": "Assets",
+      "RelativePath": "#Транспорт-20261201T183023Z-1-001\\#Транспорт\\корабли\\Provenir_Tile_20x46.png",
+      "Role": "image-prop",
+      "ExpectedBytes": 4631949,
+      "Width": 2800,
+      "Height": 6440,
+      "Codec": "png",
+      "Alpha": "declared",
+      "FPS": null,
+      "DurationSeconds": null,
+      "BitrateBitsPerSecond": null,
+      "RGBA32FrameMiB": 68.7866,
+      "RGBA32WithFullMipChainMiB": 91.7155,
+      "MegapixelsPerSecond": null,
+      "PositionNormalized": [
+        0.12,
+        0.5
+      ],
+      "WidthFractionOfMap": 0.16
+    },
+    {
+      "Id": "leviathan",
+      "Source": "Assets",
+      "RelativePath": "#Транспорт-20261201T183023Z-1-001\\#Транспорт\\Левиафаны\\Megalodon-Warship-Red-Cresting.png",
+      "Role": "image-prop",
+      "ExpectedBytes": 2909035,
+      "Width": 3500,
+      "Height": 5102,
+      "Codec": "png",
+      "Alpha": "declared",
+      "FPS": null,
+      "DurationSeconds": null,
+      "BitrateBitsPerSecond": null,
+      "RGBA32FrameMiB": 68.119,
+      "RGBA32WithFullMipChainMiB": 90.8254,
+      "MegapixelsPerSecond": null,
+      "PositionNormalized": [
+        0.88,
+        0.5
+      ],
+      "WidthFractionOfMap": 0.16
+    },
+    {
+      "Id": "static-background",
+      "Source": "DLC",
+      "RelativePath": "1695440\\Default - Backgrounds\\BLACK_BG.jpg",
+      "Role": "background",
+      "ExpectedBytes": 982912,
+      "Width": 7680,
+      "Height": 4320,
+      "Codec": "mjpeg",
+      "Alpha": "not-declared",
+      "FPS": null,
+      "DurationSeconds": null,
+      "BitrateBitsPerSecond": 196582400,
+      "RGBA32FrameMiB": 126.5625,
+      "RGBA32WithFullMipChainMiB": 168.75,
+      "MegapixelsPerSecond": null
+    },
+    {
+      "Id": "webp",
+      "Source": "Assets",
+      "RelativePath": "#Транспорт-20261201T183023Z-1-001\\#Транспорт\\корабли\\TC_Airship 04 Quarter Deck Clean 17x23_result.webp",
+      "Role": "image-prop",
+      "ExpectedBytes": 12522464,
+      "Width": 4352,
+      "Height": 5888,
+      "Codec": "webp",
+      "Alpha": "declared",
+      "FPS": null,
+      "DurationSeconds": null,
+      "BitrateBitsPerSecond": null,
+      "RGBA32FrameMiB": 97.75,
+      "RGBA32WithFullMipChainMiB": 130.3333,
+      "MegapixelsPerSecond": null,
+      "PositionNormalized": [
+        0.5,
+        0.5
+      ],
+      "WidthFractionOfMap": 0.35
+    }
+  ]
+}
