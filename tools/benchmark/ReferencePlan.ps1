@@ -44,7 +44,7 @@ function Read-DDReferencePlan([string]$Package,$Installation) {
         $x = 0.5; $y = 0.5; $fraction = 0.0
         if ($asset.PositionNormalized) { $x = [double]$asset.PositionNormalized[0]; $y = [double]$asset.PositionNormalized[1]; $fraction = [double]$asset.WidthFractionOfMap }
         @($asset.Id,$asset.Role,$asset.Source,[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($file)),[string]$asset.Width,[string]$asset.Height,
-            $x.ToString($culture),$y.ToString($culture),$fraction.ToString($culture)) -join [char]9
+            $x.ToString($culture),$y.ToString($culture),$fraction.ToString($culture),[string]$asset.ExpectedBytes,[string]$entry.SHA256) -join [char]9
     })
     [pscustomobject]@{ Root = $root; ManifestPath = $manifestPath; ManifestSHA256 = Get-DDHash $manifestPath; Lines = $lines }
 }

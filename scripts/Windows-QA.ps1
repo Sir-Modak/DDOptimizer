@@ -103,7 +103,7 @@ try {
     }
     $trialMessage = 'QA automatic trial: ' + $execution.Status + ' ' + $measurement + ' ' + $execution.FailureStage
     foreach ($step in @($execution.Steps)) {
-        if ($step.Step -cmatch '^[a-zA-Z0-9-]+$' -and $step.Result -cmatch '^[a-zA-Z0-9-]+$') {
+        if ($step.Step -cmatch '^[a-zA-Z0-9-]+$' -and ($step.Result -cmatch '^[a-zA-Z0-9-]+$' -or ($step.Step -eq 'reference-stack' -and $step.Result -cmatch '^[a-zA-Z0-9_.|+<>]{1,1000}$'))) {
             Write-Output ('Trial ' + $step.Step + ' ' + $step.Result)
         }
     }

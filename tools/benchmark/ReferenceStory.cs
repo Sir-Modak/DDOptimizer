@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using DynamicDungeons.Campaigns;
 using DynamicDungeons.FileHandling;
@@ -22,28 +23,42 @@ internal sealed partial class EditorScenario
 {
     private sealed class ReferenceAsset
     {
-        public string Id, Role, Source, Path;
+        public string Id, Role, Source, Path, SHA256;
+        public long Bytes;
         public int Width, Height;
         public float X, Y, Fraction;
     }
+
+    // Native serialization can rewrite a selected media path. Keep the identity
+    // of each prop in the owned story, and validate content after native reload.
+    private sealed class ReferenceSnapshot
+    {
+        public readonly Dictionary<string, int> PropIds = new Dictionary<string, int>();
+    }
+
+    private readonly Dictionary<string, ReferenceSnapshot> referenceSnapshots =
+        new Dictionary<string, ReferenceSnapshot>(StringComparer.Ordinal);
 
     private ReferenceAsset[] ReadReferencePlan()
     {
         var entries = File.ReadAllLines(Path.Combine(root, "reference-plan"), Encoding.UTF8).Select(line =>
         {
             string[] a = line.Split('\t');
-            if (a.Length != 9) throw new InvalidDataException("reference-plan-columns");
+            if (a.Length != 11) throw new InvalidDataException("reference-plan-columns");
             return new ReferenceAsset
             {
                 Id = a[0], Role = a[1], Source = a[2],
                 Path = Encoding.UTF8.GetString(Convert.FromBase64String(a[3])),
                 Width = int.Parse(a[4], CultureInfo.InvariantCulture), Height = int.Parse(a[5], CultureInfo.InvariantCulture),
                 X = float.Parse(a[6], CultureInfo.InvariantCulture), Y = float.Parse(a[7], CultureInfo.InvariantCulture),
-                Fraction = float.Parse(a[8], CultureInfo.InvariantCulture)
+                Fraction = float.Parse(a[8], CultureInfo.InvariantCulture),
+                Bytes = long.Parse(a[9], CultureInfo.InvariantCulture), SHA256 = a[10]
             };
         }).ToArray();
         if (entries.Length != 13 || entries.Select(x => x.Id).Distinct().Count() != 13 ||
-            entries.Any(x => !File.Exists(x.Path) || x.Width < 1 || x.Height < 1))
+            entries.Any(x => !File.Exists(x.Path) || x.Width < 1 || x.Height < 1 || x.Bytes <= 0 ||
+                new FileInfo(x.Path).Length != x.Bytes || x.SHA256.Length != 64 ||
+                x.SHA256.Any(c => !Uri.IsHexDigit(c))))
             throw new InvalidDataException("reference-plan-invalid");
         return entries;
     }
@@ -57,6 +72,106 @@ internal sealed partial class EditorScenario
 
     private static Prop[] MatchingProps(ReferenceAsset asset) =>
         Find<Prop>().Where(p => p != null && SameAsset(p.MainAsset, asset)).ToArray();
+
+    private void VerifyReferenceContent(Prop prop, ReferenceAsset expected, string phase)
+    {
+        stage = "reference-" + phase + "-content-" + expected.Id;
+        var asset = prop.MainAsset;
+        if (asset == null || string.IsNullOrEmpty(asset.Path))
+            throw new InvalidOperationException("reference-unbound-asset");
+        bool video = expected.Role == "video-prop" || expected.Role == "weather-add" || expected.Id == "background";
+        if (video ? !(asset is LoadedVideoUrl) : !(asset is LoadedSprite))
+        {
+            stage += "-type";
+            throw new InvalidOperationException("reference-content-type");
+        }
+        // Only read the resource bound to an expected prop in our own campaign.
+        // Do not inspect unrelated files, follow network paths or export paths.
+        string path = Path.GetFullPath(asset.Path);
+        if (!Path.IsPathRooted(asset.Path) || path.StartsWith(@"\\", StringComparison.Ordinal))
+        {
+            stage += "-path";
+            throw new InvalidOperationException("reference-content-path");
+        }
+        var file = new FileInfo(path);
+        if (!file.Exists || file.Length != expected.Bytes)
+        {
+            stage += "-length";
+            throw new InvalidOperationException("reference-content-length");
+        }
+        using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        using (var sha = SHA256.Create())
+        {
+            string hash = BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "");
+            if (!string.Equals(hash, expected.SHA256, StringComparison.OrdinalIgnoreCase))
+            {
+                stage += "-hash";
+                throw new InvalidOperationException("reference-content-hash");
+            }
+        }
+        ReferenceEvidence(phase + "-" + expected.Id + "-content",
+            SameAsset(asset, expected) ? "original-path-sha256-verified" : "native-resolved-path-sha256-verified");
+    }
+
+    private void ReferenceEvidence(string key, string value)
+    {
+        // Only fixed asset IDs, stages and non-personal status codes.
+        File.AppendAllText(Path.Combine(root, "reference-evidence"), key + "=" + value + "\n", Encoding.UTF8);
+    }
+
+    private void VerifyStoredReference(SaveFileStorage storage, string uid, ReferenceAsset[] assets)
+    {
+        string scene = assets.Single(a => a.Role == "background").Id;
+        stage = "reference-readback-" + scene;
+        if (!OwnsCampaign(storage) || !referenceSnapshots.TryGetValue(scene, out var snapshot))
+            throw new InvalidOperationException("reference-readback-ownership");
+        // Use the native deserializer, including its asset reference resolution.
+        // No hand-written archive format, no changes to the saved story.
+        StoryData data = storage.LoadStoryData(uid);
+        if (data == null || data.UID != uid || data.backgroundProp == null ||
+            data.backgroundProp.propData == null || data.props == null || data.props.Length != assets.Length - 1)
+        {
+            stage += "-structure";
+            throw new InvalidOperationException("reference-readback-structure");
+        }
+        foreach (var a in assets)
+        {
+            stage = "reference-readback-" + scene + "-" + a.Id;
+            PropData[] matches = a.Role == "background" ? new[] { data.backgroundProp.propData } :
+                data.props.Where(x => x != null && x.propId == snapshot.PropIds[a.Id]).ToArray();
+            if (matches.Length != 1 || matches[0].propId != snapshot.PropIds[a.Id])
+            {
+                stage += "-id";
+                throw new InvalidOperationException("reference-readback-id");
+            }
+            var item = matches[0];
+            bool video = a.Role == "video-prop" || a.Role == "weather-add" || a.Id == "background";
+            if (video)
+            {
+                var v = item as PropVideoData;
+                if (v == null || string.IsNullOrEmpty(v.pathToVideo) || !v.autoPlay || !v.loop || !v.mute)
+                {
+                    stage += "-video";
+                    throw new InvalidOperationException("reference-readback-video");
+                }
+            }
+            else
+            {
+                var image = item as PropSpriteData;
+                if (image == null || string.IsNullOrEmpty(image.pathToImage))
+                {
+                    stage += "-image";
+                    throw new InvalidOperationException("reference-readback-image");
+                }
+            }
+            if (a.Role == "weather-add" && !item.isOverlay)
+            {
+                stage += "-overlay";
+                throw new InvalidOperationException("reference-readback-overlay");
+            }
+        }
+        ReferenceEvidence("readback-" + scene, "native-structure-and-ids-verified");
+    }
 
     private static object Property(object target, string name) =>
         target.GetType().GetProperty(name, Members)?.GetValue(target, null) ??
@@ -127,7 +242,7 @@ internal sealed partial class EditorScenario
         throw new InvalidOperationException("native-additive-mode-not-confirmed");
     }
 
-    private IEnumerable ReferenceHeader(SaveFileStorage storage, int index)
+    private IEnumerable ReferenceHeader(SaveFileStorage storage, int index, string savedUid = null, ReferenceAsset[] savedAssets = null)
     {
         foreach (var frame in Wait("reference-campaign", () => OwnsCampaign(storage) &&
             Find<DDSceneManager>().Any(x => x.IsCurrentSceneCampaign) && Find<StoryHeaderUI>().Length >= 2 &&
@@ -135,6 +250,7 @@ internal sealed partial class EditorScenario
         var headers = Find<StoryHeaderUI>().OrderBy(x => x.IdInStoryMatrix.y).ThenBy(x => x.IdInStoryMatrix.x).ToArray();
         if (headers.Length < 2 || headers[0].IdInStoryMatrix == headers[1].IdInStoryMatrix)
             throw new InvalidOperationException("reference-header-matrix");
+        if (savedUid != null) VerifyStoredReference(storage, savedUid, savedAssets);
         stage = "reference-header-click-" + index;
         headers[index].OnPointerClick(new PointerEventData(EventSystem.current) { pointerId = -1 });
         foreach (var frame in Wait("reference-story", () => OwnsCampaign(storage) &&
@@ -269,26 +385,85 @@ internal sealed partial class EditorScenario
         }
         // Index image is cosmetic; save the native scene first, then let the ordinary
         // transition and close paths update campaign metadata. Reopening remains mandatory.
+        // Capture live-to-serialized IDs before SaveStoryData rewrites paths.
+        var snapshot = new ReferenceSnapshot();
+        foreach (var a in assets)
+            snapshot.PropIds.Add(a.Id, MatchingProps(a).Single().PropId);
+        if (assets.Where(x => x.Role != "background").Select(x => snapshot.PropIds[x.Id]).Distinct().Count() != assets.Length - 1)
+            throw new InvalidOperationException("reference-snapshot-duplicate-id");
         stage = "reference-native-save";
         if (!storage.SaveStoryData(data, false)) throw new InvalidOperationException("reference-native-save-failed");
+        referenceSnapshots.Add(mapAsset.Id, snapshot);
+        ReferenceEvidence("save-" + mapAsset.Id, "native-save-verified");
     }
 
     private IEnumerable ConfirmReference(SaveFileStorage storage, ReferenceAsset[] assets, bool configure)
     {
         var background = Find<StoryBackgroundManager>().Single();
         var mapAsset = assets.Single(x => x.Role == "background");
-        if (!OwnsCampaign(storage) || !background.HasBackground || !SameAsset(background.BackgroundProp.MainAsset, mapAsset))
-            throw new InvalidOperationException("reference-background-unverified");
+        string phase = (configure ? "create-" : "reopen-") + mapAsset.Id;
+        stage = "reference-" + phase + "-ownership";
+        if (!OwnsCampaign(storage))
+            throw new InvalidOperationException("reference-foreign-campaign");
+
+        // Native Story.FromDataClass builds the background and calls LoadAsset.
+        // DDSceneManager's transition flag is not an asset-completion barrier.
+        // Separate structural readiness, resource binding and verified content.
+        foreach (var frame in Wait("reference-" + phase + "-background-object",
+            () => background != null && background.HasBackground && background.BackgroundProp != null, 60f))
+            yield return frame;
+        Prop map = background.BackgroundProp;
+        foreach (var frame in Wait("reference-" + phase + "-background-binding",
+            () => map != null && map.MainAsset != null && !string.IsNullOrEmpty(map.MainAsset.Path), 60f))
+            yield return frame;
+        if (!configure && map.PropId != referenceSnapshots[mapAsset.Id].PropIds[mapAsset.Id])
+        {
+            stage = "reference-" + phase + "-background-id";
+            throw new InvalidOperationException("reference-background-id");
+        }
+        if (configure && !SameAsset(map.MainAsset, mapAsset))
+        {
+            stage = "reference-" + phase + "-background-source";
+            throw new InvalidOperationException("reference-background-source");
+        }
+
         var videos = new Dictionary<Prop, double>();
         foreach (var a in assets)
         {
-            stage = "reference-confirm-" + a.Id;
-            foreach (var frame in Wait(stage, () => MatchingProps(a).Length == 1, 60f)) yield return frame;
-            var prop = MatchingProps(a).Single();
+            Prop prop;
+            if (a.Role == "background") prop = map;
+            else if (configure)
+            {
+                foreach (var frame in Wait("reference-" + phase + "-prop-" + a.Id,
+                    () => MatchingProps(a).Length == 1, 60f)) yield return frame;
+                prop = MatchingProps(a).Single();
+            }
+            else
+            {
+                int propId = referenceSnapshots[mapAsset.Id].PropIds[a.Id];
+                Func<Prop[]> find = () => Find<Prop>().Where(p => p != null && p != map && p.PropId == propId).ToArray();
+                foreach (var frame in Wait("reference-" + phase + "-prop-object-" + a.Id,
+                    () => find().Length == 1, 60f)) yield return frame;
+                prop = find().Single();
+            }
+            foreach (var frame in Wait("reference-" + phase + "-asset-binding-" + a.Id,
+                () => prop != null && prop.MainAsset != null && !string.IsNullOrEmpty(prop.MainAsset.Path), 60f))
+                yield return frame;
+            if (!OwnsCampaign(storage)) throw new InvalidOperationException("reference-foreign-campaign");
+            VerifyReferenceContent(prop, a, phase);
+            stage = "reference-" + phase + "-properties-" + a.Id;
             if (a.Role == "weather-add" && !prop.IsOverlay.Value) throw new InvalidOperationException("reference-overlay-unverified");
             bool isVideo = a.Role == "video-prop" || a.Role == "weather-add" || a.Id == "background";
-            if (!isVideo) continue;
-            foreach (var frame in Wait(stage, () => VideoReadyFor(prop, a), 90f)) yield return frame;
+            if (!isVideo)
+            {
+                // A bound LoadedSprite alone does not establish a rendered image.
+                foreach (var frame in Wait("reference-" + phase + "-sprite-" + a.Id,
+                    () => prop is PropSprite sprite && sprite.Sprite != null && sprite.Sprite.texture != null &&
+                        sprite.Sprite.texture.width > 0 && sprite.Sprite.texture.height > 0, 60f)) yield return frame;
+                continue;
+            }
+            foreach (var frame in Wait("reference-" + phase + "-video-" + a.Id,
+                () => VideoReadyFor(prop, a), 90f)) yield return frame;
             if (configure)
             {
                 SetReactive(prop, "Autoplay", true);
@@ -307,6 +482,7 @@ internal sealed partial class EditorScenario
             return advanced.Count == videos.Count;
         }, 12f)) yield return frame;
         if (videos.Count != (mapAsset.Id == "background" ? 8 : 0)) throw new InvalidOperationException("reference-video-count");
+        ReferenceEvidence(phase, "verified-videos-" + videos.Count + "-assets-" + assets.Length);
     }
 
     private IEnumerator RunReference()
@@ -352,11 +528,11 @@ internal sealed partial class EditorScenario
             if (storage.IsSaveFileOpen || !File.Exists(CampaignPath)) throw new InvalidOperationException("reference-close-failed");
             stage = "reference-reopen";
             storage.OpenSaveFile(CampaignPath, null, null);
-            foreach (var frame in ReferenceHeader(storage, 0)) yield return frame;
+            foreach (var frame in ReferenceHeader(storage, 0, first, animated)) yield return frame;
             if (Find<Story>().Single().UID != first) throw new InvalidOperationException("reference-animated-uid");
             foreach (var frame in ConfirmReference(storage, animated, false)) yield return frame;
             foreach (var frame in ReturnReference(storage)) yield return frame;
-            foreach (var frame in ReferenceHeader(storage, 1)) yield return frame;
+            foreach (var frame in ReferenceHeader(storage, 1, second, still)) yield return frame;
             if (Find<Story>().Single().UID != second) throw new InvalidOperationException("reference-static-uid");
             foreach (var frame in ConfirmReference(storage, still, false)) yield return frame;
             foreach (var frame in ReturnReference(storage)) yield return frame;

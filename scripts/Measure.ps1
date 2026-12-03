@@ -434,6 +434,15 @@ try {
             Trace-DD 'rollback' 'verified'
         }
         $rollbackStage = 'temporary-fixture'
+        if ($PrepareReference -and $arm) {
+            $evidencePath = Join-Path $arm 'reference-evidence'
+            if (Test-Path -LiteralPath $evidencePath -PathType Leaf) {
+                $lines = @(Get-Content -LiteralPath $evidencePath -Encoding UTF8)
+                if ($lines.Count -le 100 -and @($lines | Where-Object { $_ -cnotmatch '^[a-z0-9-]{1,100}=[a-z0-9-]{1,100}$' }).Count -eq 0) {
+                    [IO.File]::WriteAllLines((Join-Path $output 'reference-evidence.txt'), [string[]]$lines, [Text.UTF8Encoding]::new($false))
+                }
+            }
+        }
         if ($arm) { Remove-DDOwnedTree $arm }
         $rollbackStage = $null
         if ($PrepareReference -and $status -eq 'reference-prepared' -and -not $failure) {
