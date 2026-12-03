@@ -76,7 +76,7 @@ try {
     $first = $reports[0]
     $automated = $first.Control -eq 'same-loader-and-harness'
     $catalogRun = $automated -and $first.Scenario -eq 'catalog'
-    if ($catalogRun -and $first.Workload.Scope -notin @('startup-only','catalog-scroll')) { throw 'Incomplete catalog workload.' }
+    if ($catalogRun -and $first.Workload.Scope -ne 'catalog-scroll') { throw 'Incomplete catalog workload.' }
     if ($automated -and (-not $Pair -or $first.ScenarioSHA256 -cnotmatch '^[A-F0-9]{64}$' -or
         $first.Workload.MediaSHA256 -cnotmatch '^[A-F0-9]{64}$' -or $first.Workload.SameInBothArms -ne 'manifest-verified')) {
         throw 'Missing verified common harness or workload.'

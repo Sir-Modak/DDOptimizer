@@ -274,7 +274,7 @@ try {
             }
             if (Test-Path -LiteralPath $scopePath) {
                 $scopeValue = [IO.File]::ReadAllText($scopePath)
-                if ($scopeValue -in @('startup-only', 'catalog-scroll')) { $scope = $scopeValue }
+                if ($scopeValue -eq 'catalog-scroll') { $scope = $scopeValue }
             }
             if ($scope -eq 'catalog-scroll') {
                 $viewportPath = Join-Path $AutomationDirectory 'catalog-viewport'
@@ -298,7 +298,7 @@ try {
                 }
             }
             if ($startupEnd -le $processStart -or $MediaHash -cnotmatch '^[A-F0-9]{64}$' -or
-                $display.Count -ne 3 -or $scope -eq 'unknown' -or $null -eq $focus) { $issues.Add('scenario-boundaries-invalid') }
+                $display.Count -ne 3 -or $scope -ne 'catalog-scroll' -or $null -eq $focus) { $issues.Add('scenario-boundaries-invalid') }
         } else {
             $firstFramePath = Join-Path $AutomationDirectory 'first-frame-evidence'
             if ((Test-Path -LiteralPath $firstFramePath) -and [IO.File]::ReadAllText($firstFramePath) -eq 'generated-placeholder') {
@@ -348,8 +348,8 @@ try {
         $importSamples = @($full | Where-Object { (Parse-DDUtc $_.Utc) -le $confirmed })
     }
     $catalogWindows = [ordered]@{}
-    if ($catalogRun -and $scope -eq 'catalog-scroll' -and $steps.Contains('catalog-start')) {
-        $firstCatalog = Parse-DDUtc $steps['catalog-start']
+    if ($catalogRun -and $scope -eq 'catalog-scroll' -and $steps.Contains('catalog-ready')) {
+        $firstCatalog = Parse-DDUtc $steps['catalog-ready']
         if ($confirmed) {
             $catalogSamples = @($full | Where-Object {
                 $sampleUtc = Parse-DDUtc $_.Utc
@@ -378,6 +378,9 @@ try {
     elseif ($confirmed) { $importEvidence = 'operator-and-process' }
     $offscreenSamples = @((@($catalogWindows['Offscreen1']) + @($catalogWindows['Offscreen2'])) | Where-Object { $_ })
     $returnedSamples = @((@($catalogWindows['Returned1']) + @($catalogWindows['Returned2'])) | Where-Object { $_ })
+    $notTested = if ($catalogRun) { @('import','drag','scene-first-frame','scene-geometry','reimport','alpha','playback') }
+        else { @('scene-alpha-compositing') }
+    if ($catalogRun -and $scope -ne 'catalog-scroll') { $notTested += @('catalog-scroll','thumbnail-eviction','thumbnail-regeneration') }
     $report = [ordered]@{
         Schema = 3; Phase = $Phase; Run = $Run; Scenario = $Scenario; Profile = $Profile; ImportComplete = (-not $catalogRun -and $null -ne $confirmed)
         SteamBuildId = $installation.BuildId; GameSHA256 = $installation.GameHash; Loader = $loader; PluginSHA256 = $pluginHash
@@ -392,7 +395,7 @@ try {
         StartupSeconds = $startupSeconds
         Stability = $stability; ValidationStatus = $status; ValidationIssues = $issues.ToArray(); FeatureValidation = $featureValidation
         ImportEvidence = if ($catalogRun) { 'not-tested' } else { $importEvidence }
-        NotTested = if ($catalogRun) { @('import','drag','scene-first-frame','scene-geometry','reimport','alpha','playback') } else { @('scene-alpha-compositing') }
+        NotTested = $notTested
         OperatorConfirmedUtc = if ($confirmed) { $confirmed.ToString('O') } else { 'unavailable' }
         FullBeginUtc = $fullBegin.ToString('O'); FullSamples = $full.ToArray(); Samples = $samples; Markers = $markers
         ImportSamples = $importSamples

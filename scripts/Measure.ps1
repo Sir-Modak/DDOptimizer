@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param([string]$GameRoot, [string]$BepInExZip, [string]$ResultsDirectory = (Join-Path $PSScriptRoot '..'),
-    [switch]$Full)
+    [switch]$Full, [switch]$RecoverPreviousTrial)
 $scenarioName = if ($Full) { 'auto' } else { 'catalog' }
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Deployment.ps1')
@@ -15,6 +15,8 @@ $owned = $null
 $arm = $null
 $status = 'blocked'
 $failure = $null
+$rollbackStage = $null
+$rollbackReason = $null
 
 function Trace-DD([string]$Step, [string]$Result) {
     $journal.Add([ordered]@{ Utc = [DateTime]::UtcNow.ToString('O'); Step = $Step; Result = $Result })
@@ -35,30 +37,78 @@ function Reset-DDTrialState {
     if (Test-Path -LiteralPath $prefs) { Remove-Item -LiteralPath $prefs -Recurse -Force }
 }
 
-function Find-DDTrialProcess([string]$Token, [datetime]$After) {
-    foreach ($process in @(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue)) {
-        try {
+function Stop-DDTrial([string]$Directory, [string]$Token, [datetime]$After) {
+    $processes = @(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue)
+    try {
+        $claimedId = 0
+        $signal = Join-Path $Directory 'pid'
+        if (Test-Path -LiteralPath $signal -PathType Leaf) {
+            [void][int]::TryParse([IO.File]::ReadAllText($signal), [ref]$claimedId)
+        }
+        foreach ($process in $processes) {
             if ($process.Path -ne $installation.Exe -or $process.SessionId -ne $session -or
                 $process.StartTime.ToUniversalTime() -lt $After) { continue }
-            $command = (Get-CimInstance Win32_Process -Filter ('ProcessId=' + $process.Id)).CommandLine
-            if ($command -match ('(?:^|\s)-ddoptimizer-scenario\s+["]?' + $Token + '(?:["\s]|$)')) { return $process.Id }
-        } finally { $process.Dispose() }
-    }
+            if ($claimedId -ne $process.Id) {
+                try { $command = (Get-CimInstance Win32_Process -Filter ('ProcessId=' + $process.Id)).CommandLine }
+                catch { continue }
+                if ($command -notmatch ('(?:^|\s)-ddoptimizer-scenario\s+["]?' + $Token + '(?:["\s]|$)')) { continue }
+            }
+            [IO.File]::WriteAllText((Join-Path $Directory 'quit'), '')
+            if (-not $process.WaitForExit(10000)) { [void]$process.CloseMainWindow() }
+            if (-not $process.WaitForExit(25000)) { throw 'owned-editor-did-not-exit' }
+        }
+        if (@(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue).Count) {
+            throw 'unowned-editor-present'
+        }
+    } finally { foreach ($process in $processes) { $process.Dispose() } }
 }
 
-function Stop-DDTrial([string]$Directory, [string]$Token, [datetime]$After) {
-    $processId = Find-DDTrialProcess $Token $After
-    if (-not $processId) {
-        if (@(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue).Count) { throw 'Unowned editor must stay open.' }
-        return
+function Repair-DDPreviousTrial {
+    # These hashes belong to the closed e1cc856 incident. Diagnosis never guesses ownership.
+    $previousPlugin = '173757867ED9ADE882F84C05054E374C506913D88EBBC65D2D7D67A3180E0C2E'
+    $previousAdapter = '0999B06F63DA19CD14CF963C2DC946311DEFBD148B0BFF73C9043634A0840ABD'
+    $oldAdapter = Get-DDSafePath $installation.Root 'BepInEx/plugins/DDScenario.dll'
+    $oldJournal = Get-DDSafePath $installation.Root $script:DDJournal
+    $oldPlugin = Get-DDSafePath $installation.Root $script:DDPlugin
+    if (-not (Test-Path -LiteralPath $oldAdapter) -and -not (Test-Path -LiteralPath $oldJournal)) { return }
+    if (-not (Test-Path -LiteralPath $oldJournal -PathType Leaf)) { throw 'previous-journal-missing' }
+    $record = Read-DDJournal $installation.Root
+    if ($record.PluginSHA256 -cne $previousPlugin) { throw 'previous-journal-not-owned' }
+    if ((Test-Path -LiteralPath $oldPlugin) -and (Get-DDHash $oldPlugin) -cne $previousPlugin) { throw 'previous-plugin-changed' }
+    $adapterPresent = Test-Path -LiteralPath $oldAdapter -PathType Leaf
+    if ($adapterPresent -and (Get-DDHash $oldAdapter) -cne $previousAdapter) { throw 'previous-adapter-changed' }
+
+    $from = [DateTimeOffset]::Parse('2026-12-03T11:03:02Z').UtcDateTime
+    $to = [DateTimeOffset]::Parse('2026-12-03T11:05:12Z').UtcDateTime
+    $arms = @(foreach ($dir in Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Directory -Filter 'ddoptimizer-ab-*') {
+        if ($dir.Name -cnotmatch '^ddoptimizer-ab-([a-f0-9]{32})$' -or
+            ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+        $token = $dir.Name.Substring('ddoptimizer-ab-'.Length)
+        $permit = Get-DDSafePath $dir.FullName 'permit'
+        $launch = Get-DDSafePath $dir.FullName 'launch'
+        if (-not (Test-Path -LiteralPath $permit -PathType Leaf) -or [IO.File]::ReadAllText($permit) -cne 'catalog' -or
+            -not (Test-Path -LiteralPath $launch -PathType Leaf)) { continue }
+        $started = [DateTimeOffset]::Parse([IO.File]::ReadAllText($launch)).UtcDateTime
+        if ($started -ge $from -and $started -le $to) {
+            @{ Directory = $dir.FullName; Token = $token; After = $started }
+        }
+    })
+    if (-not $adapterPresent -and -not $arms.Count) { throw 'previous-ownership-unconfirmed' }
+    if (@(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue).Count) {
+        if ($arms.Count -ne 1) { throw 'previous-editor-ownership-unconfirmed' }
+        $oldArm = $arms[0]
+        Stop-DDTrial @oldArm
     }
-    $process = Get-Process -Id $processId -ErrorAction SilentlyContinue
-    if (-not $process) { return }
-    try {
-        [IO.File]::WriteAllText((Join-Path $Directory 'quit'), '')
-        if (-not $process.WaitForExit(3000)) { [void]$process.CloseMainWindow() }
-        if (-not $process.WaitForExit(20000)) { throw 'Owned editor did not close normally.' }
-    } finally { $process.Dispose() }
+    Assert-DDEditorClosed $installation.Root
+    if ($adapterPresent) { Remove-Item -LiteralPath $oldAdapter -Force }
+    & (Join-Path $PSScriptRoot 'Uninstall.ps1') -GameRoot $installation.Root
+    $expectedLoader = if ($record.OwnsLoader) { 'Absent' } else { 'Pinned' }
+    if ((Test-Path -LiteralPath $oldJournal) -or (Test-Path -LiteralPath $oldPlugin) -or
+        (Test-Path -LiteralPath $oldAdapter) -or (Get-DDLoaderState $installation.Root) -ne $expectedLoader) {
+        throw 'previous-installation-not-clean'
+    }
+    foreach ($oldArm in $arms) { Remove-DDOwnedTree $oldArm.Directory }
+    Trace-DD 'previous-rollback' 'verified'
 }
 
 function New-DDTrialMedia([string]$Directory) {
@@ -89,6 +139,12 @@ try {
     if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'The test must run non-elevated.' }
     $stage = 'clean-installation'
     $installation = Find-DDInstallation $GameRoot
+    $session = (Get-Process -Id $PID).SessionId
+    if ($RecoverPreviousTrial) {
+        $stage = 'previous-rollback'
+        Repair-DDPreviousTrial
+        $stage = 'clean-installation'
+    }
     Assert-DDEditorClosed $installation.Root
     $originalLoader = Get-DDLoaderState $installation.Root
     if (@(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue).Count -or
@@ -144,10 +200,8 @@ try {
     $adapter = Join-Path $package 'tools/benchmark/DDScenario.dll'
     $proof = Get-Content -LiteralPath (Join-Path $package 'tools/benchmark/scenario.json') -Raw | ConvertFrom-Json
     if ((Get-DDHash $adapter) -cne $proof.ScenarioSHA256) { throw 'Scenario hash mismatch.' }
-    if ($Full) {
-        foreach ($name in @('alpha.png','alpha.webm','video.mp4')) {
-            if ((Get-DDHash (Join-Path $fixtures $name)) -cne $proof.Media.$name) { throw 'Fixture hash mismatch.' }
-        }
+    foreach ($name in @('alpha.png','alpha.webm','video.mp4')) {
+        if ((Get-DDHash (Join-Path $fixtures $name)) -cne $proof.Media.$name) { throw 'Fixture hash mismatch.' }
     }
     $manifestKey = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
 
@@ -176,8 +230,11 @@ try {
         [void][IO.Directory]::CreateDirectory($arm)
         $params = @{ GameRoot = $installation.Root; Run = 1; Scenario = $scenarioName; Profile = 'Thumbnail'; VSync = 1; TargetFPS = -1
             OutputDirectory = $output; AutomationDirectory = $arm; ScenarioHash = $proof.ScenarioSHA256; SameWorkloadConfirmed = $true }
+        $media = New-DDTrialMedia (Join-Path $arm 'media')
+        if (-not $Full) {
+            foreach ($name in @('alpha.png','alpha.webm')) { Remove-Item -LiteralPath (Join-Path $arm ('media/' + $name)) }
+        }
         if ($Full) {
-            $media = New-DDTrialMedia (Join-Path $arm 'media')
             $manifest = $media | ConvertTo-Json -Depth 3 -Compress
             $manifestFile = Join-Path $output 'manifest.json'
             if ($phase -eq 'A1') { [IO.File]::WriteAllText($manifestFile, $manifest) }
@@ -218,10 +275,21 @@ try {
             Receive-Job $job -ErrorAction Stop
             if ($job.State -ne 'Completed') { throw 'Sampler failed.' }
             Trace-DD $stage 'report-saved'
+            if (-not $Full -and $phase -eq 'A1') {
+                $controlReport = Get-Content -LiteralPath (Join-Path $output "$scenarioName-Thumbnail-1-A1.json") -Raw | ConvertFrom-Json
+                if ($controlReport.Workload.Scope -ne 'catalog-scroll' -or $controlReport.ValidationStatus -ne 'valid') {
+                    throw 'control-catalog-unverified'
+                }
+            }
         } finally {
             if ($job.State -in @('Running', 'NotStarted')) { Stop-Job $job }
             Remove-Job $job -Force
-            if ($owned) { Stop-DDTrial @owned; $owned = $null }
+            if ($owned) {
+                $rollbackStage = 'phase-shutdown'
+                Stop-DDTrial @owned
+                $owned = $null
+                $rollbackStage = $null
+            }
             if ($Full) {
                 Reset-DDTrialState
                 Remove-DDOwnedTree (Get-DDSafePath $installation.Root 'BepInEx/cache')
@@ -238,15 +306,25 @@ try {
     $status = (Get-Content -LiteralPath $comparison -Raw | ConvertFrom-Json).Status
 } catch {
     $failure = $stage
-    Trace-DD $stage ('failed-' + $_.Exception.GetType().Name)
+    $reason = $_.Exception.Message
+    if ($reason -cnotmatch '^[a-z][a-z-]{2,63}$') { $reason = $_.Exception.GetType().Name }
+    Trace-DD $stage ('failed-' + $reason)
 } finally {
     try {
-        if ($owned) { Stop-DDTrial @owned; $owned = $null }
+        if ($owned) {
+            $rollbackStage = 'shutdown'
+            Stop-DDTrial @owned
+            $owned = $null
+        }
         if ($installed) {
+            $rollbackStage = 'verify-closed'
+            Assert-DDEditorClosed $installation.Root
+            $rollbackStage = 'adapter'
             if ($adapterInstalled -and (Test-Path -LiteralPath $adapterPath -PathType Leaf)) {
                 if ((Get-DDHash $adapterPath) -cne $proof.ScenarioSHA256) { throw 'Unexpected adapter change.' }
                 Remove-Item -LiteralPath $adapterPath -Force
             }
+            $rollbackStage = 'uninstall'
             & (Join-Path $PSScriptRoot 'Uninstall.ps1') -GameRoot $installation.Root
             if ($Full) {
                 Reset-DDTrialState
@@ -254,6 +332,7 @@ try {
                 Remove-DDOwnedTree (Get-DDSafePath $installation.Root 'BepInEx')
                 if ((Test-Path -LiteralPath $data) -or (Test-Path -LiteralPath $prefs)) { throw 'Isolated profile rollback failed.' }
             }
+            $rollbackStage = 'verify-installation'
             if ((Get-DDLoaderState $installation.Root) -ne $originalLoader -or
                 (Test-Path -LiteralPath $adapterPath) -or
                 (Test-Path -LiteralPath (Get-DDSafePath $installation.Root $script:DDPlugin)) -or
@@ -261,17 +340,22 @@ try {
                 (Get-DDHash $installation.Assembly) -cne $installation.GameHash) { throw 'Rollback verification failed.' }
             Trace-DD 'rollback' 'verified'
         }
+        $rollbackStage = 'temporary-fixture'
         if ($arm) { Remove-DDOwnedTree $arm }
+        $rollbackStage = $null
     } catch {
         $failure = 'rollback'
-        Trace-DD 'rollback' ('failed-' + $_.Exception.GetType().Name)
+        $rollbackReason = $_.Exception.Message
+        if ($rollbackReason -cnotmatch '^[a-z][a-z-]{2,63}$') { $rollbackReason = $_.Exception.GetType().Name }
+        Trace-DD $rollbackStage ('failed-' + $rollbackReason)
     }
     if ($failure -and $status -ne 'blocked') { $status = 'invalid' }
     if (-not (Test-Path -LiteralPath (Join-Path $output 'comparison.json'))) {
         [ordered]@{ Status = $status; FailureStage = $failure } |
             ConvertTo-Json | Set-Content -LiteralPath (Join-Path $output 'comparison.json') -Encoding UTF8
     }
-    [ordered]@{ Status = $status; Scenario = $scenarioName; FailureStage = $failure; Steps = $journal.ToArray() } |
+    [ordered]@{ Status = $status; Scenario = $scenarioName; FailureStage = $failure; RollbackStage = $rollbackStage
+        RollbackReason = $rollbackReason; Steps = $journal.ToArray() } |
         ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $output 'execution.json') -Encoding UTF8
     $zip = $output + '.zip'
     [IO.Compression.ZipFile]::CreateFromDirectory($output, $zip)

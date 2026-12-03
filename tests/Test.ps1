@@ -274,6 +274,10 @@ try {
         }) | Set-Content -LiteralPath $outputLog
         $item.Markers = @(Read-DDMarkers $outputLog)
         $end = $start.AddSeconds(5)
+        if (-not $isControl) {
+            $catalogFeatures = Get-DDTrialFeatures $item.Markers ($start.AddMilliseconds(-500)) -Catalog
+            Assert-True ($catalogFeatures.Lazy.Valid -and $catalogFeatures.CPUCopy.Valid) 'The catalog trial lost startup feature activity.'
+        }
         $delta = Get-DDActivityDelta $item.Markers $start $end
         Assert-True ($delta.LayoutCalls -eq $(if ($isControl) { 0 } else { 1 })) 'Phase delta used old layout totals.'
         $autoPath = Join-Path $work ('auto-' + $item.Phase + '.json')
@@ -289,9 +293,11 @@ try {
         $item = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
         $item.Scenario = 'catalog'
         $item.ImportComplete = $false
-        $item.Workload | Add-Member -NotePropertyName Scope -NotePropertyValue 'startup-only'
+        $item.Workload | Add-Member -NotePropertyName Scope -NotePropertyValue 'catalog-scroll'
         $item.Workload | Add-Member -NotePropertyName Focused -NotePropertyValue $true
         $item | Add-Member -NotePropertyName NotTested -NotePropertyValue @('import', 'alpha')
+        $item.StepEvidence | Add-Member -NotePropertyName 'catalog-start' -NotePropertyValue '2026-01-01T00:00:00.0000000Z'
+        $item.StepEvidence | Add-Member -NotePropertyName 'catalog-ready' -NotePropertyValue '2026-01-01T00:00:10.0000000Z'
         $catalogPath = Join-Path $work ('catalog-' + $item.Phase + '.json')
         $item | ConvertTo-Json -Depth 9 | Set-Content -LiteralPath $catalogPath
         $catalogPath
@@ -299,9 +305,13 @@ try {
     & $compare -Pair -Report $catalogPaths -Output $summary
     $catalog = Get-Content -LiteralPath $summary -Raw | ConvertFrom-Json
     Assert-True ($catalog.Status -eq 'partial' -and $catalog.WorkloadMode -eq 'startup/catalog-only' -and
-        $catalog.Runs[0].Workload.Scope -eq 'startup-only' -and $catalog.Summary.RAMPrivateMiB.RelativePercent -eq -20 -and
-        $catalog.Runs[0].Phases[0].NotTested -contains 'alpha') 'Startup-only trial was discarded or passed as a full trial.'
+        $catalog.Runs[0].Workload.Scope -eq 'catalog-scroll' -and $catalog.Summary.RAMPrivateMiB.RelativePercent -eq -20 -and
+        $catalog.Runs[0].Phases[0].NotTested -contains 'alpha') 'Catalog trial was discarded or passed as a full trial.'
     $distinct = Get-Content -LiteralPath $catalogPaths[1] -Raw | ConvertFrom-Json
+    $distinct.Workload.Scope = 'startup-only'
+    $distinct | ConvertTo-Json -Depth 9 | Set-Content -LiteralPath $catalogPaths[1]
+    Assert-Throws { & $compare -Pair -Report $catalogPaths -Output $summary } '*Workload properties differed*'
+    $distinct.Workload.Scope = 'catalog-scroll'
     $distinct.Workload.MediaSHA256 = 'C' * 64
     $distinct | ConvertTo-Json -Depth 9 | Set-Content -LiteralPath $catalogPaths[1]
     Assert-Throws { & $compare -Pair -Report $catalogPaths -Output $summary } '*Workload properties differed*'

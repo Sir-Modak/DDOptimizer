@@ -81,7 +81,7 @@ try {
     $stage = 'automated-trial'
     $resultDir = Join-Path $run 'trial'
     try {
-        & (Join-Path $PackageDirectory 'scripts/Measure.ps1') -ResultsDirectory $resultDir -BepInExZip $beZip *> $null
+        & (Join-Path $PackageDirectory 'scripts/Measure.ps1') -ResultsDirectory $resultDir -BepInExZip $beZip -RecoverPreviousTrial *> $null
     } catch {
         if (-not @(Get-ChildItem -LiteralPath $resultDir -Filter 'results-*.zip' -ErrorAction SilentlyContinue).Count) { throw }
     }
@@ -96,15 +96,20 @@ try {
         try { $comparison = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
     } finally { $archive.Dispose() }
     if ($execution.Status -notin @('blocked','invalid','partial','provisional')) { throw 'Unknown trial result.' }
-    if ($execution.FailureStage -eq 'rollback') { throw 'Automatic trial rollback failed.' }
     $measurement = 'no-comparable-metrics'
     if ($comparison.Runs.Count -eq 1 -and $comparison.Runs[0].Workload.Scope -in @('startup-only', 'catalog-scroll')) {
         $measurement = $comparison.Runs[0].Workload.Scope
     }
     $trialMessage = 'QA automatic trial: ' + $execution.Status + ' ' + $measurement + ' ' + $execution.FailureStage
+    foreach ($step in @($execution.Steps)) {
+        if ($step.Step -cmatch '^[a-zA-Z0-9-]+$' -and $step.Result -cmatch '^[a-zA-Z0-9-]+$') {
+            Write-Output ('Trial ' + $step.Step + ' ' + $step.Result)
+        }
+    }
     Write-Output $trialMessage
     if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $trialMessage -Encoding UTF8 }
     [IO.File]::Copy($result[0].FullName, (Join-Path $PackageDirectory 'windows-trial-results.zip'))
+    if ($execution.FailureStage -in @('rollback','previous-rollback')) { throw 'Automatic trial rollback failed.' }
     $message = 'QA Windows passed: original hook boundaries, synthetic lifecycle, diagnostics, compiled package install/remove, and verified package files.'
     Write-Output $message
     if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $message -Encoding UTF8 }

@@ -102,6 +102,7 @@ function Get-DDTrialFeatures($Records, [datetime]$WorkloadBegin, [switch]$Catalo
     $observed = @($Records)
     $latest = if ($observed.Count) { $observed[-1] }
     $first = @($observed | Where-Object Utc -le $WorkloadBegin | Select-Object -Last 1)
+    if ($Catalog -and -not $first.Count) { $first = @($observed | Where-Object Kind -eq 'start' | Select-Object -First 1) }
     $baseline = if ($first.Count) { $first[0] }
     $state = [ordered]@{}
     $activity = @{

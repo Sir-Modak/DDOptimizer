@@ -87,6 +87,14 @@ jobs:
           path: ${{ env.DD_QA_CHECKOUT }}-package
           if-no-files-found: error
           retention-days: 30
+      - name: Preserve failed trial evidence
+        if: failure() && env.DD_QA_CHECKOUT != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: DDOptimizer-failed-trial
+          path: ${{ env.DD_QA_CHECKOUT }}-package/windows-trial-results.zip
+          if-no-files-found: ignore
+          retention-days: 30
       - name: Remove only this job's isolated files
         if: always() && env.DD_QA_CHECKOUT != ''
         shell: powershell
