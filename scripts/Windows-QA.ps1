@@ -54,7 +54,8 @@ try {
         'scripts/Setup.ps1', 'scripts/Install.ps1', 'scripts/Uninstall.ps1', 'scripts/Measure.ps1',
         'scripts/Common.ps1', 'scripts/Deployment.ps1', 'scripts/Dependencies.psd1', 'scripts/LoaderFiles.json',
         'tools/benchmark/Benchmark.ps1', 'tools/benchmark/Protocol.ps1', 'tools/benchmark/Compare.ps1', 'tools/benchmark/GPU.ps1',
-        'tools/benchmark/fixtures/alpha.png', 'tools/benchmark/fixtures/alpha.webm', 'tools/benchmark/fixtures/video.mp4'
+        'tools/benchmark/fixtures/alpha.png', 'tools/benchmark/fixtures/alpha.webm', 'tools/benchmark/fixtures/video.mp4',
+        'tools/benchmark/ReferencePlan.ps1', 'tools/benchmark/fixed-workload.json'
     )
     foreach ($relative in $packageFiles) {
         $destination = Join-Path $PackageDirectory $relative
@@ -81,7 +82,7 @@ try {
     $stage = 'automated-trial'
     $resultDir = Join-Path $run 'trial'
     try {
-        & (Join-Path $PackageDirectory 'scripts/Measure.ps1') -ResultsDirectory $resultDir -BepInExZip $beZip -RecoverPreviousTrial *> $null
+        & (Join-Path $PackageDirectory 'scripts/Measure.ps1') -ResultsDirectory $resultDir -BepInExZip $beZip -RecoverPreviousTrial -PrepareReference *> $null
     } catch {
         if (-not @(Get-ChildItem -LiteralPath $resultDir -Filter 'results-*.zip' -ErrorAction SilentlyContinue).Count) { throw }
     }
@@ -95,7 +96,7 @@ try {
         $reader = [IO.StreamReader]::new($archive.GetEntry('comparison.json').Open())
         try { $comparison = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
     } finally { $archive.Dispose() }
-    if ($execution.Status -notin @('blocked','invalid','partial','provisional')) { throw 'Unknown trial result.' }
+    if ($execution.Status -notin @('blocked','invalid','partial','provisional','reference-prepared','reference-verified')) { throw 'Unknown trial result.' }
     $measurement = 'no-comparable-metrics'
     if ($comparison.Runs.Count -eq 1 -and $comparison.Runs[0].Workload.Scope -in @('startup-only', 'catalog-scroll')) {
         $measurement = $comparison.Runs[0].Workload.Scope
@@ -110,6 +111,7 @@ try {
     if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $trialMessage -Encoding UTF8 }
     [IO.File]::Copy($result[0].FullName, (Join-Path $PackageDirectory 'windows-trial-results.zip'))
     if ($execution.FailureStage -in @('rollback','previous-rollback')) { throw 'Automatic trial rollback failed.' }
+    if ($execution.Status -notin @('reference-prepared','reference-verified')) { throw 'Reference story preparation failed.' }
     $message = 'QA Windows passed: original hook boundaries, synthetic lifecycle, diagnostics, compiled package install/remove, and verified package files.'
     Write-Output $message
     if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $message -Encoding UTF8 }

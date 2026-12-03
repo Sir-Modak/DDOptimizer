@@ -58,8 +58,8 @@ try {
         $buildHashes += Get-DDHash $output
     }
     if ($ScenarioOutput) {
-        $scenario = Join-Path $PSScriptRoot '../tools/benchmark/EditorScenario.cs'
-        $diagnostics = @(& $dotnet $compiler @options "/reference:$($installation.Assembly)" "/out:$ScenarioOutput" $scenario 2>&1)
+        $scenario = @('EditorScenario.cs','ReferenceStory.cs') | ForEach-Object { Join-Path $PSScriptRoot ('../tools/benchmark/' + $_) }
+        $diagnostics = @(& $dotnet $compiler @options "/reference:$($installation.Assembly)" "/out:$ScenarioOutput" @scenario 2>&1)
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $ScenarioOutput -PathType Leaf)) {
             $codes = @([regex]::Matches(($diagnostics -join "`n"), '\bCS\d{4}\b') | ForEach-Object Value | Select-Object -Unique)
             throw ('Compilation failed. Compiler diagnostics: ' + ($codes -join ', '))

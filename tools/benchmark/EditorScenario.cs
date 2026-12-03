@@ -18,7 +18,7 @@ using UnityEngine.UI;
 using UIMisc;
 
 [BepInPlugin("org.ddoptimizer.scenario", "DDOptimizer A/B scenario", "0.2.0")]
-internal sealed class EditorScenario : BaseUnityPlugin
+internal sealed partial class EditorScenario : BaseUnityPlugin
 {
     private string root, stage = "boot";
     private bool quitRequested, watchFocus, expectedFocus;
@@ -38,9 +38,9 @@ internal sealed class EditorScenario : BaseUnityPlugin
         string permit = Path.Combine(root, "permit");
         if (!File.Exists(permit)) { root = null; return; }
         string mode = File.ReadAllText(permit);
-        if (mode != "catalog" && mode != "synthetic") { root = null; return; }
+        if (mode != "catalog" && mode != "synthetic" && mode != "reference") { root = null; return; }
         using (var process = System.Diagnostics.Process.GetCurrentProcess()) Write("pid", process.Id.ToString());
-        scenario = mode == "catalog" ? RunCatalog() : RunSynthetic();
+        scenario = mode == "reference" ? RunReference() : mode == "catalog" ? RunCatalog() : RunSynthetic();
     }
 
     private void Update()
