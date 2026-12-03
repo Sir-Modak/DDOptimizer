@@ -20,7 +20,10 @@ internal static class CatalogTexturePatch
         internal string DispatchKind = "unknown";
         internal bool DuplicateCurrent;
         internal string DeclineReason => DuplicateCurrent && DispatchKind == "sprite" ? "sprite-duplicate-current" : "native-declined-" + DispatchKind;
-        internal string PathForClassification => path;
+        // Load normalizes the caller's path before dispatch (native IL_001F).
+        // Keep the actual cache key; early rejections still use the raw input.
+        internal string NativePath;
+        internal string PathForClassification => NativePath ?? path;
         internal Import(string path) { this.path = path; }
         internal void Decline(string reason)
         {
@@ -35,9 +38,9 @@ internal static class CatalogTexturePatch
             {
                 if (nonMedia) System.Threading.Interlocked.Increment(ref importNonMedia);
                 System.Threading.Interlocked.Increment(ref importFailed);
-                RecordImportFailure(path, failure);
+                RecordImportFailure(PathForClassification, failure);
             }
-            RecordImportOutcome(path, success ? "completed" : failure ?? "unknown");
+            RecordImportOutcome(PathForClassification, success ? "completed" : failure ?? "unknown");
             System.Threading.Interlocked.Decrement(ref importPending);
         }
     }
@@ -411,7 +414,7 @@ internal static class CatalogTexturePatch
         catch (Exception) { /* Evidence unavailable; never affect native loading. */ }
     }
 
-    public static void BeforeNativeDispatch<TType, TFile>(MethodBase __originalMethod,
+    public static void BeforeNativeDispatch<TType, TFile>(MethodBase __originalMethod, string __0,
         ref Action<TType, TFile> __5, ref Action __6)
     {
         var measurement = currentImport;
@@ -426,6 +429,7 @@ internal static class CatalogTexturePatch
             case "HandleObjLoading": measurement.DispatchKind = "obj"; break;
             default: return;
         }
+        measurement.NativePath = __0;
         // Public Load receives the original optional arguments unchanged. At the
         // verified internal dispatch, absent callbacks only guard notifications:
         // cache hit, successful material creation, or native failure. Supply a

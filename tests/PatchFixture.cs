@@ -334,7 +334,7 @@ internal sealed class PatchFixture
         CatalogTexturePatch.BeforeLoad<int, string>("preload.webm", ref success, ref error, ref unavailable, out var preload);
         if (success != null || error != null || unavailable != null)
             throw new Exception("Public preload callbacks were changed.");
-        CatalogTexturePatch.BeforeNativeDispatch(video, ref success, ref unavailable);
+        CatalogTexturePatch.BeforeNativeDispatch(video, Path.GetFullPath("preload.webm"), ref success, ref unavailable);
         if (success == null || unavailable == null) throw new Exception("Internal preload outcome was not observed.");
         CatalogTexturePatch.AfterLoad(preload, null);
         success(0, "native asset");
@@ -346,9 +346,9 @@ internal sealed class PatchFixture
         unavailable = null;
         CatalogTexturePatch.BeforeLoad<int, string>("declined.webm", ref success, ref error, ref unavailable, out var rejected);
         var originalSuccess = success;
-        CatalogTexturePatch.BeforeNativeDispatch(animation, ref success, ref unavailable);
+        CatalogTexturePatch.BeforeNativeDispatch(animation, Path.GetFullPath("declined.webm"), ref success, ref unavailable);
         var internalError = unavailable;
-        CatalogTexturePatch.BeforeNativeDispatch(video, ref success, ref unavailable);
+        CatalogTexturePatch.BeforeNativeDispatch(video, Path.GetFullPath("declined.webm"), ref success, ref unavailable);
         if (success != originalSuccess || unavailable != internalError)
             throw new Exception("Native forwarding replaced an existing callback.");
         CatalogTexturePatch.AfterLoad(rejected, null);
@@ -360,7 +360,7 @@ internal sealed class PatchFixture
         success = null;
         unavailable = null;
         CatalogTexturePatch.BeforeLoad<int, string>("synchronous.webm", ref success, ref error, ref unavailable, out var sync);
-        CatalogTexturePatch.BeforeNativeDispatch(video, ref success, ref unavailable);
+        CatalogTexturePatch.BeforeNativeDispatch(video, Path.GetFullPath("synchronous.webm"), ref success, ref unavailable);
         unavailable();
         CatalogTexturePatch.AfterLoad(sync, null);
         if (CatalogTexturePatch.ImportsStarted != started + 3 || CatalogTexturePatch.ImportsCompleted != completed + 1 ||
@@ -413,14 +413,21 @@ internal sealed class PatchFixture
                 LastModifiedTime = DateTime.UtcNow.AddSeconds(5) };
             cache.Cache.Add(path, asset);
             var handler = typeof(PatchFixture).GetMethod("HandleSpriteLoading", flags);
+            // Public caller may use a different spelling of the same file;
+            // original Load normalizes it before calling HandleSpriteLoading.
+            string alias = Path.Combine(Path.GetDirectoryName(path), ".", Path.GetFileName(path));
+            if (alias == path || Path.GetFullPath(alias) != path)
+                throw new Exception("Invalid path alias fixture.");
             foreach (bool valid in new[] { true, false })
             {
                 Action<int, string> success = null;
                 Action<Exception> error = null;
                 Action unavailable = null;
                 long failed = CatalogTexturePatch.ImportsFailed;
-                CatalogTexturePatch.BeforeLoad<int, string>(path, ref success, ref error, ref unavailable, out var state);
-                CatalogTexturePatch.BeforeNativeDispatch(handler, ref success, ref unavailable);
+                CatalogTexturePatch.BeforeLoad<int, string>(alias, ref success, ref error, ref unavailable, out var state);
+                CatalogTexturePatch.BeforeNativeDispatch(handler, path, ref success, ref unavailable);
+                if (state.PathForClassification != path)
+                    throw new Exception("Observer did not use the exact native cache key.");
                 CatalogTexturePatch.AfterLoad(state, null);
                 asset.Disposed = !valid;
                 var closure = new SpriteCompletionFixture { Handler = cache, File = new FileInfo(path), Unable = unavailable };
@@ -433,7 +440,23 @@ internal sealed class PatchFixture
             if (!CatalogTexturePatch.ImportFailureSummary.Contains("sprite-duplicate-current:1") ||
                 !CatalogTexturePatch.ImportFailureSummary.Contains("native-declined-sprite:1"))
                 throw new Exception("Distinct native sprite outcomes were not retained.");
-            Console.WriteLine("PASS sprite duplicate evidence: retained valid cache vs disposed cache, native failure count unchanged.");
+            // A real native request failure may occur even when the file is
+            // independently cached; without the null-publication signal it
+            // must NOT be called a duplicate.
+            asset.Disposed = false;
+            Action<int, string> loaded = null;
+            Action<Exception> loadError = null;
+            Action unable = null;
+            long failedBefore = CatalogTexturePatch.ImportsFailed;
+            CatalogTexturePatch.BeforeLoad<int, string>(alias, ref loaded, ref loadError, ref unable, out var genuine);
+            CatalogTexturePatch.BeforeNativeDispatch(handler, path, ref loaded, ref unable);
+            CatalogTexturePatch.AfterLoad(genuine, null);
+            unable();
+            if (genuine.DuplicateCurrent || CatalogTexturePatch.ImportsFailed != failedBefore + 1 ||
+                CatalogTexturePatch.ImportsPending != 0 ||
+                !CatalogTexturePatch.ImportFailureSummary.Contains("native-declined-sprite:2"))
+                throw new Exception("Real request failure was concealed by a cache hit.");
+            Console.WriteLine("PASS sprite duplicate evidence: canonical cache key, disposed cache rejection, genuine request failure preserved.");
         }
         finally { File.Delete(path); }
     }
