@@ -198,7 +198,7 @@ try {
                     if ($sceneFocusByWindow.ContainsKey($window)) { continue }
                     $windowStart = Read-DDTime ($window + '-ready')
                     if ($focusChanged) { $sceneSamples[$window].Clear() }
-                    if ($windowStart -and $focusValue -eq '0' -and -not $focusChanged -and $utc.AddSeconds(-$interval) -ge $windowStart) {
+                    if ($windowStart -and $focusValue -in @('0','1') -and -not $focusChanged -and $utc.AddSeconds(-$interval) -ge $windowStart) {
                         $sceneSamples[$window].Add($sample)
                         if ($sceneSamples[$window].Count -eq 12) {
                             $sceneFocusByWindow[$window] = $focusValue
@@ -240,7 +240,7 @@ try {
                     $ready = $ram.Minimum -gt 0 -and ($ram.Maximum - $ram.Minimum) -le [math]::Max(64, 0.05 * $ram.Maximum) -and
                         ($load.Maximum - $load.Minimum) -le [math]::Max(3, 0.5 * $load.Maximum)
                 }
-                if ($ready -and (-not $referenceRun -or $focusValue -eq '0')) {
+                if ($ready -and (-not $referenceRun -or $focusValue -in @('0','1'))) {
                     $begin = $utc
                     if ($referenceRun) { $steadyFocus = $focusValue -eq '1' }
                 }
@@ -396,9 +396,14 @@ try {
     if ($referenceRun) {
         $catalogFocusPath = Join-Path $AutomationDirectory 'catalog-focus'
         if (Test-Path -LiteralPath $catalogFocusPath -PathType Leaf) {
-            $catalogFocusStable = [IO.File]::ReadAllText($catalogFocusPath) -eq '1'
-            # The current adapter emits 1 only when the catalog remained unfocused.
-            if ($catalogFocusStable) { $catalogFocused = $false }
+            $catalogFocusRecord = [IO.File]::ReadAllText($catalogFocusPath)
+            if ($catalogFocusRecord -cmatch '^([01]) ([01])$') {
+                $catalogFocusStable = $Matches[1] -eq '1'
+                if ($catalogFocusStable) { $catalogFocused = $Matches[2] -eq '1' }
+            } elseif ($catalogFocusRecord -ceq '1') {
+                $catalogFocusStable = $true
+                $catalogFocused = $false
+            } else { $catalogFocusStable = $false }
         }
         if ($sceneFocusByWindow.Count -eq 2) {
             $sceneFocus = "$($sceneFocusByWindow.static) $($sceneFocusByWindow.animated)"

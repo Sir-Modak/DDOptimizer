@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param([string]$GameRoot, [string]$BepInExZip, [string]$ResultsDirectory = (Join-Path $PSScriptRoot '..'),
-    [switch]$Full, [switch]$RecoverPreviousTrial, [switch]$PrepareReference, [switch]$OptimizedDiagnostic)
+    [switch]$Full, [switch]$RecoverPreviousTrial, [switch]$PrepareReference, [switch]$OptimizedDiagnostic, [switch]$ReferenceSmoke)
 $scenarioName = if ($PrepareReference) { 'reference' } elseif ($Full) { 'auto' } else { 'reference-ab' }
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Deployment.ps1')
@@ -19,6 +19,7 @@ $rollbackStage = $null
 $rollbackReason = $null
 $referenceStage = $null
 $referenceTarget = $null
+$smokeReports = @()
 
 function Trace-DD([string]$Step, [string]$Result) {
     $journal.Add([ordered]@{ Utc = [DateTime]::UtcNow.ToString('O'); Step = $Step; Result = $Result })
@@ -142,8 +143,79 @@ function New-DDTrialMedia([string]$Directory) {
     })
 }
 
+# Functional smoke shares the exact native adapter, owned installation and
+# reference copies. It does not collect performance data or open other saves.
+function Get-DDReferenceSmokeEvidence([string]$Directory, [string]$Phase, [datetime]$After) {
+    $id = 0
+    $identityValid = $false
+    $pidPath = Join-Path $Directory 'pid'
+    if ((Test-Path -LiteralPath $pidPath -PathType Leaf) -and
+        [int]::TryParse([IO.File]::ReadAllText($pidPath), [ref]$id)) {
+        $process = Get-Process -Id $id -ErrorAction SilentlyContinue
+        if ($process) {
+            try { $identityValid = $process.Path -eq $installation.Exe -and $process.SessionId -eq $session -and
+                $process.StartTime.ToUniversalTime() -ge $After }
+            finally { $process.Dispose() }
+        }
+    }
+    $required = @('startup-end','catalog-start','catalog-ready','scroll-away-1','offscreen-1','scroll-return-1',
+        'scroll-away-2','offscreen-2','scroll-return-2','static-ready','static-end','animated-transition-1',
+        'animated-verified-1','animated-ready','animated-end','static-transition-1','static-verified-1',
+        'animated-transition-2','animated-verified-2','static-transition-2','static-verified-2','steady-ready',
+        'smoke-render-static','smoke-render-animated','smoke-render-recovery','catalog-manifest','catalog-viewport',
+        'catalog-focus','cycle-1','cycle-2','display','settings')
+    $signals = [ordered]@{}
+    foreach ($name in ($required + @('error','error-stack'))) {
+        $file = Join-Path $Directory $name
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { continue }
+        $value = [IO.File]::ReadAllText($file)
+        if ($value -cmatch '^[A-Za-z0-9 ._:|+<>-]{1,1000}$') { $signals[$name] = $value }
+    }
+    $markers = @()
+    $log = Get-DDSafePath $installation.Root 'BepInEx/LogOutput.log'
+    if ($identityValid -and (Test-Path -LiteralPath $log -PathType Leaf)) {
+        $markers = @(Read-DDMarkers $log | Where-Object {
+            $_.EditorPid -eq $id -and $_.Utc -ge $After -and $_.GameSHA256 -ceq $installation.GameHash -and
+            $_.PluginSHA256 -ceq $build.PluginSHA256
+        } | Sort-Object Utc)
+    }
+    $issues = [Collections.Generic.List[string]]::new()
+    if (-not $identityValid) { $issues.Add('editor-identity-unverified') }
+    if ($signals.Contains('error')) { $issues.Add('native-scenario-error') }
+    foreach ($name in $required) { if (-not $signals.Contains($name)) { $issues.Add('missing-' + $name) } }
+    if ($signals['catalog-manifest'] -cnotmatch '^[A-F0-9]{64} \d+ \d+ \d+$' -or
+        $signals['catalog-viewport'] -cnotmatch '^[A-F0-9]{64} 3$') { $issues.Add('catalog-identity-unverified') }
+    foreach ($name in @('smoke-render-static','smoke-render-animated','smoke-render-recovery')) {
+        if ($signals[$name] -cnotmatch '^[01] [01]$') { $issues.Add('render-unverified-' + $name) }
+    }
+    $cycle = if ($Phase -eq 'B') { '1 1 1' } else { '1 0 1' }
+    foreach ($n in 1..2) { if ($signals['cycle-' + $n] -cne $cycle) { $issues.Add('cycle-' + $n + '-unverified') } }
+    $f = if ($markers.Count) { $markers[-1].Features }
+    if (@($markers | Where-Object Kind -eq 'start').Count -ne 1 -or -not $f) { $issues.Add('markers-unverified') }
+    else {
+        $expected = if ($Phase -eq 'B') { 'active' } else { 'disabled' }
+        foreach ($name in @('CPUCopy','Decoder','Allocation','Lazy','Layout')) {
+            if (@($markers | Where-Object { $_.Features.$name -ne $expected }).Count) { $issues.Add('feature-' + $name) }
+        }
+        $i = $f.Imports
+        if (-not $i -or $i.Started -le 0 -or $i.Pending -ne 0 -or $i.Started -ne ($i.Completed + $i.Failed) -or
+            $i.FailureFingerprint -cnotmatch '^[A-F0-9]{64}$' -or $i.FailureKinds -eq 'unavailable') {
+            $issues.Add('import-observation-incomplete')
+        }
+        if ($Phase -eq 'B' -and ($f.Pending -ne 0 -or $f.Waiting -ne 0 -or $f.Failed -ne 0 -or
+            $f.RefreshCallbackFailures -ne 0 -or $f.Started -ne ($f.Completed + $f.Cancelled + $f.Failed) -or
+            $f.Completed -le 0 -or $f.Evicted -le 0 -or $f.Deferred -le 0 -or $markers[-1].Released -le 0 -or
+            $markers[-1].DecodersReleased -le 0 -or $f.DirectAllocations -le 0 -or $f.LayoutQueued -le 0)) {
+            $issues.Add('optimized-lifecycle-unverified')
+        }
+    }
+    [pscustomobject]@{ Phase = $Phase; Status = if ($issues.Count) { 'invalid' } else { 'valid' }; Issues = $issues.ToArray()
+        Signals = $signals; Markers = $markers; Features = $f }
+}
+
 try {
     Assert-DDWindows
+    if ($ReferenceSmoke -and ($Full -or $PrepareReference -or $OptimizedDiagnostic)) { throw 'incompatible-smoke-mode' }
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     if (-not [Environment]::UserInteractive) { throw 'No interactive Windows session.' }
     if ($Full -and $env:DDOPTIMIZER_ISOLATED_SID -cne $identity.User.Value) {
@@ -367,6 +439,47 @@ try {
             [IO.File]::WriteAllText((Join-Path $arm 'manifest-key'), $manifestKey)
             [IO.File]::WriteAllText((Join-Path $arm 'permit'), 'reference-benchmark')
         }
+        if ($ReferenceSmoke) {
+            . (Join-Path $package 'tools/benchmark/Protocol.ps1')
+            [IO.File]::WriteAllText((Join-Path $arm 'smoke'), '')
+            [IO.File]::WriteAllText((Join-Path $arm 'catalog'), '')
+            Assert-DDEditorClosed $installation.Root
+            $launch = [DateTime]::UtcNow
+            $stage = 'smoke-' + $phase
+            $owned = @{ Directory = $arm; Token = $token; After = $launch }
+            [IO.File]::WriteAllText((Join-Path $arm 'launch'), $launch.ToString('O'))
+            $mode = if ($phase -eq 'A1') { '-ddoptimizer-control' } else { '-ddoptimizer-trial' }
+            Start-Process -FilePath $steam -ArgumentList @('-applaunch','1694430',$mode,'-ddoptimizer-scenario',$token,
+                '-logFile', ('"' + (Join-Path $arm 'unity.log') + '"'))
+            Trace-DD $stage 'started'
+            try {
+                $deadline = $launch.AddSeconds(240)
+                $settleDeadline = $null
+                while ([DateTime]::UtcNow -lt $deadline) {
+                    if (Test-Path -LiteralPath (Join-Path $arm 'error') -PathType Leaf) { break }
+                    if (Test-Path -LiteralPath (Join-Path $arm 'steady-ready') -PathType Leaf) {
+                        $report = Get-DDReferenceSmokeEvidence $arm $phase $launch
+                        if ($report.Status -eq 'valid') { break }
+                        if ($null -eq $settleDeadline) { $settleDeadline = [DateTime]::UtcNow.AddSeconds(15) }
+                        if ([DateTime]::UtcNow -ge $settleDeadline) { break }
+                    }
+                    Start-Sleep -Milliseconds 500
+                }
+                $report = Get-DDReferenceSmokeEvidence $arm $phase $launch
+                $smokeReports += $report
+                $report | ConvertTo-Json -Depth 14 | Set-Content -LiteralPath (Join-Path $output ('smoke-' + $phase + '.json')) -Encoding UTF8
+                Trace-DD $stage $report.Status
+                if ($report.Status -ne 'valid') { throw 'functional-smoke-invalid' }
+            } finally {
+                $rollbackStage = 'phase-shutdown'
+                Stop-DDTrial @owned
+                $owned = $null
+                $rollbackStage = $null
+                Remove-DDOwnedTree $arm
+                $arm = $null
+            }
+            continue
+        }
         $job = Start-Job -ArgumentList (Join-Path $package 'tools/benchmark/Benchmark.ps1'),$params,$phase -ScriptBlock {
             param($benchmark,$options,$name)
             try {
@@ -437,7 +550,26 @@ try {
         }
     }
 
-    if ($OptimizedDiagnostic) {
+    if ($ReferenceSmoke) {
+        $stage = 'smoke-comparison'
+        $a = $smokeReports[0]
+        $b = $smokeReports[1]
+        $ai = $a.Features.Imports
+        $bi = $b.Features.Imports
+        $issues = @(
+            if ($a.Signals['catalog-manifest'] -cne $b.Signals['catalog-manifest'] -or
+                $a.Signals['catalog-viewport'] -cne $b.Signals['catalog-viewport']) { 'catalog-mismatch' }
+            if ($ai.Failed -ne $bi.Failed -or $ai.NonMedia -ne $bi.NonMedia -or
+                $ai.FailureFingerprint -cne $bi.FailureFingerprint -or $ai.FailureKinds -cne $bi.FailureKinds) { 'native-load-failures-mismatch' }
+            if ($ai.Started -ne $bi.Started -or $ai.Completed -ne $bi.Completed) { 'native-load-counts-mismatch' }
+        )
+        $status = if ($issues.Count -eq 0) { 'smoke-passed' } else { 'invalid' }
+        [ordered]@{ Status = $status; WorkloadMode = 'fixed-reference-smoke'; Issues = $issues
+            ImportsA1 = $ai; ImportsB = $bi; PerformanceMeasured = $false
+            FocusA1 = $a.Signals['catalog-focus']; FocusB = $b.Signals['catalog-focus'] } |
+            ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $output 'comparison.json') -Encoding UTF8
+        Trace-DD $stage $status
+    } elseif ($OptimizedDiagnostic) {
         $stage = 'optimized-diagnostic'
         $phaseReport = Get-Content -LiteralPath (Join-Path $output "$scenarioName-Thumbnail-1-B.json") -Raw | ConvertFrom-Json
         $status = if ($phaseReport.ValidationStatus -eq 'valid') { 'partial' } else { 'invalid' }
@@ -532,4 +664,4 @@ try {
     Write-Host ('Result: ' + $status + ' - ' + $zip)
 }
 if ($status -eq 'blocked') { throw ('Automatic scenario blocked at ' + $failure + '. See execution.json in the result ZIP.') }
-if ($status -notin @('provisional','reference-prepared','reference-verified') -and ($Full -or $status -ne 'partial' -or $failure)) { throw ('Automatic scenario ' + $status + '. See the result ZIP.') }
+if ($status -notin @('provisional','reference-prepared','reference-verified','smoke-passed') -and ($Full -or $status -ne 'partial' -or $failure)) { throw ('Automatic scenario ' + $status + '. See the result ZIP.') }

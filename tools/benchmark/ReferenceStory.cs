@@ -507,44 +507,37 @@ internal sealed partial class EditorScenario
     private IEnumerable MeasureReferenceWindow(string name)
     {
         Step(name + "-ready");
-        foreach (var frame in Wait(name + "-sampler", () => File.Exists(Path.Combine(root, name + "-done")), 150f))
-            yield return frame;
+        if (File.Exists(Path.Combine(root, "smoke")))
+        {
+            foreach (var frame in VerifySmokeRender(name)) yield return frame;
+        }
+        else
+            foreach (var frame in Wait(name + "-sampler", () => File.Exists(Path.Combine(root, name + "-done")), 150f))
+                yield return frame;
         Step(name + "-end");
     }
 
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    private static extern bool EnableWindow(IntPtr window, bool enabled);
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    private static extern bool IsWindowEnabled(IntPtr window);
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+    private IEnumerable VerifySmokeRender(string name)
+    {
+        int before = Time.renderedFrameCount;
+        int epoch = focusEpoch;
+        bool focused = Application.isFocused;
+        foreach (var frame in Wait(name + "-render", () => Time.renderedFrameCount - before >= 3, 10f))
+            yield return frame;
+        Write("smoke-render-" + name, (epoch == focusEpoch && focused == Application.isFocused ? "1" : "0") +
+            " " + (focused ? "1" : "0"));
+    }
 
     private IEnumerator RunReferenceBenchmark()
     {
         bool oldBackground = Application.runInBackground;
         Application.runInBackground = true;
-        IntPtr benchmarkWindow = IntPtr.Zero;
         try
         {
             var entries = ReadReferencePlan();
             var animated = entries.Where(x => x.Id != "static-background" && x.Id != "webp").ToArray();
             var still = entries.Where(x => x.Id == "static-background" || x.Id == "ship" || x.Id == "leviathan").ToArray();
             foreach (var frame in Wait("benchmark-storage", () => Find<SaveFileStorage>().Length == 1, 90f)) yield return frame;
-            using (var process = System.Diagnostics.Process.GetCurrentProcess())
-            {
-                IntPtr window = process.MainWindowHandle;
-                if (window == IntPtr.Zero || GetWindowThreadProcessId(window, out uint windowProcess) == 0 ||
-                    windowProcess != (uint)process.Id || !IsWindowEnabled(window))
-                    throw new InvalidOperationException("benchmark-window-ownership");
-                benchmarkWindow = window;
-                // Keep both arms in the same rendering/focus state without activating
-                // another application or minimizing the editor. Native calls drive the scenario.
-                EnableWindow(benchmarkWindow, false);
-            }
-            foreach (var frame in Wait("benchmark-background", () => !Application.isFocused && !IsWindowEnabled(benchmarkWindow), 15f))
-                yield return frame;
             var storage = Find<SaveFileStorage>().Single();
             stage = "benchmark-open-copy";
             if (storage.IsSaveFileOpen || !File.Exists(CampaignPath)) throw new InvalidOperationException("benchmark-copy-not-owned");
@@ -562,6 +555,7 @@ internal sealed partial class EditorScenario
             foreach (var frame in Wait("benchmark-registered-dlc", () => targets.All(asset =>
                 loader.LoadAllFromCache().Any(entry => SameAsset(entry.LoadedFile, asset))), 90f)) yield return frame;
             int catalogFocusEpoch = focusEpoch;
+            bool catalogFocused = Application.isFocused;
             Step("catalog-start");
             var ui = Find<StoryMainUI>().Single();
             ui.OpenLibrary();
@@ -618,7 +612,8 @@ internal sealed partial class EditorScenario
                 }
             }
 
-            Write("catalog-focus", focusEpoch == catalogFocusEpoch && !Application.isFocused ? "1" : "0");
+            Write("catalog-focus", (focusEpoch == catalogFocusEpoch && catalogFocused == Application.isFocused ? "1" : "0") +
+                " " + (catalogFocused ? "1" : "0"));
             foreach (var frame in MeasureReferenceWindow("static")) yield return frame;
             for (int i = 1; i <= 2; i++)
             {
@@ -633,19 +628,12 @@ internal sealed partial class EditorScenario
                 foreach (var frame in ObserveReferenceScene(storage, 1, still)) yield return frame;
                 Step("static-verified-" + i);
             }
+            if (File.Exists(Path.Combine(root, "smoke")))
+                foreach (var frame in VerifySmokeRender("recovery")) yield return frame;
             Step("steady-ready");
             while (true) yield return null;
         }
-        finally
-        {
-            if (benchmarkWindow != IntPtr.Zero)
-            {
-                using (var process = System.Diagnostics.Process.GetCurrentProcess())
-                    if (GetWindowThreadProcessId(benchmarkWindow, out uint owner) != 0 && owner == (uint)process.Id)
-                        EnableWindow(benchmarkWindow, true);
-            }
-            Application.runInBackground = oldBackground;
-        }
+        finally { Application.runInBackground = oldBackground; }
     }
 
     private IEnumerator RunReference()
