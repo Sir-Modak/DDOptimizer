@@ -4,6 +4,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../scripts/Deployment.ps1')
 . (Join-Path $PSScriptRoot '../tools/benchmark/Protocol.ps1')
 . (Join-Path $PSScriptRoot '../tools/benchmark/GPU.ps1')
+. (Join-Path $PSScriptRoot '../tools/benchmark/LaunchEvidence.ps1')
 
 function Assert-True([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw $Message }
@@ -35,6 +36,38 @@ foreach ($directory in @('scripts', 'tools', 'tests')) {
 
 $work = New-DDWorkDirectory
 try {
+    # Never export arbitrary log text, personal paths, arguments or other app IDs.
+    $codes = @(Get-DDLaunchLineCodes '[2026] AppID 1694430 already running' 'steam')
+    Assert-True ($codes.Count -eq 1 -and $codes[0] -eq 'steam-already-running') 'Steam rejection was not classified.'
+    Assert-True (@(Get-DDLaunchLineCodes 'AppID 16944301 error private-data' 'steam').Count -eq 0) 'Unrelated Steam app was included.'
+    $codes = @(Get-DDLaunchLineCodes 'NullReferenceException: C:\Users\Private\secret' 'unity')
+    Assert-True ($codes.Count -eq 1 -and $codes[0] -eq 'exception-NullReferenceException') 'Raw log text was exported or exception type lost.'
+    $probe = [pscustomobject]@{ Ready = $false; ForeignObserved = $false; Exited = $false; Seen = $false; CandidateObserved = $false }
+    $logs = [ordered]@{ steam = @{ Codes = @('steam-already-running') }; unity = @{ Codes = @() } }
+    Assert-True ((Get-DDLaunchDiagnosis $probe $logs) -eq 'steam-rejected-already-running') 'Steam rejection was mislabeled.'
+    $logs.steam.Codes = @()
+    Assert-True ((Get-DDLaunchDiagnosis $probe $logs) -eq 'no-editor-process-observed') 'Missing process was mislabeled.'
+    $probe.Seen = $true; $probe.Exited = $true
+    Assert-True ((Get-DDLaunchDiagnosis $probe $logs) -eq 'owned-editor-exited-before-ready') 'Early exit was mislabeled.'
+    $probe.Exited = $false; $logs.unity.Codes = @('loader-start','optimizer-init-rejected')
+    Assert-True ((Get-DDLaunchDiagnosis $probe $logs) -eq 'optimizer-initialization-rejected') 'Initialization rejection was mislabeled.'
+    $probe.Ready = $true
+    Assert-True ((Get-DDLaunchDiagnosis $probe $logs) -eq 'editor-startup-complete') 'Completed startup was mislabeled.'
+    $fixture = Join-Path $work 'launch.log'
+    [IO.File]::WriteAllText($fixture,'old private log')
+    $stamp = Get-DDLaunchLogStamp $fixture
+    Assert-True ((Read-DDLaunchLog $fixture 'unity' $stamp ([DateTime]::UtcNow)).State -eq 'unchanged') 'Old log was treated as current evidence.'
+    $after = [DateTime]::UtcNow.AddSeconds(-1)
+    [IO.File]::AppendAllText($fixture, [Environment]::NewLine + 'AppID 1694430 game process added')
+    $fresh = Read-DDLaunchLog $fixture 'steam' $stamp $after
+    Assert-True ($fresh.State -eq 'changed' -and $fresh.Codes.Count -eq 1 -and $fresh.Codes[0] -eq 'steam-process-added') 'New Steam evidence was not isolated.'
+    $fixture = Join-Path $work 'loader.log'
+    [IO.File]::WriteAllText($fixture,'Loading [DD Optimizer old]')
+    $stamp = Get-DDLaunchLogStamp $fixture
+    [IO.File]::AppendAllText($fixture,[Environment]::NewLine + 'NullReferenceException: private data')
+    $fresh = Read-DDLaunchLog $fixture 'loader' $stamp $after
+    Assert-True ($fresh.Codes.Count -eq 1 -and $fresh.Codes[0] -eq 'exception-NullReferenceException') 'A1 startup log leaked into B evidence.'
+    Write-Host 'PASS launch evidence: missing process, early exit, initialization rejection, append epochs and private log filtering.'
     if (-not $BenchmarkOnly) {
         $loader = Expand-DDLoader $work $BepInExZip
         foreach ($entry in Get-DDLoaderEntries) {

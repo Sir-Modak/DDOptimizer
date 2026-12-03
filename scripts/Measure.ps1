@@ -4,6 +4,7 @@ param([string]$GameRoot, [string]$BepInExZip, [string]$ResultsDirectory = (Join-
 $scenarioName = if ($PrepareReference) { 'reference' } elseif ($Full) { 'auto' } else { 'reference-ab' }
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Deployment.ps1')
+. (Join-Path $PSScriptRoot '../tools/benchmark/LaunchEvidence.ps1')
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $output = Join-Path ([IO.Path]::GetFullPath($ResultsDirectory)) ('results-' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8))
 [void][IO.Directory]::CreateDirectory($output)
@@ -443,19 +444,31 @@ try {
             . (Join-Path $package 'tools/benchmark/Protocol.ps1')
             [IO.File]::WriteAllText((Join-Path $arm 'smoke'), '')
             [IO.File]::WriteAllText((Join-Path $arm 'catalog'), '')
-            Assert-DDEditorClosed $installation.Root
+            $stage = 'smoke-launch-' + $phase
+            $idle = Wait-DDSteamIdle $installation.Root
+            $observation = New-DDLaunchObservation $arm $installation.Root $steam
+            $request = [ordered]@{ Status = 'not-requested'; Returned = $false }
             $launch = [DateTime]::UtcNow
-            $stage = 'smoke-' + $phase
-            $owned = @{ Directory = $arm; Token = $token; After = $launch }
-            [IO.File]::WriteAllText((Join-Path $arm 'launch'), $launch.ToString('O'))
-            $mode = if ($phase -eq 'A1') { '-ddoptimizer-control' } else { '-ddoptimizer-trial' }
-            Start-Process -FilePath $steam -ArgumentList @('-applaunch','1694430',$mode,'-ddoptimizer-scenario',$token,
-                '-logFile', ('"' + (Join-Path $arm 'unity.log') + '"'))
-            Trace-DD $stage 'started'
+            $launchEvidence = Join-Path $output ('launch-' + $phase + '.json')
             try {
+                if ($idle.Status -ne 'ready') { throw 'steam-previous-session-active' }
+                Assert-DDEditorClosed $installation.Root
+                $stage = 'smoke-' + $phase
+                $owned = @{ Directory = $arm; Token = $token; After = $launch }
+                [IO.File]::WriteAllText((Join-Path $arm 'launch'), $launch.ToString('O'))
+                $mode = if ($phase -eq 'A1') { '-ddoptimizer-control' } else { '-ddoptimizer-trial' }
+                $request.Status = 'requested'
+                $launcher = Start-Process -FilePath $steam -ArgumentList @('-applaunch','1694430',$mode,'-ddoptimizer-scenario',$token,
+                    '-logFile', ('"' + (Join-Path $arm 'unity.log') + '"')) -PassThru
+                try { $request.Returned = $true } finally { $launcher.Dispose() }
+                Trace-DD $stage 'started'
                 $deadline = $launch.AddSeconds(240)
+                $processDeadline = $launch.AddSeconds(60)
                 $settleDeadline = $null
                 while ([DateTime]::UtcNow -lt $deadline) {
+                    Update-DDLaunchObservation $observation $arm $token $launch $installation $session
+                    if ($observation.ForeignObserved -or $observation.Exited) { break }
+                    if (-not $observation.CandidateObserved -and [DateTime]::UtcNow -ge $processDeadline) { break }
                     if (Test-Path -LiteralPath (Join-Path $arm 'error') -PathType Leaf) { break }
                     if (Test-Path -LiteralPath (Join-Path $arm 'steady-ready') -PathType Leaf) {
                         $report = Get-DDReferenceSmokeEvidence $arm $phase $launch
@@ -471,10 +484,20 @@ try {
                 Trace-DD $stage $report.Status
                 if ($report.Status -ne 'valid') { throw 'functional-smoke-invalid' }
             } finally {
-                $rollbackStage = 'phase-shutdown'
-                Stop-DDTrial @owned
-                $owned = $null
-                $rollbackStage = $null
+                # Save launch evidence before closing/deleting anything. Keep
+                # rollback independent of diagnostic errors and preserve status.
+                try {
+                    Save-DDLaunchObservation $observation $launch $launchEvidence $idle $request
+                    $launchResult = Get-Content -LiteralPath $launchEvidence -Raw | ConvertFrom-Json
+                    Trace-DD ('launch-' + $phase) $launchResult.Status
+                } catch { Trace-DD ('launch-' + $phase) 'evidence-write-failed' }
+                finally { if ($observation.Handle) { $observation.Handle.Dispose() } }
+                if ($owned) {
+                    $rollbackStage = 'phase-shutdown'
+                    Stop-DDTrial @owned
+                    $owned = $null
+                    $rollbackStage = $null
+                }
                 Remove-DDOwnedTree $arm
                 $arm = $null
             }

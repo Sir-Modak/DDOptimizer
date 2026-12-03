@@ -65,7 +65,7 @@ try {
         'scripts/Common.ps1', 'scripts/Deployment.ps1', 'scripts/Dependencies.psd1', 'scripts/LoaderFiles.json',
         'tools/benchmark/Benchmark.ps1', 'tools/benchmark/Protocol.ps1', 'tools/benchmark/Compare.ps1', 'tools/benchmark/GPU.ps1',
         'tools/benchmark/fixtures/alpha.png', 'tools/benchmark/fixtures/alpha.webm', 'tools/benchmark/fixtures/video.mp4',
-        'tools/benchmark/ReferencePlan.ps1', 'tools/benchmark/fixed-workload.json'
+        'tools/benchmark/ReferencePlan.ps1', 'tools/benchmark/fixed-workload.json', 'tools/benchmark/LaunchEvidence.ps1'
     )
     foreach ($relative in $packageFiles) {
         $destination = Join-Path $PackageDirectory $relative
