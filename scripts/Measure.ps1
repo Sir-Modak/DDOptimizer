@@ -369,7 +369,18 @@ try {
         }
         $job = Start-Job -ArgumentList (Join-Path $package 'tools/benchmark/Benchmark.ps1'),$params,$phase -ScriptBlock {
             param($benchmark,$options,$name)
-            & $benchmark @options -Phase $name
+            try {
+                & $benchmark @options -Phase $name
+            } catch {
+                $reason = $_.Exception.Message
+                if ($reason -cnotmatch '^sampler-editor-(multiple|identity|not-identified)$') {
+                    $scriptName = [IO.Path]::GetFileName($_.InvocationInfo.ScriptName)
+                    if ($scriptName -notin @('Benchmark.ps1','Deployment.ps1','Protocol.ps1','GPU.ps1','Common.ps1')) { $scriptName = 'job' }
+                    $reason = "sampler-$scriptName-$($_.InvocationInfo.ScriptLineNumber)-$($_.Exception.GetType().Name)"
+                }
+                [IO.File]::WriteAllText((Join-Path $options.AutomationDirectory 'sampler-error'), $reason)
+                throw
+            }
         }
         try {
             $stage = 'sampler-' + $phase
@@ -402,6 +413,13 @@ try {
                 }
             }
         } finally {
+            $samplerError = Join-Path $arm 'sampler-error'
+            if (Test-Path -LiteralPath $samplerError -PathType Leaf) {
+                $detail = [IO.File]::ReadAllText($samplerError)
+                if ($detail -cmatch '^sampler-[A-Za-z0-9.-]{1,110}$') {
+                    Trace-DD ('sampler-' + $phase) $detail
+                }
+            }
             if ($job.State -in @('Running', 'NotStarted')) { Stop-Job $job }
             Remove-Job $job -Force
             if ($owned) {

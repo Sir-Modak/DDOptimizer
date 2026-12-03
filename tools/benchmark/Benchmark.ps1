@@ -59,18 +59,38 @@ $armed = [DateTime]::UtcNow
 if ($automated) {
     $expectedSession = (Get-Process -Id $PID).SessionId
     [IO.File]::WriteAllText((Join-Path $AutomationDirectory 'sampler'), $armed.ToString('O'))
-    do {
-        $processes = @(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue)
-        if ($processes.Count) { break }
-        Start-Sleep -Milliseconds 100
-    } while ([DateTime]::UtcNow -lt $armed.AddSeconds(90))
-} else { $processes = @(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue) }
-if ($processes.Count -ne 1 -or $processes[0].Path -ne $installation.Exe -or ($automated -and
-    ($processes[0].SessionId -ne $expectedSession -or $processes[0].StartTime.ToUniversalTime() -lt $armed))) {
-    foreach ($process in $processes) { $process.Dispose() }
-    throw 'Expected exactly one newly launched editor from the selected Steam installation.'
 }
-$p = $processes[0]
+$p = $null
+do {
+    $processes = @(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue)
+    try {
+        if ($processes.Count -gt 1) { throw 'sampler-editor-multiple' }
+        if ($processes.Count) {
+            $candidate = $processes[0]
+            try {
+                # A new Unity process can be visible before its image path is readable.
+                $path = $candidate.Path
+                $candidateStart = $candidate.StartTime.ToUniversalTime()
+                $candidateSession = $candidate.SessionId
+            } catch [System.InvalidOperationException], [System.ComponentModel.Win32Exception] {
+                $path = $null
+            }
+            if ($path) {
+                if ($path -ne $installation.Exe -or ($automated -and
+                    ($candidateSession -ne $expectedSession -or $candidateStart -lt $armed))) {
+                    throw 'sampler-editor-identity'
+                }
+                $p = $candidate
+                break
+            }
+        }
+    } finally {
+        foreach ($candidate in $processes) { if ($candidate -ne $p) { $candidate.Dispose() } }
+    }
+    if ($automated) { Start-Sleep -Milliseconds 100 }
+} while ($automated -and [DateTime]::UtcNow -lt $armed.AddSeconds(90))
+if (-not $p) { throw 'sampler-editor-not-identified' }
+
 try {
     $editorPid = $p.Id
     $processStart = $p.StartTime.ToUniversalTime()
