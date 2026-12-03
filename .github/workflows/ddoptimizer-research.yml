@@ -1,5 +1,10 @@
 name: DDOptimizer read-only research
 on:
+  push:
+    branches:
+      - 'codex/ddoptimizer-0.2.0'
+    paths:
+      - 'tools/source-collector/Scene-Preflight.ps1'
   workflow_dispatch:
     inputs:
       reviewed_sha:
@@ -54,7 +59,7 @@ jobs:
           set-safe-directory: false
           clean: false
           fetch-depth: 1
-      - name: Read local Steam metadata and verify the report
+      - name: Verify fixed workload and read local Steam metadata
         shell: powershell
         env:
           APPROVED_SHA: ${{ github.event_name == 'push' && github.sha || vars.DDOPTIMIZER_RESEARCH_SHA }}
@@ -67,7 +72,11 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $changes.Count) { throw 'Research checkout is not clean.' }
           try {
             $report = Join-Path $env:GITHUB_WORKSPACE ($env:DD_RESEARCH_CHECKOUT + '-evidence')
-            & (Join-Path $checkout 'tools/source-collector/Research.ps1') -OutputDirectory $report
+            if ($env:GITHUB_EVENT_NAME -eq 'push') {
+              & (Join-Path $checkout 'tools/source-collector/Scene-Preflight.ps1') -OutputDirectory $report
+            } else {
+              & (Join-Path $checkout 'tools/source-collector/Research.ps1') -OutputDirectory $report
+            }
           } catch {
             $reason = $_.Exception.Message
             if ($reason -cmatch '^research-[A-Za-z-]+(?: CS\d{4}(?:,CS\d{4})*)?$') { throw $reason }
@@ -75,6 +84,7 @@ jobs:
           }
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value ('Analyzed from reviewed commit: `' + $head + '`') -Encoding UTF8
       - name: Publish verified research payload in the Actions log
+        if: github.event_name == 'workflow_dispatch'
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -99,13 +109,14 @@ jobs:
             $inputStream.Dispose()
             $memory.Dispose()
           }
-      - name: Make the two validated reports available to the curator
+      - name: Make read-only reports available to the curator
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ddoptimizer-research-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ env.DD_RESEARCH_CHECKOUT }}-evidence/research.json
             ${{ env.DD_RESEARCH_CHECKOUT }}-evidence/research.md
+            ${{ env.DD_RESEARCH_CHECKOUT }}-evidence/scene-preflight.json
           if-no-files-found: error
           retention-days: 7
       - name: Remove only this job's isolated files
