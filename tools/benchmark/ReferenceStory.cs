@@ -216,12 +216,61 @@ internal sealed partial class EditorScenario
             }
         }
         foreach (var frame in ConfirmReference(storage, assets, true)) yield return frame;
-        stage = "reference-save";
+        stage = "reference-save-identity";
         var story = Find<Story>().Single();
         story.Title.Value = title;
+        // A newly opened header must have a nonempty UID before SaveFile2.SaveStory.
+        // Establish it in the owned campaign and the live story, never in another save.
+        int sceneIndex = mapAsset.Id == "background" ? 0 : 1;
+        var campaignData = storage.LoadCampaignData();
+        var matrix = campaignData.StoryMatrix;
+        if (matrix.GetLength(0) != 2 || matrix.GetLength(1) != 1)
+            throw new InvalidOperationException("reference-save-matrix");
+        var header = matrix[sceneIndex, 0];
+        if (header == null) throw new InvalidOperationException("reference-save-header");
+        if (string.IsNullOrEmpty(story.UID))
+        {
+            story.UID = string.IsNullOrEmpty(header.UID) ? Guid.NewGuid().ToString("N") : header.UID;
+        }
+        if (!string.IsNullOrEmpty(header.UID) && header.UID != story.UID)
+            throw new InvalidOperationException("reference-save-uid-conflict");
+        header.UID = story.UID;
+        header.title = title;
+        matrix[sceneIndex, 0] = header;
+        campaignData.StoryMatrix = matrix;
+        if (!storage.SaveCampaignData(campaignData)) throw new InvalidOperationException("reference-save-header-failed");
+
+        stage = "reference-serialize";
         StoryData data = story.ToDataClass();
-        if (data.backgroundProp == null || data.props == null || data.props.Length != assets.Length - 1 ||
-            !storage.SaveStoryData(data, true)) throw new InvalidOperationException("reference-save-failed");
+        if (data == null || string.IsNullOrEmpty(data.UID) || data.UID != story.UID)
+        {
+            stage = "reference-save-uid";
+            throw new InvalidOperationException("reference-save-uid");
+        }
+        if (data.backgroundProp == null || data.backgroundProp.propData == null ||
+            data.backgroundProp.propData.propId != background.BackgroundProp.PropId)
+        {
+            stage = "reference-save-background";
+            throw new InvalidOperationException("reference-save-background");
+        }
+        // Validate the exact native serialized prop IDs, not just live hierarchy counts.
+        var expectedIds = new HashSet<int>(assets.Where(x => x.Role != "background")
+            .Select(x => MatchingProps(x).Single().PropId));
+        var serializedIds = data.props == null ? new int[0] :
+            data.props.Where(x => x != null).Select(x => x.propId).ToArray();
+        if (expectedIds.Count != assets.Length - 1 || data.props == null ||
+            serializedIds.Length != data.props.Length || serializedIds.Distinct().Count() != serializedIds.Length ||
+            !expectedIds.SetEquals(serializedIds))
+        {
+            stage = "reference-save-props-expected-" + expectedIds.Count + "-actual-" + serializedIds.Length +
+                "-missing-" + expectedIds.Except(serializedIds).Count() +
+                "-extra-" + serializedIds.Except(expectedIds).Count();
+            throw new InvalidOperationException("reference-save-props");
+        }
+        // Index image is cosmetic; save the native scene first, then let the ordinary
+        // transition and close paths update campaign metadata. Reopening remains mandatory.
+        stage = "reference-native-save";
+        if (!storage.SaveStoryData(data, false)) throw new InvalidOperationException("reference-native-save-failed");
     }
 
     private IEnumerable ConfirmReference(SaveFileStorage storage, ReferenceAsset[] assets, bool configure)
