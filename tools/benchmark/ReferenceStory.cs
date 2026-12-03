@@ -506,17 +506,10 @@ internal sealed partial class EditorScenario
 
     private IEnumerable MeasureReferenceWindow(string name)
     {
-        expectedFocus = Application.isFocused;
-        Write(name + "-focus", expectedFocus ? "1" : "0");
-        watchFocus = true;
-        try
-        {
-            Step(name + "-ready");
-            foreach (var frame in Wait(name + "-sampler", () => File.Exists(Path.Combine(root, name + "-done")), 90f))
-                yield return frame;
-            Step(name + "-end");
-        }
-        finally { watchFocus = false; }
+        Step(name + "-ready");
+        foreach (var frame in Wait(name + "-sampler", () => File.Exists(Path.Combine(root, name + "-done")), 150f))
+            yield return frame;
+        Step(name + "-end");
     }
 
     private IEnumerator RunReferenceBenchmark()
@@ -615,10 +608,7 @@ internal sealed partial class EditorScenario
                 foreach (var frame in ObserveReferenceScene(storage, 1, still)) yield return frame;
                 Step("static-verified-" + i);
             }
-            expectedFocus = Application.isFocused;
-            Write("steady-focus", expectedFocus ? "1" : "0");
             Step("steady-ready");
-            watchFocus = true;
             while (true) yield return null;
         }
         finally { Application.runInBackground = oldBackground; }

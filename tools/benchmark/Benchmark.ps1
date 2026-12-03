@@ -38,6 +38,9 @@ $catalogSamples = @()
 $cycleEvidence = @()
 $catalogViewport = 'unknown'
 $sceneFocus = 'unknown'
+$sceneFocusByWindow = @{}
+$focusEpoch = 0
+$focusValue = $null
 if ($automated) { $ConfirmationFile = Join-Path $AutomationDirectory 'steady-ready' }
 if (-not $ImportComplete -and -not $ConfirmationFile) { throw 'Confirm completed import or supply the trial confirmation file.' }
 $installation = Find-DDInstallation $GameRoot
@@ -161,15 +164,30 @@ try {
                 if (-not $importStart) { $importStart = Read-DDTime 'import-start' }
                 if (-not $importEnd) { $importEnd = Read-DDTime 'import-end' }
             }
+            $focusChanged = $false
             if ($referenceRun) {
+                while (Test-Path -LiteralPath ($focusPath = Join-Path $AutomationDirectory ('focus-' + ($focusEpoch + 1)))) {
+                    $focusValue = [IO.File]::ReadAllText($focusPath)
+                    if ($focusValue -notin @('0','1')) { throw 'Invalid reference focus record.' }
+                    $focusEpoch++
+                    $focusChanged = $true
+                }
                 foreach ($window in @('static','animated')) {
+                    if ($sceneFocusByWindow.ContainsKey($window)) { continue }
                     $windowStart = Read-DDTime ($window + '-ready')
-                    if ($windowStart -and $utc.AddSeconds(-$interval) -ge $windowStart -and $sceneSamples[$window].Count -lt 12) {
+                    if ($focusChanged) { $sceneSamples[$window].Clear() }
+                    if ($windowStart -and $focusEpoch -and -not $focusChanged -and $utc.AddSeconds(-$interval) -ge $windowStart) {
                         $sceneSamples[$window].Add($sample)
                         if ($sceneSamples[$window].Count -eq 12) {
+                            $sceneFocusByWindow[$window] = $focusValue
                             [IO.File]::WriteAllText((Join-Path $AutomationDirectory ($window + '-done')), '')
                         }
                     }
+                }
+                if ($focusChanged -and $begin) {
+                    $stable.Clear()
+                    $begin = $null
+                    $steadyFocus = $null
                 }
             }
             if (-not $confirmed -and (Test-Path -LiteralPath $ConfirmationFile -PathType Leaf)) {
@@ -200,8 +218,9 @@ try {
                     $ready = $ram.Minimum -gt 0 -and ($ram.Maximum - $ram.Minimum) -le [math]::Max(64, 0.05 * $ram.Maximum) -and
                         ($load.Maximum - $load.Minimum) -le [math]::Max(3, 0.5 * $load.Maximum)
                 }
-                if ($ready) {
+                if ($ready -and (-not $referenceRun -or $focusEpoch)) {
                     $begin = $utc
+                    if ($referenceRun) { $steadyFocus = $focusValue -eq '1' }
                 }
             }
             if ($utc -ge $deadline) { break }
@@ -294,7 +313,7 @@ try {
         }
         if ($catalogRun) {
             $steadyFocusPath = Join-Path $AutomationDirectory 'steady-focus'
-            if (Test-Path -LiteralPath $steadyFocusPath) {
+            if (-not $referenceRun -and (Test-Path -LiteralPath $steadyFocusPath)) {
                 $steadyFocusValue = [IO.File]::ReadAllText($steadyFocusPath)
                 if ($steadyFocusValue -in @('0', '1')) { $steadyFocus = $steadyFocusValue -eq '1' }
             }
@@ -353,12 +372,8 @@ try {
     if ($catalogRun -and (Test-Path -LiteralPath (Join-Path $AutomationDirectory 'error')) -and
         -not $issues.Contains('sampling-interrupted')) { $issues.Add('catalog-interrupted') }
     if ($referenceRun) {
-        $focusValues = @(foreach ($window in @('static','animated')) {
-            $focusPath = Join-Path $AutomationDirectory ($window + '-focus')
-            if (Test-Path -LiteralPath $focusPath) { [IO.File]::ReadAllText($focusPath) }
-        })
-        if ($focusValues.Count -eq 2 -and @($focusValues | Where-Object { $_ -notin @('0','1') }).Count -eq 0) {
-            $sceneFocus = $focusValues -join ' '
+        if ($sceneFocusByWindow.Count -eq 2) {
+            $sceneFocus = "$($sceneFocusByWindow.static) $($sceneFocusByWindow.animated)"
         } else { $issues.Add('reference-window-focus-unknown') }
         if ($ReferenceSHA256 -cnotmatch '^[A-F0-9]{64}$' -or $ReferenceWorkloadSHA256 -cnotmatch '^[A-F0-9]{64}$' -or
             $sceneSamples.static.Count -ne 12 -or $sceneSamples.animated.Count -ne 12 -or
@@ -446,6 +461,7 @@ try {
         ScenarioSHA256 = $ScenarioHash; StepEvidence = $steps; BoundaryCounters = $boundaries
         ReferenceSHA256 = $ReferenceSHA256; ReferenceWorkloadSHA256 = $ReferenceWorkloadSHA256
         StaticSamples = $sceneSamples.static.ToArray(); AnimatedSamples = $sceneSamples.animated.ToArray()
+        ReferenceFocusChanges = if ($referenceRun) { [Math]::Max(0, $focusEpoch - 1) } else { $null }
         CatalogSamples = $catalogSamples; CatalogWindows = $catalogWindows; CatalogCycles = $cycleEvidence
         OffscreenSamples = $offscreenSamples; ReturnedSamples = $returnedSamples
         Activity = $activity; LaunchUtc = $launchUtc; StartupSamples = $startupSamples

@@ -71,13 +71,16 @@ try {
     $groups = @($reports | Group-Object -Property Run)
     if (-not $Pair -and $groups.Count -lt 3) { throw 'At least three independent A1/B/A2 triplets are required.' }
     if ($Pair -and ($groups.Count -ne 1 -or $reports.Count -ne 2)) { throw 'Pair mode requires one A1 and one B report.' }
-    if ($Pair -and @($reports | Where-Object { $_.ValidationStatus -and $_.ValidationStatus -ne 'valid' }).Count) {
-        Save-DDInvalidPair $reports 'phase-validation-failed'
-        return
-    }
     $first = $reports[0]
     $automated = $first.Control -eq 'same-loader-and-harness'
     $referenceRun = $automated -and $first.Scenario -eq 'reference-ab'
+    $rejected = @($reports | Where-Object { $_.ValidationStatus -and $_.ValidationStatus -ne 'valid' })
+    $featureRejected = $referenceRun -and $rejected.Count -eq 1 -and $rejected[0].Phase -eq 'B' -and
+        @($rejected[0].ValidationIssues).Count -eq 1 -and $rejected[0].ValidationIssues[0] -eq 'reference-feature-not-verified'
+    if ($Pair -and $rejected.Count -and -not $featureRejected) {
+        Save-DDInvalidPair $reports 'phase-validation-failed'
+        return
+    }
     $catalogRun = $automated -and $first.Scenario -in @('catalog','reference-ab')
     if ($catalogRun -and $first.Workload.Scope -ne 'catalog-scroll') { throw 'Incomplete catalog workload.' }
     if ($automated -and (-not $Pair -or $first.ScenarioSHA256 -cnotmatch '^[A-F0-9]{64}$' -or
@@ -132,6 +135,16 @@ try {
                 $r.ReferenceWorkloadSHA256 -cne $first.ReferenceWorkloadSHA256 -or
                 $r.StaticSamples.Count -ne 12 -or $r.AnimatedSamples.Count -ne 12 -or $r.CatalogCycles.Count -ne 2)) {
                 throw 'Fixed reference windows or identity differed.'
+            }
+            if ($referenceRun) {
+                foreach ($window in @('StaticSamples','AnimatedSamples')) {
+                    $windowSamples = @($r.$window)
+                    $elapsed = ((Convert-DDUtc $windowSamples[-1].Utc) - (Convert-DDUtc $windowSamples[0].Utc)).TotalSeconds +
+                        $windowSamples[0].IntervalSeconds
+                    if ($elapsed -lt 59 -or @($windowSamples | Where-Object {
+                        $_.IntervalSeconds -lt 3 -or $_.IntervalSeconds -gt 8
+                    }).Count) { throw 'Reference window duration was incomplete.' }
+                }
             }
             if ($automated -and ($r.Control -ne $first.Control -or $r.ScenarioSHA256 -cne $first.ScenarioSHA256 -or
                 $r.PluginSHA256 -cne $first.PluginSHA256 -or $r.SettingsEvidence -ne 'harness' -or $r.Loader -ne 'Pinned')) {
@@ -236,8 +249,9 @@ try {
         } else { 'unavailable' }
     }
     [ordered]@{
-        Status = if ($referenceRun) { 'provisional' } elseif ($catalogRun) { 'partial' } elseif ($Pair) { 'provisional' } else { 'release-matrix' }
+        Status = if ($featureRejected) { 'invalid' } elseif ($referenceRun) { 'provisional' } elseif ($catalogRun) { 'partial' } elseif ($Pair) { 'provisional' } else { 'release-matrix' }
         WorkloadMode = if ($referenceRun) { 'fixed-reference' } elseif ($catalogRun) { 'startup/catalog-only' } else { 'standard' }
+        Reason = if ($featureRejected) { 'reference-feature-not-verified' } else { $null }
         Control = $first.Control; ReferenceSHA256 = $first.ReferenceSHA256
         ReferenceWorkloadSHA256 = $first.ReferenceWorkloadSHA256
         Schema = 3; Scenario = $first.Scenario; Profile = $first.Profile; GameSHA256 = $first.GameSHA256; PluginSHA256 = $modHash

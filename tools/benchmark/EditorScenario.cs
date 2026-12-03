@@ -21,7 +21,8 @@ using UIMisc;
 internal sealed partial class EditorScenario : BaseUnityPlugin
 {
     private string root, stage = "boot";
-    private bool quitRequested, watchFocus, expectedFocus;
+    private bool quitRequested, watchFocus, expectedFocus, referenceMeasurement;
+    private int focusEpoch;
     private IEnumerator scenario;
     private static readonly BindingFlags Members = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
     private static readonly FieldInfo Thumbnail = typeof(LoadedFile).GetField("thumbnail", Members);
@@ -39,6 +40,8 @@ internal sealed partial class EditorScenario : BaseUnityPlugin
         if (!File.Exists(permit)) { root = null; return; }
         string mode = File.ReadAllText(permit);
         if (mode != "catalog" && mode != "synthetic" && mode != "reference" && mode != "reference-benchmark") { root = null; return; }
+        referenceMeasurement = mode == "reference-benchmark";
+        if (referenceMeasurement) RecordFocus(Application.isFocused);
         using (var process = System.Diagnostics.Process.GetCurrentProcess()) Write("pid", process.Id.ToString());
         scenario = mode == "reference" ? RunReference() : mode == "reference-benchmark" ? RunReferenceBenchmark() :
             mode == "catalog" ? RunCatalog() : RunSynthetic();
@@ -92,10 +95,22 @@ internal sealed partial class EditorScenario : BaseUnityPlugin
 
     private void OnApplicationFocus(bool focused)
     {
+        if (referenceMeasurement)
+        {
+            if (focused != expectedFocus && !quitRequested) RecordFocus(focused);
+            return;
+        }
         if (!watchFocus || focused == expectedFocus || quitRequested) return;
         watchFocus = false;
         if (!File.Exists(Path.Combine(root, "error"))) Write("error", "catalog-focus-changed");
         FinishScenario();
+    }
+
+    private void RecordFocus(bool focused)
+    {
+        expectedFocus = focused;
+        // Leave the preceding record available until the new epoch is complete.
+        Write("focus-" + (++focusEpoch).ToString(System.Globalization.CultureInfo.InvariantCulture), focused ? "1" : "0");
     }
 
     private static T[] Find<T>() where T : UnityEngine.Object =>
