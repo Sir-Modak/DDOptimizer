@@ -17,6 +17,8 @@ internal static class CatalogTexturePatch
         private int ended;
         internal Import Parent;
         internal string SynchronousFailure;
+        internal string DispatchKind = "unknown";
+        internal string DeclineReason => "native-declined-" + DispatchKind;
         internal string PathForClassification => path;
         internal Import(string path) { this.path = path; }
         internal void Decline(string reason)
@@ -275,12 +277,52 @@ internal static class CatalogTexturePatch
 
     internal static void InstallImportObserver(Harmony harmony, Assembly game) => InstallImportObserver(harmony, LoadMethod(game));
 
+    private static readonly string[] NativeDispatchNames = {
+        "HandleAudioLoading", "HandleSpriteLoading", "HandleVideoLoading",
+        "HandleGameObjectLoading", "HandleAnimationLoading", "HandleObjLoading"
+    };
+
     private static void InstallImportObserver(Harmony harmony, MethodBase load)
     {
         var action = load.GetParameters()[1].ParameterType;
+        // Exact seven-argument internal dispatches; the three-argument GameObject
+        // overload has a different purpose and is deliberately not hooked.
+        var handlers = NativeDispatchNames.Select(name => load.DeclaringType.GetMethod(name, Instance, null,
+            new[] { typeof(string), typeof(System.IO.FileInfo), typeof(DateTime), typeof(string),
+                typeof(bool), action, typeof(Action) }, null)).ToArray();
+        if (handlers.Any(method => method == null || method.ReturnType != typeof(void)))
+            throw new InvalidOperationException("Native import dispatch signatures changed.");
         var prefix = typeof(CatalogTexturePatch).GetMethod(nameof(BeforeLoad)).MakeGenericMethod(action.GetGenericArguments());
+        var dispatch = typeof(CatalogTexturePatch).GetMethod(nameof(BeforeNativeDispatch)).MakeGenericMethod(action.GetGenericArguments());
         harmony.Patch(load, prefix: new HarmonyMethod(prefix), transpiler: Hook(nameof(ObserveLoadExits)),
             finalizer: Hook(nameof(AfterLoad)));
+        foreach (var handler in handlers) harmony.Patch(handler, prefix: new HarmonyMethod(dispatch));
+    }
+
+    public static void BeforeNativeDispatch<TType, TFile>(MethodBase __originalMethod,
+        ref Action<TType, TFile> __5, ref Action __6)
+    {
+        var measurement = currentImport;
+        if (measurement == null) return;
+        switch (__originalMethod.Name)
+        {
+            case "HandleAudioLoading": measurement.DispatchKind = "audio"; break;
+            case "HandleSpriteLoading": measurement.DispatchKind = "sprite"; break;
+            case "HandleVideoLoading": measurement.DispatchKind = "video"; break;
+            case "HandleGameObjectLoading": measurement.DispatchKind = "game-object"; break;
+            case "HandleAnimationLoading": measurement.DispatchKind = "animation"; break;
+            case "HandleObjLoading": measurement.DispatchKind = "obj"; break;
+            default: return;
+        }
+        // Public Load receives the original optional arguments unchanged. At the
+        // verified internal dispatch, absent callbacks only guard notifications:
+        // cache hit, successful material creation, or native failure. Supply a
+        // diagnostic-only notification at that boundary, never a fake outcome.
+        // Animation can delegate to Video; the existing observer is forwarded.
+        if (__5 == null)
+            __5 = (type, file) => measurement.End(file != null, "null-result");
+        if (__6 == null)
+            __6 = () => measurement.Decline(measurement.DeclineReason);
     }
 
     internal static void Install(Harmony harmony, Assembly game, Type row)
@@ -357,7 +399,7 @@ internal static class CatalogTexturePatch
             {
                 try { unavailable(); }
                 catch { measurement.End(false, "subscriber-exception"); throw; }
-                measurement.Decline("native-declined");
+                measurement.Decline(measurement.DeclineReason);
             };
         System.Threading.Interlocked.Increment(ref importStarted);
         System.Threading.Interlocked.Increment(ref importPending);

@@ -184,6 +184,42 @@ internal static class RealBinding
 
         var nativeLoad = gameModule.GetType("DynamicDungeons.FileHandling.OpenFileHandler").Methods
             .Single(m => m.Name == "Load" && m.Parameters.Count == 5);
+        var handlerType = nativeLoad.DeclaringType;
+        string[] names = { "Audio", "Sprite", "Video", "GameObject", "Animation", "Obj" };
+        foreach (string name in names)
+        {
+            var handler = handlerType.Methods.Single(m => m.Name == "Handle" + name + "Loading" && m.Parameters.Count == 7);
+            Require(handler.Parameters[5].ParameterType.FullName == nativeLoad.Parameters[1].ParameterType.FullName &&
+                handler.Parameters[6].ParameterType.FullName == "System.Action",
+                "Internal native callback signatures changed.");
+            var closure = handlerType.NestedTypes.Single(t => t.Methods.Any(m => m.Name == "<Handle" + name + "Loading>b__0"));
+            // Optional completion callbacks are either guarded notification calls
+            // or forwarded to another exact native loader. The public Load
+            // arguments remain untouched when absent.
+            foreach (var m in new[] { handler }.Concat(closure.Methods.Where(m => m.HasBody)))
+            {
+                var instructions = m.Body.Instructions;
+                foreach (var ins in instructions.Where(i => i.OpCode.Code == Code.Ldfld && i.Operand is FieldReference field &&
+                    (field.Name == "onLoadFinished" || field.Name == "onLoadUnableToFinish")))
+                {
+                    int at = instructions.IndexOf(ins);
+                    var next = instructions[at + 1];
+                    bool guarded = next.OpCode.Code == Code.Dup &&
+                        (instructions[at + 2].OpCode.Code == Code.Brtrue || instructions[at + 2].OpCode.Code == Code.Brtrue_S);
+                    bool forwarded = instructions.Skip(at + 1).Take(9).Any(i => i.Operand is MethodReference call &&
+                        (call.Name == "HandleVideoLoading" || call.DeclaringType.FullName == "DynamicDungeons.FileHandling.FileHandler"));
+                    Require(guarded || forwarded, "An optional native callback controls a non-notification branch.");
+                }
+            }
+        }
+        var preloadCalls = gameModule.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasBody)
+            .SelectMany(m => m.Body.Instructions.Where(i => i.Operand is MethodReference call && call.FullName == nativeLoad.FullName)
+                .Select(i => new { Method = m, Instruction = i })).ToArray();
+        Require(preloadCalls.Any(x => x.Method.DeclaringType.FullName.Contains("LoadAssetsInCurrentSaveFile") &&
+            x.Instruction.Previous.OpCode.Code == Code.Ldnull &&
+            x.Instruction.Previous.Previous.OpCode.Code == Code.Ldnull &&
+            x.Instruction.Previous.Previous.Previous.Previous.OpCode.Code == Code.Ldnull),
+            "Native campaign preload no longer uses three absent callbacks.");
         var nativeReturns = nativeLoad.Body.Instructions.Where(i => i.OpCode.Code == Code.Ret).ToArray();
         Require(nativeLoad.Body.ExceptionHandlers.Count == 0 &&
             nativeReturns.Select(i => i.Offset).SequenceEqual(new[] { 29, 65, 138, 166, 194, 222, 250, 278, 306, 380 }),

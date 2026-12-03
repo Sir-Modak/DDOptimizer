@@ -166,6 +166,7 @@ internal sealed class PatchFixture
         if (CatalogTexturePatch.ImportsPending != 0 || CatalogTexturePatch.ImportsCompleted != 1)
             throw new Exception("Native callback did not complete its import.");
         VerifyImportObservation();
+        VerifyInternalDispatchObservation();
 
         Sprite Publish(TestVideo owner, Action notification = null)
         {
@@ -309,6 +310,62 @@ internal sealed class PatchFixture
             CatalogTexturePatch.ImportsPending != 0 || !CatalogTexturePatch.ImportFailureSummary.Contains("subscriber-exception:1"))
             throw new Exception("Subscriber exception was duplicated or hidden.");
         Console.WriteLine("PASS native import observer: null callbacks, exact rejection branches, nested/async completion, duplicate notification and subscriber exception.");
+    }
+
+    // Same argument positions as the two verified internal native handlers.
+    private static void HandleVideoLoading(string path, FileInfo file, DateTime time, string tag,
+        bool cached, Action<int, string> completed, Action unavailable) { }
+
+    private static void HandleAnimationLoading(string path, FileInfo file, DateTime time, string tag,
+        bool cached, Action<int, string> completed, Action unavailable) { }
+
+    private static void VerifyInternalDispatchObservation()
+    {
+        var flags = BindingFlags.Static | BindingFlags.NonPublic;
+        var video = typeof(PatchFixture).GetMethod("HandleVideoLoading", flags);
+        var animation = typeof(PatchFixture).GetMethod("HandleAnimationLoading", flags);
+        long started = CatalogTexturePatch.ImportsStarted, completed = CatalogTexturePatch.ImportsCompleted;
+        long failed = CatalogTexturePatch.ImportsFailed;
+        Action<int, string> success = null;
+        Action<Exception> error = null;
+        Action unavailable = null;
+
+        CatalogTexturePatch.BeforeLoad<int, string>("preload.webm", ref success, ref error, ref unavailable, out var preload);
+        if (success != null || error != null || unavailable != null)
+            throw new Exception("Public preload callbacks were changed.");
+        CatalogTexturePatch.BeforeNativeDispatch(video, ref success, ref unavailable);
+        if (success == null || unavailable == null) throw new Exception("Internal preload outcome was not observed.");
+        CatalogTexturePatch.AfterLoad(preload, null);
+        success(0, "native asset");
+        success(0, "same asset");
+        if (CatalogTexturePatch.ImportsCompleted != completed + 1 || CatalogTexturePatch.ImportsPending != 0)
+            throw new Exception("Native preload completion was lost or counted twice.");
+
+        success = (kind, file) => { };
+        unavailable = null;
+        CatalogTexturePatch.BeforeLoad<int, string>("declined.webm", ref success, ref error, ref unavailable, out var rejected);
+        var originalSuccess = success;
+        CatalogTexturePatch.BeforeNativeDispatch(animation, ref success, ref unavailable);
+        var internalError = unavailable;
+        CatalogTexturePatch.BeforeNativeDispatch(video, ref success, ref unavailable);
+        if (success != originalSuccess || unavailable != internalError)
+            throw new Exception("Native forwarding replaced an existing callback.");
+        CatalogTexturePatch.AfterLoad(rejected, null);
+        unavailable();
+        if (CatalogTexturePatch.ImportsFailed != failed + 1 || CatalogTexturePatch.ImportsPending != 0 ||
+            !CatalogTexturePatch.ImportFailureSummary.Contains("native-declined-video:1"))
+            throw new Exception("The asynchronous native failure was not observed at its final dispatch.");
+
+        success = null;
+        unavailable = null;
+        CatalogTexturePatch.BeforeLoad<int, string>("synchronous.webm", ref success, ref error, ref unavailable, out var sync);
+        CatalogTexturePatch.BeforeNativeDispatch(video, ref success, ref unavailable);
+        unavailable();
+        CatalogTexturePatch.AfterLoad(sync, null);
+        if (CatalogTexturePatch.ImportsStarted != started + 3 || CatalogTexturePatch.ImportsCompleted != completed + 1 ||
+            CatalogTexturePatch.ImportsFailed != failed + 2 || CatalogTexturePatch.ImportsPending != 0)
+            throw new Exception("Synchronous internal decline was not finalized.");
+        Console.WriteLine("PASS internal load observation: native preload, forwarded dispatch, async/sync decline, unchanged public callbacks.");
     }
 
     private static void VerifyWaitingLifetime()
