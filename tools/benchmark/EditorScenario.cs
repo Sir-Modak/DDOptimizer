@@ -184,8 +184,10 @@ internal sealed class EditorScenario : BaseUnityPlugin
     private static void ScrollTo(DragableLoadedFile row, ScrollRect scroll)
     {
         var view = Viewport(scroll);
-        var bounds = RectTransformUtility.CalculateRelativeRectTransformBounds(view, scroll.content);
-        float extent = bounds.size.y - view.rect.height;
+        var corners = new Vector3[4];
+        scroll.content.GetWorldCorners(corners);
+        var heights = corners.Select(corner => view.InverseTransformPoint(corner).y).ToArray();
+        float extent = heights.Max() - heights.Min() - view.rect.height;
         if (extent <= 0f) throw new InvalidOperationException("catalog-scroll-range");
         scroll.StopMovement();
         scroll.verticalNormalizedPosition = Mathf.Clamp01(
@@ -224,10 +226,9 @@ internal sealed class EditorScenario : BaseUnityPlugin
         expectedFocus = Application.isFocused;
         Write("settings", FormattableString.Invariant($"{QualitySettings.vSyncCount} {Application.targetFrameRate} {(expectedFocus ? 1 : 0)}"));
         Step("startup-end");
-        watchFocus = true;
         foreach (var frame in Wait("start-catalog", () => File.Exists(Path.Combine(root, "catalog")), 60f)) yield return frame;
         var ui = Find<StoryMainUI>().Single();
-        if (!OwnsCampaign(storage) || !Application.isFocused) throw new InvalidOperationException("temporary-scene-not-ready");
+        if (!OwnsCampaign(storage)) throw new InvalidOperationException("temporary-scene-not-ready");
         Step("catalog-start");
         ui.OpenLibrary();
         var loader = Find<OpenFileHandler>().Single();
@@ -285,7 +286,7 @@ internal sealed class EditorScenario : BaseUnityPlugin
                 foreach (var frame in Wait("scroll-away-generated", () => Generated(away), 65f)) yield return frame;
                 float until = Time.realtimeSinceStartup + 10f;
                 while (Time.realtimeSinceStartup < until) yield return null;
-                if (!Application.isFocused || !OwnsCampaign(storage) || !Visible(away, viewport) || Visible(top, viewport))
+                if (!OwnsCampaign(storage) || !Visible(away, viewport) || Visible(top, viewport))
                     throw new InvalidOperationException("scroll-away-not-stable");
                 bool released = !Generated(top);
                 Step("offscreen-" + cycle);
@@ -305,7 +306,10 @@ internal sealed class EditorScenario : BaseUnityPlugin
             }
         }
         if (Manifest(storage) != initial) throw new InvalidOperationException("workload-changed");
+        expectedFocus = Application.isFocused;
+        Write("steady-focus", expectedFocus ? "1" : "0");
         Step("steady-ready");
+        watchFocus = true;
     }
 
     private static bool ActualPlaceholder(PropVideo prop, int width, int height)

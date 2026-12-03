@@ -112,7 +112,7 @@ try {
                 $r.LogicalProcessors -ne $first.LogicalProcessors) {
                 throw 'Reports are not independent, complete, and comparable.'
             }
-            foreach ($field in @('Images', 'Videos', 'AssetMiB', 'Width', 'Height', 'Displays', 'SameInBothArms', 'MediaSHA256', 'DisplayGeometry', 'Items', 'Scope', 'Focused', 'Viewport')) {
+            foreach ($field in @('Images', 'Videos', 'AssetMiB', 'Width', 'Height', 'Displays', 'SameInBothArms', 'MediaSHA256', 'DisplayGeometry', 'Items', 'Scope', 'Focused', 'SteadyFocused', 'Viewport')) {
                 if ($r.Workload.$field -ne $first.Workload.$field) { throw 'Workload properties differed between reports.' }
             }
             $arm = if ($r.Phase -eq 'B' -and $r.Profile -ne 'Thumbnail') { 'optimizer' } else { 'control' }

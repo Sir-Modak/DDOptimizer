@@ -29,7 +29,7 @@ $ErrorActionPreference = 'Stop'
 $automated = -not [string]::IsNullOrWhiteSpace($AutomationDirectory)
 $catalogRun = $automated -and $Scenario -eq 'catalog'
 $scope = if ($catalogRun) { 'unknown' } else { 'synthetic-full' }
-$catalogCount = $catalogVideos = $catalogImages = $focus = $null
+$catalogCount = $catalogVideos = $catalogImages = $focus = $steadyFocus = $null
 $catalogSamples = @()
 $cycleEvidence = @()
 $catalogViewport = 'unknown'
@@ -263,6 +263,11 @@ try {
             } elseif (-not $catalogRun -or $name -in @('startup-end','steady-ready')) { $issues.Add('missing-' + $name) }
         }
         if ($catalogRun) {
+            $steadyFocusPath = Join-Path $AutomationDirectory 'steady-focus'
+            if (Test-Path -LiteralPath $steadyFocusPath) {
+                $steadyFocusValue = [IO.File]::ReadAllText($steadyFocusPath)
+                if ($steadyFocusValue -in @('0', '1')) { $steadyFocus = $steadyFocusValue -eq '1' }
+            }
             $manifestPath = Join-Path $AutomationDirectory 'catalog-manifest'
             $scopePath = Join-Path $AutomationDirectory 'catalog-scope'
             if (Test-Path -LiteralPath $manifestPath) {
@@ -298,7 +303,7 @@ try {
                 }
             }
             if ($startupEnd -le $processStart -or $MediaHash -cnotmatch '^[A-F0-9]{64}$' -or
-                $display.Count -ne 3 -or $scope -ne 'catalog-scroll' -or $null -eq $focus) { $issues.Add('scenario-boundaries-invalid') }
+                $display.Count -ne 3 -or $scope -ne 'catalog-scroll' -or $null -eq $focus -or $null -eq $steadyFocus) { $issues.Add('scenario-boundaries-invalid') }
         } else {
             $firstFramePath = Join-Path $AutomationDirectory 'first-frame-evidence'
             if ((Test-Path -LiteralPath $firstFramePath) -and [IO.File]::ReadAllText($firstFramePath) -eq 'generated-placeholder') {
@@ -402,7 +407,7 @@ try {
         Workload = [ordered]@{
             SameInBothArms = if ($automated) { 'manifest-verified' } elseif ($SameWorkloadConfirmed) { 'operator-confirmed' } else { 'unknown' }
             MediaSHA256 = $MediaHash; DisplayGeometry = $display -join ' '
-            Scope = $scope; Items = $catalogCount; Focused = $focus; Viewport = $catalogViewport
+            Scope = $scope; Items = $catalogCount; Focused = $focus; SteadyFocused = $steadyFocus; Viewport = $catalogViewport
             Images = if ($catalogRun) { $catalogImages } elseif ($PSBoundParameters.ContainsKey('ImageCount')) { $ImageCount } else { 'unknown' }
             Videos = if ($catalogRun) { $catalogVideos } elseif ($PSBoundParameters.ContainsKey('VideoCount')) { $VideoCount } else { 'unknown' }
             AssetMiB = if ($AssetMiB) { $AssetMiB } else { 'unknown' }
