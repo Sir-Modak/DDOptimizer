@@ -285,6 +285,27 @@ try {
     Assert-True ($automatic.Control -eq 'same-loader-and-harness' -and
         $automatic.Runs[0].Timings.ImportCPUSeconds.RelativePercent -eq -50) 'Automatic control and phase timings were not compared.'
 
+    $catalogPaths = @(foreach ($path in $automaticPaths) {
+        $item = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+        $item.Scenario = 'catalog'
+        $item.ImportComplete = $false
+        $item.Workload | Add-Member -NotePropertyName Scope -NotePropertyValue 'startup-only'
+        $item.Workload | Add-Member -NotePropertyName Focused -NotePropertyValue $true
+        $item | Add-Member -NotePropertyName NotTested -NotePropertyValue @('import', 'alpha')
+        $catalogPath = Join-Path $work ('catalog-' + $item.Phase + '.json')
+        $item | ConvertTo-Json -Depth 9 | Set-Content -LiteralPath $catalogPath
+        $catalogPath
+    })
+    & $compare -Pair -Report $catalogPaths -Output $summary
+    $catalog = Get-Content -LiteralPath $summary -Raw | ConvertFrom-Json
+    Assert-True ($catalog.Status -eq 'partial' -and $catalog.WorkloadMode -eq 'startup/catalog-only' -and
+        $catalog.Runs[0].Workload.Scope -eq 'startup-only' -and $catalog.Summary.RAMPrivateMiB.RelativePercent -eq -20 -and
+        $catalog.Runs[0].Phases[0].NotTested -contains 'alpha') 'Startup-only trial was discarded or passed as a full trial.'
+    $distinct = Get-Content -LiteralPath $catalogPaths[1] -Raw | ConvertFrom-Json
+    $distinct.Workload.MediaSHA256 = 'C' * 64
+    $distinct | ConvertTo-Json -Depth 9 | Set-Content -LiteralPath $catalogPaths[1]
+    Assert-Throws { & $compare -Pair -Report $catalogPaths -Output $summary } '*Workload properties differed*'
+
     $script:gpuCalls = 0
     function Get-CimInstance {
         $script:gpuCalls++

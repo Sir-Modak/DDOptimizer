@@ -56,6 +56,7 @@ function Save-DDInvalidPair($Reports, [string]$Reason) {
     $partial = @($Reports | Where-Object ValidationStatus -eq 'partial').Count -gt 0
     [ordered]@{
         Status = if ($partial) { 'partial' } else { 'invalid' }
+        WorkloadMode = if (@($Reports | Where-Object Scenario -eq 'catalog').Count) { 'startup/catalog-only' } else { 'standard' }
         Schema = 3; Reason = $Reason; Phases = @($Reports | ForEach-Object {
             @{ Phase = $_.Phase; ValidationStatus = $_.ValidationStatus; ValidationIssues = $_.ValidationIssues
                 Workload = $_.Workload; FeatureValidation = $_.FeatureValidation }
@@ -74,6 +75,8 @@ try {
     }
     $first = $reports[0]
     $automated = $first.Control -eq 'same-loader-and-harness'
+    $catalogRun = $automated -and $first.Scenario -eq 'catalog'
+    if ($catalogRun -and $first.Workload.Scope -notin @('startup-only','catalog-scroll')) { throw 'Incomplete catalog workload.' }
     if ($automated -and (-not $Pair -or $first.ScenarioSHA256 -cnotmatch '^[A-F0-9]{64}$' -or
         $first.Workload.MediaSHA256 -cnotmatch '^[A-F0-9]{64}$' -or $first.Workload.SameInBothArms -ne 'manifest-verified')) {
         throw 'Missing verified common harness or workload.'
@@ -97,7 +100,7 @@ try {
             $begin = Convert-DDUtc $r.BeginUtc
             $end = Convert-DDUtc $r.EndUtc
             $session = "$($r.EditorPid)/$($start.Ticks)"
-            if ($r.Schema -ne 3 -or $r.Profile -notin @('Thumbnail', 'FPS', 'Combined') -or $r.Profile -ne $first.Profile -or $r.ImportComplete -ne $true -or $end -lt $begin.AddSeconds(59) -or
+            if ($r.Schema -ne 3 -or $r.Profile -notin @('Thumbnail', 'FPS', 'Combined') -or $r.Profile -ne $first.Profile -or (-not $catalogRun -and $r.ImportComplete -ne $true) -or $end -lt $begin.AddSeconds(59) -or
                 $start -gt $begin -or ($previousEnd -and $start -le $previousEnd) -or $session -in $observed -or
                 @($intervals | Where-Object { $start -le $_.End -and $end -ge $_.Start }).Count -or
                 $r.Samples.Count -ne 12 -or $r.Samples[-1].Seconds -lt 59 -or
@@ -109,7 +112,7 @@ try {
                 $r.LogicalProcessors -ne $first.LogicalProcessors) {
                 throw 'Reports are not independent, complete, and comparable.'
             }
-            foreach ($field in @('Images', 'Videos', 'AssetMiB', 'Width', 'Height', 'Displays', 'SameInBothArms', 'MediaSHA256', 'DisplayGeometry')) {
+            foreach ($field in @('Images', 'Videos', 'AssetMiB', 'Width', 'Height', 'Displays', 'SameInBothArms', 'MediaSHA256', 'DisplayGeometry', 'Items', 'Scope', 'Focused', 'Viewport')) {
                 if ($r.Workload.$field -ne $first.Workload.$field) { throw 'Workload properties differed between reports.' }
             }
             $arm = if ($r.Phase -eq 'B' -and $r.Profile -ne 'Thumbnail') { 'optimizer' } else { 'control' }
@@ -132,8 +135,8 @@ try {
                 if ($automated -and $r.Phase -eq 'A1') { $baselineLoader = $r.Loader }
                 foreach ($marker in $r.Markers) { $marker.Utc = Convert-DDUtc $marker.Utc }
                 $checkProfile = if ($automated -and $r.Phase -eq 'A1') { 'control' } else { $r.Profile }
-                $confirmed = @(Confirm-DDMarkers $r.Markers $r.EditorPid $start $begin $end $r.GameSHA256 $modHash $checkProfile)
-                if ($Pair -and $r.ValidationStatus -and $r.Phase -eq 'B') {
+                $confirmed = @(Confirm-DDMarkers $r.Markers $r.EditorPid $start $begin $end $r.GameSHA256 $modHash $checkProfile -ObserveActivation:($catalogRun -and $r.Phase -eq 'B'))
+                if ($Pair -and $r.ValidationStatus -and $r.Phase -eq 'B' -and -not $catalogRun) {
                     $featureStart = if ($automated) { $r.StepEvidence.'import-start' } else { $r.FullBeginUtc }
                     $trialFeatures = Get-DDTrialFeatures $r.Markers (Convert-DDUtc $featureStart)
                     if (@($trialFeatures.Values | Where-Object { -not $_.Valid }).Count) {
@@ -156,8 +159,23 @@ try {
         $importMetric = [ordered]@{}
         $startupMetric = [ordered]@{}
         $timings = [ordered]@{}
+        $catalogMetric = [ordered]@{}
+        $offscreenMetric = [ordered]@{}
+        $returnedMetric = [ordered]@{}
         foreach ($metric in $metrics) {
             $byMetric[$metric] = Get-DDMetric $run $metric 'Samples' $Pair
+            if ($catalogRun -and $first.Workload.Scope -eq 'catalog-scroll') {
+                foreach ($window in @('CatalogSamples','OffscreenSamples','ReturnedSamples')) {
+                    $result = if ($a1[0].$window.Count -and $b[0].$window.Count) {
+                        Get-DDMetric $run $metric $window $true
+                    } else { 'unavailable' }
+                    switch ($window) {
+                        'CatalogSamples' { $catalogMetric[$metric] = $result }
+                        'OffscreenSamples' { $offscreenMetric[$metric] = $result }
+                        'ReturnedSamples' { $returnedMetric[$metric] = $result }
+                    }
+                }
+            }
             if ($Pair) {
                 $fullMetric[$metric] = Get-DDMetric $run $metric 'FullSamples' $true
                 if ($a1[0].ImportSamples.Count -and $b[0].ImportSamples.Count) {
@@ -170,7 +188,14 @@ try {
                 }
             }
         }
-        if ($automated) {
+        if ($catalogRun) {
+            $timings['StartupSeconds'] = Get-DDPairDelta $a1[0].StartupSeconds $b[0].StartupSeconds
+            if ($first.Workload.Scope -eq 'catalog-scroll') {
+                $timeA = ((Convert-DDUtc $a1[0].StepEvidence.'catalog-ready') - (Convert-DDUtc $a1[0].StepEvidence.'catalog-start')).TotalSeconds
+                $timeB = ((Convert-DDUtc $b[0].StepEvidence.'catalog-ready') - (Convert-DDUtc $b[0].StepEvidence.'catalog-start')).TotalSeconds
+                $timings['CatalogSeconds'] = Get-DDPairDelta $timeA $timeB
+            }
+        } elseif ($automated) {
             $cpuA = $a1[0].BoundaryCounters.'import-end'.CPUSeconds - $a1[0].BoundaryCounters.'import-start'.CPUSeconds
             $cpuB = $b[0].BoundaryCounters.'import-end'.CPUSeconds - $b[0].BoundaryCounters.'import-start'.CPUSeconds
             $timings = [ordered]@{
@@ -180,9 +205,11 @@ try {
             }
         }
         @{ Run = $a1[0].Run; Metrics = $byMetric; FullMetrics = $fullMetric; ImportMetrics = $importMetric
-            StartupMetrics = $startupMetric; Timings = $timings; Workload = $first.Workload; Phases = @($run | ForEach-Object {
+            StartupMetrics = $startupMetric; CatalogMetrics = $catalogMetric; OffscreenMetrics = $offscreenMetric
+            ReturnedMetrics = $returnedMetric; Timings = $timings; Workload = $first.Workload; Phases = @($run | ForEach-Object {
             @{ Phase = $_.Phase; ImportSeconds = $_.Workload.ImportSeconds; ObservedFPS = $_.ObservedFPS
-                ImportEvidence = $_.ImportEvidence; FeatureValidation = $_.FeatureValidation; Features = if ($_.Markers.Count) { $_.Markers[-1].Features } else { $null } }
+                ImportEvidence = $_.ImportEvidence; NotTested = $_.NotTested; CatalogCycles = $_.CatalogCycles
+                FeatureValidation = $_.FeatureValidation; Features = if ($_.Markers.Count) { $_.Markers[-1].Features } else { $null } }
         }) }
     })
     $summary = [ordered]@{}
@@ -194,7 +221,8 @@ try {
         } else { 'unavailable' }
     }
     [ordered]@{
-        Status = if ($Pair) { 'provisional' } else { 'release-matrix' }
+        Status = if ($catalogRun) { 'partial' } elseif ($Pair) { 'provisional' } else { 'release-matrix' }
+        WorkloadMode = if ($catalogRun) { 'startup/catalog-only' } else { 'standard' }
         Control = $first.Control
         Schema = 3; Scenario = $first.Scenario; Profile = $first.Profile; GameSHA256 = $first.GameSHA256; PluginSHA256 = $modHash
         BaselineLoader = $baselineLoader; ModifiedLoader = 'Pinned'; SettingsByArm = $settingsByArm

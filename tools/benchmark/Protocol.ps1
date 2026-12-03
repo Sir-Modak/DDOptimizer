@@ -44,7 +44,7 @@ function Read-DDMarkers([string]$Path) {
 }
 
 function Confirm-DDMarkers($Markers, [int]$EditorPid, [datetime]$ProcessStart, [datetime]$Begin, [datetime]$End,
-    [string]$GameHash, [string]$PluginHash, [string]$Profile = 'Thumbnail') {
+    [string]$GameHash, [string]$PluginHash, [string]$Profile = 'Thumbnail', [switch]$ObserveActivation) {
     $wantPreviews = $Profile -in @('Thumbnail', 'Combined')
     $wantCap = $Profile -in @('FPS', 'Combined')
     $wantPatch = if ($wantPreviews) { 'active' } else { 'disabled' }
@@ -63,7 +63,7 @@ function Confirm-DDMarkers($Markers, [int]$EditorPid, [datetime]$ProcessStart, [
     $window = @($epoch | Where-Object { $_.Utc -ge $before.Utc -and $_.Utc -le $after[0].Utc })
     $previous = $null
     foreach ($marker in $window) {
-        if ($marker.Patch -ne $wantPatch -or $marker.CapApplied -ne $wantCap -or $marker.VSync -ne $before.VSync -or $marker.TargetFPS -ne $before.TargetFPS) {
+        if ((-not $ObserveActivation -and $marker.Patch -ne $wantPatch) -or $marker.CapApplied -ne $wantCap -or $marker.VSync -ne $before.VSync -or $marker.TargetFPS -ne $before.TargetFPS) {
             throw 'The preview patch or frame settings changed during measurement.'
         }
         if ($previous -and (($marker.Utc - $previous.Utc).TotalSeconds -gt 12 -or
@@ -73,7 +73,7 @@ function Confirm-DDMarkers($Markers, [int]$EditorPid, [datetime]$ProcessStart, [
     if ($wantCap -and ($before.VSync -ne 0 -or $before.TargetFPS -le 0)) {
         throw 'Reported cap is inconsistent with VSync or target FPS.'
     }
-    if ($wantPreviews -and $before.Released -lt 1) {
+    if ($wantPreviews -and -not $ObserveActivation -and $before.Released -lt 1) {
         throw 'The workload did not release a preview CPU copy before sampling.'
     }
     # Keep the startup record in exported evidence even when sampling starts much later.
@@ -98,7 +98,7 @@ function Test-DDSettled($Records, [datetime]$Confirmed, [datetime]$Now) {
     $true
 }
 
-function Get-DDTrialFeatures($Records, [datetime]$WorkloadBegin) {
+function Get-DDTrialFeatures($Records, [datetime]$WorkloadBegin, [switch]$Catalog) {
     $observed = @($Records)
     $latest = if ($observed.Count) { $observed[-1] }
     $first = @($observed | Where-Object Utc -le $WorkloadBegin | Select-Object -Last 1)
@@ -138,7 +138,7 @@ function Get-DDTrialFeatures($Records, [datetime]$WorkloadBegin) {
                 $imports.Started -ne ($imports.Completed + $imports.Failed) -or
                 $decoders.Started -ne ($decoders.Completed + $decoders.Failed + $decoders.Cancelled)) {
                 $reason = 'unfinished-import-or-decoder'
-            } elseif ($imports.Completed -le $initial.Completed -or $decoders.Completed -le $baseline.Features.Completed) {
+            } elseif ((-not $Catalog -and $imports.Completed -le $initial.Completed) -or $decoders.Completed -le $baseline.Features.Completed) {
                 $reason = 'no-completed-import-or-decoder'
             } elseif ($decoders.Evicted -le $baseline.Features.Evicted) {
                 $reason = 'workload-did-not-exercise-eviction'

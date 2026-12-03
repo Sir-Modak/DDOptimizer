@@ -3,12 +3,15 @@ using System.Collections;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
 using BepInEx;
 using DynamicDungeons;
 using DynamicDungeons.Campaigns;
 using DynamicDungeons.FileHandling;
 using DynamicDungeons.FileHandling.LoadedFiles;
 using DynamicDungeons.Props;
+using DynamicDungeons.MainMenu;
 using DynamicDungeons.SaveLoadSystem;
 using UnityEngine;
 using UnityEngine.EventSystems;
@@ -19,7 +22,7 @@ using UIMisc;
 internal sealed class EditorScenario : BaseUnityPlugin
 {
     private string root, stage = "boot";
-    private bool quitRequested;
+    private bool quitRequested, watchFocus, expectedFocus;
     private IEnumerator scenario;
     private static readonly BindingFlags Members = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
     private static readonly FieldInfo Thumbnail = typeof(LoadedFile).GetField("thumbnail", Members);
@@ -33,9 +36,12 @@ internal sealed class EditorScenario : BaseUnityPlugin
         int index = Array.IndexOf(args, "-ddoptimizer-scenario");
         if (index < 0 || index + 1 >= args.Length || !Guid.TryParseExact(args[index + 1], "N", out _)) return;
         root = Path.Combine(Path.GetTempPath(), "ddoptimizer-ab-" + args[index + 1]);
-        if (!File.Exists(Path.Combine(root, "permit"))) { root = null; return; }
+        string permit = Path.Combine(root, "permit");
+        if (!File.Exists(permit)) { root = null; return; }
+        string mode = File.ReadAllText(permit);
+        if (mode != "catalog" && mode != "synthetic") { root = null; return; }
         using (var process = System.Diagnostics.Process.GetCurrentProcess()) Write("pid", process.Id.ToString());
-        scenario = Run();
+        scenario = mode == "catalog" ? RunCatalog() : RunSynthetic();
     }
 
     private void Update()
@@ -44,6 +50,7 @@ internal sealed class EditorScenario : BaseUnityPlugin
         if (!quitRequested && File.Exists(Path.Combine(root, "quit")))
         {
             quitRequested = true;
+            FinishScenario();
             enabled = false;
             Application.Quit();
             return;
@@ -57,8 +64,22 @@ internal sealed class EditorScenario : BaseUnityPlugin
         {
             Logger.LogWarning("Automated scenario failed at " + stage + ": " + ex);
             Write("error", stage + "-" + ex.GetType().Name);
-            scenario = null;
+            FinishScenario();
         }
+    }
+
+    private void FinishScenario()
+    {
+        (scenario as IDisposable)?.Dispose();
+        scenario = null;
+    }
+
+    private void OnApplicationFocus(bool focused)
+    {
+        if (!watchFocus || focused == expectedFocus || quitRequested) return;
+        watchFocus = false;
+        if (!File.Exists(Path.Combine(root, "error"))) Write("error", "catalog-focus-changed");
+        FinishScenario();
     }
 
     private static T[] Find<T>() where T : UnityEngine.Object =>
@@ -111,7 +132,170 @@ internal sealed class EditorScenario : BaseUnityPlugin
         return view.rect.Contains(new Vector2(point.x, point.y));
     }
 
-    private IEnumerator Run()
+    private static bool CatalogViewport(ScrollRect view) =>
+        view != null && view.isActiveAndEnabled && view.vertical && view.content != null &&
+        view.content.rect.height > (view.viewport != null ? view.viewport.rect.height : ((RectTransform)view.transform).rect.height) + 1f;
+
+    private string Manifest(SaveFileStorage storage)
+    {
+        var loader = Find<OpenFileHandler>().FirstOrDefault();
+        var items = loader == null ? Array.Empty<LoadedFile>() :
+            loader.LoadAllFromCache().Select(entry => entry.LoadedFile).Where(asset => asset != null).ToArray();
+        using (var sha = new HMACSHA256(File.ReadAllBytes(Path.Combine(root, "manifest-key"))))
+        using (var bytes = new MemoryStream())
+        {
+            using (var writer = new BinaryWriter(bytes, Encoding.UTF8, true))
+            {
+                writer.Write(UnityEngine.SceneManagement.SceneManager.GetActiveScene().buildIndex);
+                writer.Write(storage != null && storage.IsSaveFileOpen ? storage.OpenSaveFileFullPath ?? "" : "");
+                writer.Write(items.Length);
+                foreach (var item in items.OrderBy(asset => asset.Path, StringComparer.Ordinal)
+                    .ThenBy(asset => asset.LastModifiedTime.Ticks).ThenBy(asset => asset.GetType().FullName, StringComparer.Ordinal))
+                {
+                    writer.Write(item.Path ?? "");
+                    writer.Write(item.GetType().FullName);
+                    writer.Write(item.LastModifiedTime.Ticks);
+                }
+            }
+            string hash = BitConverter.ToString(sha.ComputeHash(bytes.ToArray())).Replace("-", "");
+            return FormattableString.Invariant($"{hash} {items.Length} {items.Count(asset => asset is LoadedVideoUrl)} {items.Count(asset => asset is LoadedSprite)}");
+        }
+    }
+
+    private IEnumerator RunCatalog()
+    {
+        foreach (var frame in Wait("startup", () => Find<SaveFileStorage>().Length == 1 || Find<CampaignLoader>().Length == 1, 90f))
+            yield return frame;
+        var storage = Find<SaveFileStorage>().FirstOrDefault();
+        Write("display", FormattableString.Invariant($"{Screen.width} {Screen.height} {Display.displays.Length}"));
+        expectedFocus = Application.isFocused;
+        Write("settings", FormattableString.Invariant($"{QualitySettings.vSyncCount} {Application.targetFrameRate} {(expectedFocus ? 1 : 0)}"));
+        Step("startup-end");
+        watchFocus = true;
+        foreach (var frame in Wait("start-catalog", () => File.Exists(Path.Combine(root, "catalog")), 60f)) yield return frame;
+
+        // Only use a scene opened by the normal startup path. The default main menu has no story catalog.
+        var ui = Find<StoryMainUI>().FirstOrDefault();
+        if (ui != null && Application.isFocused)
+        {
+            Step("catalog-start");
+            ui.OpenLibrary();
+            float limit = Time.realtimeSinceStartup + 8f;
+            while (Application.isFocused && Time.realtimeSinceStartup < limit &&
+                !Find<DragableLoadedFile>().Any(row => row.LoadedFile is LoadedVideoUrl &&
+                    CatalogViewport(row.GetComponentInParent<ScrollRect>()))) yield return null;
+        }
+        string initial = Manifest(storage);
+        Write("catalog-manifest", initial);
+        var candidates = Find<DragableLoadedFile>().Where(row => row.LoadedFile is LoadedVideoUrl)
+            .GroupBy(row => row.GetComponentInParent<ScrollRect>())
+            .Where(group => CatalogViewport(group.Key))
+            .OrderByDescending(group => group.Count())
+            .ThenBy(group => group.Key.transform.GetSiblingIndex()).FirstOrDefault();
+        if (ui == null || !Application.isFocused || candidates == null)
+        {
+            Write("catalog-scope", "startup-only");
+        }
+        else
+        {
+            var viewport = candidates.Key;
+            var rows = candidates.ToArray();
+            float originalPosition = viewport.verticalNormalizedPosition;
+            try
+            {
+                viewport.StopMovement();
+                viewport.verticalNormalizedPosition = 1f;
+                Canvas.ForceUpdateCanvases();
+                float opened = Time.realtimeSinceStartup;
+                while (Application.isFocused && Time.realtimeSinceStartup - opened < 10f) yield return null;
+                if (!Application.isFocused || !CatalogViewport(viewport)) throw new InvalidOperationException("catalog-interrupted");
+                var top = rows.Where(row => Visible(row, viewport))
+                    .OrderBy(row => row.LoadedFile.Path, StringComparer.Ordinal).FirstOrDefault();
+                if (top == null)
+                {
+                    Write("catalog-scope", "startup-only");
+                }
+                else
+                {
+                    Step("catalog-ready");
+                    Write("catalog-scope", "catalog-scroll");
+                    using (var hmac = new HMACSHA256(File.ReadAllBytes(Path.Combine(root, "manifest-key"))))
+                    {
+                        string id = BitConverter.ToString(hmac.ComputeHash(Encoding.UTF8.GetBytes(top.LoadedFile.Path))).Replace("-", "");
+                        Write("catalog-viewport", FormattableString.Invariant($"{id} {rows.Length}"));
+                    }
+                    for (int cycle = 1; cycle <= 2; cycle++)
+                    {
+                        bool generated = Generated(top);
+                        Step("scroll-away-" + cycle);
+                        viewport.StopMovement();
+                        viewport.verticalNormalizedPosition = 0f;
+                        Canvas.ForceUpdateCanvases();
+                        float until = Time.realtimeSinceStartup + 12f;
+                        while (Application.isFocused && Time.realtimeSinceStartup < until) yield return null;
+                        if (!Application.isFocused || !CatalogViewport(viewport) || Visible(top, viewport))
+                            throw new InvalidOperationException("scroll-away-unverified");
+                        bool released = generated && !Generated(top);
+                        Step("offscreen-" + cycle);
+                        viewport.verticalNormalizedPosition = 1f;
+                        Canvas.ForceUpdateCanvases();
+                        until = Time.realtimeSinceStartup + 12f;
+                        while (Application.isFocused && Time.realtimeSinceStartup < until) yield return null;
+                        if (!Application.isFocused || !Visible(top, viewport))
+                            throw new InvalidOperationException("scroll-return-unverified");
+                        Write("cycle-" + cycle, FormattableString.Invariant($"{(generated ? 1 : 0)} {(released ? 1 : 0)} {(Generated(top) ? 1 : 0)}"));
+                        Step("scroll-return-" + cycle);
+                    }
+                }
+            }
+            finally
+            {
+                if (viewport != null)
+                {
+                    viewport.StopMovement();
+                    viewport.verticalNormalizedPosition = originalPosition;
+                }
+            }
+        }
+        if (Manifest(storage) != initial) throw new InvalidOperationException("workload-changed");
+        Step("steady-ready");
+    }
+
+    private static bool ActualPlaceholder(PropVideo prop, int width, int height)
+    {
+        var renderer = FrameRenderer.GetValue(prop) as SpriteRenderer;
+        Sprite sprite = renderer == null ? null : renderer.sprite;
+        if (sprite == null || !renderer.gameObject.activeInHierarchy ||
+            sprite != Thumbnail.GetValue(prop.LoadedAsset) as Sprite ||
+            sprite == Placeholder.GetValue(prop.LoadedAsset) as Sprite) return false;
+        Rect rect = sprite.rect;
+        return sprite.texture != null && rect.width == width && rect.height == height &&
+            sprite.bounds.size.x > 0 && sprite.bounds.size.y > 0;
+    }
+
+    private static bool HasAlphaGradient(Texture source)
+    {
+        if (source == null) return false;
+        var target = RenderTexture.GetTemporary(32, 8, 0, RenderTextureFormat.ARGB32);
+        var pixels = new Texture2D(32, 8, TextureFormat.RGBA32, false);
+        var previous = RenderTexture.active;
+        try
+        {
+            Graphics.Blit(source, target);
+            RenderTexture.active = target;
+            pixels.ReadPixels(new Rect(0, 0, 32, 8), 0, 0);
+            var alpha = pixels.GetPixels32().Select(pixel => (int)pixel.a).ToArray();
+            return alpha.Min() < 48 && alpha.Max() > 207 && alpha.Any(value => value > 80 && value < 176);
+        }
+        finally
+        {
+            RenderTexture.active = previous;
+            Destroy(pixels);
+            RenderTexture.ReleaseTemporary(target);
+        }
+    }
+
+    private IEnumerator RunSynthetic()
     {
         foreach (var frame in Wait("startup", () => Find<SaveFileStorage>().Length == 1 && Application.isFocused, 90f)) yield return frame;
         var storage = Find<SaveFileStorage>().Single();
@@ -166,14 +350,43 @@ internal sealed class EditorScenario : BaseUnityPlugin
             prop = Find<PropVideo>().FirstOrDefault(p => p.LoadedAsset != null && p.LoadedAsset.Path == videos[0]);
             return prop != null;
         })) yield return frame;
-        foreach (var frame in Wait("first-frame", () => (bool)VideoReady.GetValue(prop) ||
-            (FrameRenderer.GetValue(prop) is SpriteRenderer preview && preview != null && preview.sprite != null))) yield return frame;
+        foreach (var frame in Wait("first-frame-or-playback", () => ActualPlaceholder(prop, 960, 540) ||
+            (bool)VideoReady.GetValue(prop))) yield return frame;
+        Write("first-frame-evidence", ActualPlaceholder(prop, 960, 540) ? "generated-placeholder" : "not-observed");
         Step("first-frame");
         foreach (var frame in Wait("video-ready", () => (bool)VideoReady.GetValue(prop) && prop.PlaybackLength > 0)) yield return frame;
+        if (prop.Resolution.x != 960 || prop.Resolution.y != 540) throw new InvalidOperationException("video-geometry");
         prop.IsPlaying.Value = true;
-        foreach (var frame in Wait("playback", () => prop.PlaybackTime > 0.1f)) yield return frame;
+        float startTime = prop.PlaybackTime;
+        foreach (var frame in Wait("playback", () => Mathf.Abs(prop.PlaybackTime - startTime) > 0.1f)) yield return frame;
         prop.IsPlaying.Value = false;
         Step("playback");
+
+        string alphaPath = files.Single(path => path.EndsWith(".webm", StringComparison.OrdinalIgnoreCase));
+        LoadedVideoUrl alphaAsset = null;
+        foreach (var frame in Wait("alpha-asset", () =>
+        {
+            alphaAsset = loader.LoadAllFromCache().Select(entry => entry.LoadedFile).OfType<LoadedVideoUrl>()
+                .FirstOrDefault(asset => asset.Path == alphaPath);
+            return alphaAsset != null;
+        })) yield return frame;
+        alphaAsset.CreateProp(Camera.main.transform.position + Camera.main.transform.forward * 10f);
+        PropVideo alphaProp = null;
+        foreach (var frame in Wait("alpha-scene-playback", () =>
+        {
+            alphaProp = Find<PropVideo>().FirstOrDefault(video => ReferenceEquals(video.LoadedAsset, alphaAsset));
+            return alphaProp != null && (bool)VideoReady.GetValue(alphaProp) && alphaProp.PlaybackLength > 0;
+        })) yield return frame;
+        if (alphaProp.Resolution.x != 640 || alphaProp.Resolution.y != 360) throw new InvalidOperationException("alpha-geometry");
+        alphaProp.IsPlaying.Value = true;
+        startTime = alphaProp.PlaybackTime;
+        foreach (var frame in Wait("alpha-playback", () => Mathf.Abs(alphaProp.PlaybackTime - startTime) > 0.1f)) yield return frame;
+        alphaProp.IsPlaying.Value = false;
+        Step("alpha-playback");
+        foreach (var frame in Wait("alpha-thumbnail", () => Thumbnail.GetValue(alphaAsset) is Sprite sprite && sprite != null &&
+            sprite != Placeholder.GetValue(alphaAsset) as Sprite)) yield return frame;
+        if (!HasAlphaGradient(((Sprite)Thumbnail.GetValue(alphaAsset)).texture)) throw new InvalidOperationException("alpha-thumbnail-pixels");
+        Step("alpha-thumbnail");
         ui.OpenLibrary();
         scroll.verticalNormalizedPosition = 1f;
         Canvas.ForceUpdateCanvases();

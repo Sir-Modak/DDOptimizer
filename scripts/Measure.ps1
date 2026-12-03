@@ -1,13 +1,16 @@
 [CmdletBinding()]
-param([string]$GameRoot, [string]$BepInExZip, [string]$ResultsDirectory = (Join-Path $PSScriptRoot '..'))
+param([string]$GameRoot, [string]$BepInExZip, [string]$ResultsDirectory = (Join-Path $PSScriptRoot '..'),
+    [switch]$Full)
+$scenarioName = if ($Full) { 'auto' } else { 'catalog' }
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Deployment.ps1')
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $output = Join-Path ([IO.Path]::GetFullPath($ResultsDirectory)) ('results-' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8))
 [void][IO.Directory]::CreateDirectory($output)
-$stage = 'isolated-profile'
+$stage = 'interactive-session'
 $journal = [Collections.Generic.List[object]]::new()
 $installed = $false
+$adapterInstalled = $false
 $owned = $null
 $arm = $null
 $status = 'blocked'
@@ -77,9 +80,9 @@ function New-DDTrialMedia([string]$Directory) {
 try {
     Assert-DDWindows
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-    # Dedicated runner/profile provisioning sets this for its own account. A normal user
-    # session is deliberately ineligible even if this editor happens to be closed.
-    if (-not [Environment]::UserInteractive -or $env:DDOPTIMIZER_ISOLATED_SID -cne $identity.User.Value) {
+    if (-not [Environment]::UserInteractive) { throw 'No interactive Windows session.' }
+    if ($Full -and $env:DDOPTIMIZER_ISOLATED_SID -cne $identity.User.Value) {
+        $stage = 'isolated-profile'
         throw 'No explicitly provisioned isolated interactive Windows profile.'
     }
     $principal = [Security.Principal.WindowsPrincipal]::new($identity)
@@ -87,29 +90,53 @@ try {
     $stage = 'clean-installation'
     $installation = Find-DDInstallation $GameRoot
     Assert-DDEditorClosed $installation.Root
+    $originalLoader = Get-DDLoaderState $installation.Root
     if (@(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue).Count -or
-        (Get-DDLoaderState $installation.Root) -ne 'Absent' -or
-        (Test-Path -LiteralPath (Get-DDSafePath $installation.Root 'BepInEx')) -or
-        (Test-Path -LiteralPath (Get-DDSafePath $installation.Root $script:DDJournal))) { throw 'Expected a clean isolated installation.' }
+        $originalLoader -notin @('Absent', 'Pinned') -or (Test-DDOtherExtensions $installation.Root) -or
+        (Test-Path -LiteralPath (Get-DDSafePath $installation.Root $script:DDPlugin)) -or
+        (Test-Path -LiteralPath (Get-DDSafePath $installation.Root $script:DDJournal))) {
+        throw 'The trial needs a closed editor and an installation free of other mods.'
+    }
+    if ($Full -and ($originalLoader -ne 'Absent' -or (Test-Path -LiteralPath (Get-DDSafePath $installation.Root 'BepInEx')))) {
+        throw 'The full trial needs a clean isolated installation.'
+    }
     $stage = 'steam-session'
     $session = (Get-Process -Id $PID).SessionId
-    $client = @(Get-Process -Name steam -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session)
-    if ($client.Count -ne 1 -or -not $client[0].Path -or
-        -not (Get-ItemProperty -LiteralPath 'HKCU:/Software/Valve/Steam/ActiveProcess' -Name ActiveUser -ErrorAction SilentlyContinue).ActiveUser) {
-        throw 'Expected Steam signed in within the isolated session.'
+    $clients = @(Get-Process -Name steam -ErrorAction SilentlyContinue)
+    if (-not $clients.Count) {
+        $steamExe = (Get-ItemProperty -LiteralPath 'HKCU:/Software/Valve/Steam' -Name SteamExe -ErrorAction SilentlyContinue).SteamExe
+        if ($steamExe -and [IO.Path]::IsPathRooted($steamExe) -and [IO.Path]::GetFileName($steamExe) -eq 'steam.exe') {
+            $steamExe = Get-DDSafePath (Split-Path -Parent $steamExe) (Split-Path -Leaf $steamExe)
+            if (Test-Path -LiteralPath $steamExe -PathType Leaf) {
+                Start-Process -FilePath $steamExe -ArgumentList '-silent'
+            }
+        }
     }
-    $steam = $client[0].Path
-    $client[0].Dispose()
-    $stage = 'clean-editor-profile'
-    $metadata = [IO.File]::ReadAllLines((Get-DDSafePath $installation.Root 'Dynamic Dungeons Editor_Data/app.info'))
-    if ($metadata.Length -lt 2 -or @($metadata[0..1] | Where-Object { $_ -notmatch '^[A-Za-z0-9][A-Za-z0-9 ._-]{0,80}$' -or $_ -match '[ .]$' }).Count) {
-        throw 'Unexpected Unity profile identity.'
+    $steamDeadline = [DateTime]::UtcNow.AddSeconds(35)
+    do {
+        $clients = @(Get-Process -Name steam -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session)
+        $activeUser = (Get-ItemProperty -LiteralPath 'HKCU:/Software/Valve/Steam/ActiveProcess' -Name ActiveUser -ErrorAction SilentlyContinue).ActiveUser
+        if ($clients.Count -eq 1 -and $clients[0].Path -and $activeUser) { break }
+        foreach ($client in $clients) { $client.Dispose() }
+        $clients = @()
+        Start-Sleep -Seconds 1
+    } while ([DateTime]::UtcNow -lt $steamDeadline)
+    if ($clients.Count -ne 1) { throw 'Steam session unavailable or signed out.' }
+    $steam = $clients[0].Path
+    $clients[0].Dispose()
+    if ($Full) {
+        $stage = 'clean-editor-profile'
+        $metadata = [IO.File]::ReadAllLines((Get-DDSafePath $installation.Root 'Dynamic Dungeons Editor_Data/app.info'))
+        if ($metadata.Length -lt 2 -or @($metadata[0..1] | Where-Object { $_ -notmatch '^[A-Za-z0-9][A-Za-z0-9 ._-]{0,80}$' -or $_ -match '[ .]$' }).Count) {
+            throw 'Unexpected Unity profile identity.'
+        }
+        $localLow = Join-Path (Split-Path -Parent ([Environment]::GetFolderPath('LocalApplicationData'))) 'LocalLow'
+        $data = Join-Path (Join-Path $localLow $metadata[0]) $metadata[1]
+        Assert-DDDirectoryTree (Split-Path -Parent $data)
+        $prefs = 'HKCU:/Software/' + $metadata[0] + '/' + $metadata[1]
+        if ((Test-Path -LiteralPath $data) -or (Test-Path -LiteralPath $prefs)) { throw 'Existing editor data in the isolated account.' }
+
     }
-    $localLow = Join-Path (Split-Path -Parent ([Environment]::GetFolderPath('LocalApplicationData'))) 'LocalLow'
-    $data = Join-Path (Join-Path $localLow $metadata[0]) $metadata[1]
-    Assert-DDDirectoryTree (Split-Path -Parent $data)
-    $prefs = 'HKCU:/Software/' + $metadata[0] + '/' + $metadata[1]
-    if ((Test-Path -LiteralPath $data) -or (Test-Path -LiteralPath $prefs)) { throw 'Existing editor data in the isolated account.' }
 
     $stage = 'package'
     $package = Split-Path -Parent $PSScriptRoot
@@ -117,9 +144,12 @@ try {
     $adapter = Join-Path $package 'tools/benchmark/DDScenario.dll'
     $proof = Get-Content -LiteralPath (Join-Path $package 'tools/benchmark/scenario.json') -Raw | ConvertFrom-Json
     if ((Get-DDHash $adapter) -cne $proof.ScenarioSHA256) { throw 'Scenario hash mismatch.' }
-    foreach ($name in @('alpha.png','alpha.webm','video.mp4')) {
-        if ((Get-DDHash (Join-Path $fixtures $name)) -cne $proof.Media.$name) { throw 'Fixture hash mismatch.' }
+    if ($Full) {
+        foreach ($name in @('alpha.png','alpha.webm','video.mp4')) {
+            if ((Get-DDHash (Join-Path $fixtures $name)) -cne $proof.Media.$name) { throw 'Fixture hash mismatch.' }
+        }
     }
+    $manifestKey = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
 
     $stage = 'installation'
     $adapterPath = Get-DDSafePath $installation.Root 'BepInEx/plugins/DDScenario.dll'
@@ -130,11 +160,12 @@ try {
     } catch {
         if (Test-Path -LiteralPath (Get-DDSafePath $installation.Root $script:DDJournal)) {
             $transaction = Read-DDJournal $installation.Root
-            $installed = $transaction.OwnsLoader -and $transaction.PluginSHA256 -ceq $build.PluginSHA256
+            $installed = $transaction.PluginSHA256 -ceq $build.PluginSHA256 -and $transaction.OwnsLoader -eq ($originalLoader -eq 'Absent')
         }
         throw
     }
     [IO.File]::Copy($adapter, $adapterPath, $false)
+    $adapterInstalled = $true
     Trace-DD 'installation' 'test-installation-verified'
     $status = 'invalid'
     foreach ($phase in @('A1', 'B')) {
@@ -142,16 +173,24 @@ try {
         $token = [guid]::NewGuid().ToString('N')
         $arm = Join-Path ([IO.Path]::GetTempPath()) ('ddoptimizer-ab-' + $token)
         if (Test-Path -LiteralPath $arm) { throw 'Temporary directory exists.' }
-        $media = New-DDTrialMedia (Join-Path $arm 'media')
-        $manifest = $media | ConvertTo-Json -Depth 3 -Compress
-        $manifestFile = Join-Path $output 'manifest.json'
-        if ($phase -eq 'A1') { [IO.File]::WriteAllText($manifestFile, $manifest) }
-        elseif ([IO.File]::ReadAllText($manifestFile) -cne $manifest) { throw 'Workload changed between arms.' }
-        $total = ($media | ForEach-Object { $_.Bytes } | Measure-Object -Sum).Sum
-        [IO.File]::WriteAllText((Join-Path $arm 'permit'), '')
-        $params = @{ GameRoot = $installation.Root; Run = 1; Scenario = 'auto'; Profile = 'Thumbnail'; VSync = 1; TargetFPS = -1
-            OutputDirectory = $output; AutomationDirectory = $arm; ScenarioHash = $proof.ScenarioSHA256; MediaHash = Get-DDHash $manifestFile
-            VideoCount = 49; ImageCount = 1; AssetMiB = $total / 1MB; SameWorkloadConfirmed = $true }
+        [void][IO.Directory]::CreateDirectory($arm)
+        $params = @{ GameRoot = $installation.Root; Run = 1; Scenario = $scenarioName; Profile = 'Thumbnail'; VSync = 1; TargetFPS = -1
+            OutputDirectory = $output; AutomationDirectory = $arm; ScenarioHash = $proof.ScenarioSHA256; SameWorkloadConfirmed = $true }
+        if ($Full) {
+            $media = New-DDTrialMedia (Join-Path $arm 'media')
+            $manifest = $media | ConvertTo-Json -Depth 3 -Compress
+            $manifestFile = Join-Path $output 'manifest.json'
+            if ($phase -eq 'A1') { [IO.File]::WriteAllText($manifestFile, $manifest) }
+            elseif ([IO.File]::ReadAllText($manifestFile) -cne $manifest) { throw 'Workload changed between arms.' }
+            $params.MediaHash = Get-DDHash $manifestFile
+            $params.VideoCount = 49
+            $params.ImageCount = 1
+            $params.AssetMiB = ($media | ForEach-Object { $_.Bytes } | Measure-Object -Sum).Sum / 1MB
+            [IO.File]::WriteAllText((Join-Path $arm 'permit'), 'synthetic')
+        } else {
+            [IO.File]::WriteAllText((Join-Path $arm 'manifest-key'), $manifestKey)
+            [IO.File]::WriteAllText((Join-Path $arm 'permit'), 'catalog')
+        }
         $job = Start-Job -ArgumentList (Join-Path $package 'tools/benchmark/Benchmark.ps1'),$params,$phase -ScriptBlock {
             param($benchmark,$options,$name)
             & $benchmark @options -Phase $name
@@ -164,13 +203,15 @@ try {
                 Start-Sleep -Milliseconds 100
             }
             if (-not (Test-Path -LiteralPath $armed)) { throw 'Sampler did not arm.' }
+            Assert-DDEditorClosed $installation.Root
             $launch = [DateTime]::UtcNow
             $stage = 'trial-' + $phase
             $owned = @{ Directory = $arm; Token = $token; After = $launch }
             [IO.File]::WriteAllText((Join-Path $arm 'launch'), $launch.ToString('O'))
             $mode = if ($phase -eq 'A1') { '-ddoptimizer-control' } else { '-ddoptimizer-trial' }
-            Start-Process -FilePath $steam -ArgumentList @('-applaunch','1694430',$mode,'-ddoptimizer-scenario',$token,
-                '-screen-width','1280','-screen-height','720','-screen-fullscreen','0')
+            $editorArgs = @('-applaunch','1694430',$mode,'-ddoptimizer-scenario',$token)
+            if ($Full) { $editorArgs += @('-screen-width','1280','-screen-height','720','-screen-fullscreen','0') }
+            Start-Process -FilePath $steam -ArgumentList $editorArgs
             Trace-DD $stage 'started'
             $finished = Wait-Job $job -Timeout 330
             if (-not $finished) { throw 'Scenario timed out.' }
@@ -181,15 +222,17 @@ try {
             if ($job.State -in @('Running', 'NotStarted')) { Stop-Job $job }
             Remove-Job $job -Force
             if ($owned) { Stop-DDTrial @owned; $owned = $null }
-            Reset-DDTrialState
-            Remove-DDOwnedTree (Get-DDSafePath $installation.Root 'BepInEx/cache')
+            if ($Full) {
+                Reset-DDTrialState
+                Remove-DDOwnedTree (Get-DDSafePath $installation.Root 'BepInEx/cache')
+            }
             Remove-DDOwnedTree $arm
             $arm = $null
         }
     }
 
     $stage = 'comparison'
-    $reports = @(Join-Path $output 'auto-Thumbnail-1-A1.json'; Join-Path $output 'auto-Thumbnail-1-B.json')
+    $reports = @(Join-Path $output ("$scenarioName-Thumbnail-1-A1.json"); Join-Path $output ("$scenarioName-Thumbnail-1-B.json"))
     $comparison = Join-Path $output 'comparison.json'
     & (Join-Path $package 'tools/benchmark/Compare.ps1') -Pair -Report $reports -Output $comparison
     $status = (Get-Content -LiteralPath $comparison -Raw | ConvertFrom-Json).Status
@@ -200,17 +243,21 @@ try {
     try {
         if ($owned) { Stop-DDTrial @owned; $owned = $null }
         if ($installed) {
-            if (Test-Path -LiteralPath $adapterPath -PathType Leaf) {
+            if ($adapterInstalled -and (Test-Path -LiteralPath $adapterPath -PathType Leaf)) {
                 if ((Get-DDHash $adapterPath) -cne $proof.ScenarioSHA256) { throw 'Unexpected adapter change.' }
                 Remove-Item -LiteralPath $adapterPath -Force
             }
             & (Join-Path $PSScriptRoot 'Uninstall.ps1') -GameRoot $installation.Root
-            Reset-DDTrialState
-            # This directory did not exist before the test and contains only this test's loader data.
-            if (Test-DDOtherExtensions $installation.Root) { throw 'Unexpected test installation contents.' }
-            Remove-DDOwnedTree (Get-DDSafePath $installation.Root 'BepInEx')
-            if ((Get-DDLoaderState $installation.Root) -ne 'Absent' -or
-                (Test-Path -LiteralPath $data) -or (Test-Path -LiteralPath $prefs) -or
+            if ($Full) {
+                Reset-DDTrialState
+                if (Test-DDOtherExtensions $installation.Root) { throw 'Unexpected test installation contents.' }
+                Remove-DDOwnedTree (Get-DDSafePath $installation.Root 'BepInEx')
+                if ((Test-Path -LiteralPath $data) -or (Test-Path -LiteralPath $prefs)) { throw 'Isolated profile rollback failed.' }
+            }
+            if ((Get-DDLoaderState $installation.Root) -ne $originalLoader -or
+                (Test-Path -LiteralPath $adapterPath) -or
+                (Test-Path -LiteralPath (Get-DDSafePath $installation.Root $script:DDPlugin)) -or
+                (Test-Path -LiteralPath (Get-DDSafePath $installation.Root $script:DDJournal)) -or
                 (Get-DDHash $installation.Assembly) -cne $installation.GameHash) { throw 'Rollback verification failed.' }
             Trace-DD 'rollback' 'verified'
         }
@@ -224,7 +271,7 @@ try {
         [ordered]@{ Status = $status; FailureStage = $failure } |
             ConvertTo-Json | Set-Content -LiteralPath (Join-Path $output 'comparison.json') -Encoding UTF8
     }
-    [ordered]@{ Status = $status; FailureStage = $failure; Steps = $journal.ToArray() } |
+    [ordered]@{ Status = $status; Scenario = $scenarioName; FailureStage = $failure; Steps = $journal.ToArray() } |
         ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $output 'execution.json') -Encoding UTF8
     $zip = $output + '.zip'
     [IO.Compression.ZipFile]::CreateFromDirectory($output, $zip)
@@ -232,4 +279,4 @@ try {
     Write-Host ('Result: ' + $status + ' - ' + $zip)
 }
 if ($status -eq 'blocked') { throw ('Automatic scenario blocked at ' + $failure + '. See execution.json in the result ZIP.') }
-if ($status -ne 'provisional') { throw ('Automatic scenario ' + $status + '. See the result ZIP.') }
+if ($status -ne 'provisional' -and ($Full -or $status -ne 'partial' -or $failure)) { throw ('Automatic scenario ' + $status + '. See the result ZIP.') }

@@ -27,6 +27,12 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Protocol.ps1')
 . (Join-Path $PSScriptRoot 'GPU.ps1')
 $automated = -not [string]::IsNullOrWhiteSpace($AutomationDirectory)
+$catalogRun = $automated -and $Scenario -eq 'catalog'
+$scope = if ($catalogRun) { 'unknown' } else { 'synthetic-full' }
+$catalogCount = $catalogVideos = $catalogImages = $focus = $null
+$catalogSamples = @()
+$cycleEvidence = @()
+$catalogViewport = 'unknown'
 if ($automated) { $ConfirmationFile = Join-Path $AutomationDirectory 'steady-ready' }
 if (-not $ImportComplete -and -not $ConfirmationFile) { throw 'Confirm completed import or supply the trial confirmation file.' }
 $installation = Find-DDInstallation $GameRoot
@@ -131,7 +137,14 @@ try {
                             throw 'Scenario process mismatch.'
                         }
                         $display = [IO.File]::ReadAllText((Join-Path $AutomationDirectory 'display')).Split(' ')
-                        [IO.File]::WriteAllText((Join-Path $AutomationDirectory 'import'), '')
+                        if ($catalogRun) {
+                            $settings = [IO.File]::ReadAllText((Join-Path $AutomationDirectory 'settings'))
+                            if ($settings -cnotmatch '^([0-4]) (-?\d{1,5}) ([01])$') { throw 'Invalid original frame settings.' }
+                            $VSync = [int]$Matches[1]
+                            $TargetFPS = [int]$Matches[2]
+                            $focus = $Matches[3] -eq '1'
+                            [IO.File]::WriteAllText((Join-Path $AutomationDirectory 'catalog'), '')
+                        } else { [IO.File]::WriteAllText((Join-Path $AutomationDirectory 'import'), '') }
                     }
                 }
                 if (-not $importStart) { $importStart = Read-DDTime 'import-start' }
@@ -191,7 +204,7 @@ try {
         if ($stability -eq 'stable') {
             try {
                 $validateProfile = if ($automated -and $Phase -eq 'A1') { 'control' } else { $Profile }
-                $validated = @(Confirm-DDMarkers $markers $editorPid $processStart $begin $end $installation.GameHash $pluginHash $validateProfile)
+                $validated = @(Confirm-DDMarkers $markers $editorPid $processStart $begin $end $installation.GameHash $pluginHash $validateProfile -ObserveActivation:($catalogRun -and $Phase -eq 'B'))
                 if ($validated[-1].VSync -ne $VSync -or $validated[-1].TargetFPS -ne $TargetFPS) {
                     $issues.Add('frame-settings-mismatch')
                 }
@@ -213,10 +226,12 @@ try {
             }
         }
         if ($ConfirmationFile -and $Phase -eq 'B') {
-            $featureStart = if ($automated -and $importStart) { $importStart } else { $fullBegin }
-            $featureValidation = Get-DDTrialFeatures $markers $featureStart
-            foreach ($name in $featureValidation.Keys) {
-                if (-not $featureValidation[$name].Valid) { $issues.Add($name + ':' + $featureValidation[$name].Reason) }
+            $featureStart = if ($catalogRun) { $processStart } elseif ($automated -and $importStart) { $importStart } else { $fullBegin }
+            $featureValidation = Get-DDTrialFeatures $markers $featureStart -Catalog:$catalogRun
+            if (-not $catalogRun) {
+                foreach ($name in $featureValidation.Keys) {
+                    if (-not $featureValidation[$name].Valid) { $issues.Add($name + ':' + $featureValidation[$name].Reason) }
+                }
             }
         }
     }
@@ -229,7 +244,14 @@ try {
             ($Phase -ne 'B' -and -not $automated -and (Test-Path -LiteralPath $plugin))) { $issues.Add('plugin-state-changed') }
     } catch { $issues.Add('installation-recheck-failed') }
     if ($automated) {
-        foreach ($name in @('startup-end', 'import-start', 'import-end', 'first-frame', 'playback', 'scroll-return', 'reimport', 'steady-ready')) {
+        $names = if ($catalogRun) {
+            @('startup-end', 'catalog-start', 'catalog-ready', 'scroll-away-1', 'offscreen-1', 'scroll-return-1',
+                'scroll-away-2', 'offscreen-2', 'scroll-return-2', 'steady-ready')
+        } else {
+            @('startup-end', 'import-start', 'import-end', 'first-frame', 'playback', 'alpha-playback',
+                'alpha-thumbnail', 'scroll-return', 'reimport', 'steady-ready')
+        }
+        foreach ($name in $names) {
             $time = Read-DDTime $name
             if ($time) {
                 $steps[$name] = $time.ToString('O')
@@ -238,15 +260,63 @@ try {
                     $boundaries[$name] = [ordered]@{ CPUSeconds = [double]::Parse($timing[0], [cultureinfo]::InvariantCulture)
                         PrivateBytes = [long]$timing[1]; WorkingSetBytes = [long]$timing[2] }
                 }
-            } else { $issues.Add('missing-' + $name) }
+            } elseif (-not $catalogRun -or $name -in @('startup-end','steady-ready')) { $issues.Add('missing-' + $name) }
         }
-        $offscreen = Join-Path $AutomationDirectory 'offscreen-preview'
-        if (Test-Path -LiteralPath $offscreen) { $steps['offscreen-preview'] = [IO.File]::ReadAllText($offscreen) }
-        $expected = if ($Phase -eq 'B') { 'released' } else { 'resident' }
-        if ($steps['offscreen-preview'] -ne $expected) { $issues.Add('offscreen-preview-' + $expected + '-unconfirmed') }
-        if ($startupEnd -le $processStart -or $importStart -le $startupEnd -or $importEnd -lt $importStart -or
-            $MediaHash -cnotmatch '^[A-F0-9]{64}$' -or $display.Count -ne 3) { $issues.Add('scenario-boundaries-invalid') }
+        if ($catalogRun) {
+            $manifestPath = Join-Path $AutomationDirectory 'catalog-manifest'
+            $scopePath = Join-Path $AutomationDirectory 'catalog-scope'
+            if (Test-Path -LiteralPath $manifestPath) {
+                $manifest = [IO.File]::ReadAllText($manifestPath)
+                if ($manifest -cmatch '^([A-F0-9]{64}) (\d{1,8}) (\d{1,8}) (\d{1,8})$') {
+                    $MediaHash = $Matches[1]; $catalogCount = [int]$Matches[2]
+                    $catalogVideos = [int]$Matches[3]; $catalogImages = [int]$Matches[4]
+                }
+            }
+            if (Test-Path -LiteralPath $scopePath) {
+                $scopeValue = [IO.File]::ReadAllText($scopePath)
+                if ($scopeValue -in @('startup-only', 'catalog-scroll')) { $scope = $scopeValue }
+            }
+            if ($scope -eq 'catalog-scroll') {
+                $viewportPath = Join-Path $AutomationDirectory 'catalog-viewport'
+                if (Test-Path -LiteralPath $viewportPath) {
+                    $value = [IO.File]::ReadAllText($viewportPath)
+                    if ($value -cmatch '^[A-F0-9]{64} \d{1,8}$') { $catalogViewport = $value }
+                }
+                foreach ($cycle in 1..2) {
+                    $cyclePath = Join-Path $AutomationDirectory ('cycle-' + $cycle)
+                    if (Test-Path -LiteralPath $cyclePath) {
+                        $bits = [IO.File]::ReadAllText($cyclePath)
+                        if ($bits -cmatch '^([01]) ([01]) ([01])$') {
+                            $cycleEvidence += [pscustomobject]@{ Cycle = $cycle; InitiallyGenerated = $Matches[1] -eq '1'
+                                Released = $Matches[2] -eq '1'; GeneratedOnReturn = $Matches[3] -eq '1' }
+                        }
+                    }
+                }
+                if ($cycleEvidence.Count -ne 2 -or $catalogViewport -eq 'unknown' -or
+                    @($names | Where-Object { -not $steps.Contains($_) }).Count) {
+                    $issues.Add('missing-catalog-scroll-evidence')
+                }
+            }
+            if ($startupEnd -le $processStart -or $MediaHash -cnotmatch '^[A-F0-9]{64}$' -or
+                $display.Count -ne 3 -or $scope -eq 'unknown' -or $null -eq $focus) { $issues.Add('scenario-boundaries-invalid') }
+        } else {
+            $firstFramePath = Join-Path $AutomationDirectory 'first-frame-evidence'
+            if ((Test-Path -LiteralPath $firstFramePath) -and [IO.File]::ReadAllText($firstFramePath) -eq 'generated-placeholder') {
+                $steps['first-frame-evidence'] = 'generated-placeholder'
+            } else {
+                $steps['first-frame-evidence'] = 'not-observed'
+                $issues.Add('first-frame-placeholder-not-observed')
+            }
+            $offscreen = Join-Path $AutomationDirectory 'offscreen-preview'
+            if (Test-Path -LiteralPath $offscreen) { $steps['offscreen-preview'] = [IO.File]::ReadAllText($offscreen) }
+            $expected = if ($Phase -eq 'B') { 'released' } else { 'resident' }
+            if ($steps['offscreen-preview'] -ne $expected) { $issues.Add('offscreen-preview-' + $expected + '-unconfirmed') }
+            if ($startupEnd -le $processStart -or $importStart -le $startupEnd -or $importEnd -lt $importStart -or
+                $MediaHash -cnotmatch '^[A-F0-9]{64}$' -or $display.Count -ne 3) { $issues.Add('scenario-boundaries-invalid') }
+        }
     }
+    if ($catalogRun -and (Test-Path -LiteralPath (Join-Path $AutomationDirectory 'error')) -and
+        -not $issues.Contains('sampling-interrupted')) { $issues.Add('catalog-interrupted') }
     if ($stability -ne 'stable') { $issues.Add('measurement-' + $stability) }
     if ($ConfirmationFile -and -not $SameWorkloadConfirmed) { $issues.Add('workload-not-confirmed') }
     $status = if ($issues.Count -eq 0) { 'valid' }
@@ -277,36 +347,66 @@ try {
     } elseif ($confirmed) {
         $importSamples = @($full | Where-Object { (Parse-DDUtc $_.Utc) -le $confirmed })
     }
+    $catalogWindows = [ordered]@{}
+    if ($catalogRun -and $scope -eq 'catalog-scroll' -and $steps.Contains('catalog-start')) {
+        $firstCatalog = Parse-DDUtc $steps['catalog-start']
+        if ($confirmed) {
+            $catalogSamples = @($full | Where-Object {
+                $sampleUtc = Parse-DDUtc $_.Utc
+                $sampleUtc -le $confirmed -and $sampleUtc.AddSeconds(-1 * $_.IntervalSeconds) -ge $firstCatalog
+            })
+        }
+        foreach ($cycle in 1..2) {
+            $away = $steps['scroll-away-' + $cycle]
+            $off = $steps['offscreen-' + $cycle]
+            $back = $steps['scroll-return-' + $cycle]
+            if ($away -and $off -and $back) {
+                $awayUtc = Parse-DDUtc $away; $offUtc = Parse-DDUtc $off; $backUtc = Parse-DDUtc $back
+                $catalogWindows['Offscreen' + $cycle] = @($full | Where-Object {
+                    $t = Parse-DDUtc $_.Utc; $t -le $offUtc -and $t.AddSeconds(-1 * $_.IntervalSeconds) -ge $awayUtc
+                })
+                $catalogWindows['Returned' + $cycle] = @($full | Where-Object {
+                    $t = Parse-DDUtc $_.Utc; $t -le $backUtc -and $t.AddSeconds(-1 * $_.IntervalSeconds) -ge $offUtc
+                })
+            }
+        }
+    }
     $startupSeconds = if ($startupEnd) { ($startupEnd - $processStart).TotalSeconds } else { 'unknown' }
     $importEvidence = 'unavailable'
     if ($automated -and $importEnd) { $importEvidence = 'harness-callbacks' }
     elseif ($Phase -eq 'B' -and $featureValidation -and $featureValidation.Lazy.Valid) { $importEvidence = 'operator-and-plugin' }
     elseif ($confirmed) { $importEvidence = 'operator-and-process' }
+    $offscreenSamples = @((@($catalogWindows['Offscreen1']) + @($catalogWindows['Offscreen2'])) | Where-Object { $_ })
+    $returnedSamples = @((@($catalogWindows['Returned1']) + @($catalogWindows['Returned2'])) | Where-Object { $_ })
     $report = [ordered]@{
-        Schema = 3; Phase = $Phase; Run = $Run; Scenario = $Scenario; Profile = $Profile; ImportComplete = $null -ne $confirmed
+        Schema = 3; Phase = $Phase; Run = $Run; Scenario = $Scenario; Profile = $Profile; ImportComplete = (-not $catalogRun -and $null -ne $confirmed)
         SteamBuildId = $installation.BuildId; GameSHA256 = $installation.GameHash; Loader = $loader; PluginSHA256 = $pluginHash
         EditorPid = $editorPid; ProcessStartUtc = $processStart.ToString('O'); BeginUtc = $begin.ToString('O'); EndUtc = $end.ToString('O')
         LogicalProcessors = [Environment]::ProcessorCount; VSync = $VSync; TargetFPS = $TargetFPS
         SettingsEvidence = if ($automated) { 'harness' } elseif ($Phase -eq 'B') { 'plugin' } else { 'operator' }
         Control = if ($automated) { 'same-loader-and-harness' } else { 'legacy' }
         ScenarioSHA256 = $ScenarioHash; StepEvidence = $steps; BoundaryCounters = $boundaries
+        CatalogSamples = $catalogSamples; CatalogWindows = $catalogWindows; CatalogCycles = $cycleEvidence
+        OffscreenSamples = $offscreenSamples; ReturnedSamples = $returnedSamples
         Activity = $activity; LaunchUtc = $launchUtc; StartupSamples = $startupSamples
         StartupSeconds = $startupSeconds
         Stability = $stability; ValidationStatus = $status; ValidationIssues = $issues.ToArray(); FeatureValidation = $featureValidation
-        ImportEvidence = $importEvidence
+        ImportEvidence = if ($catalogRun) { 'not-tested' } else { $importEvidence }
+        NotTested = if ($catalogRun) { @('import','drag','scene-first-frame','scene-geometry','reimport','alpha','playback') } else { @('scene-alpha-compositing') }
         OperatorConfirmedUtc = if ($confirmed) { $confirmed.ToString('O') } else { 'unavailable' }
         FullBeginUtc = $fullBegin.ToString('O'); FullSamples = $full.ToArray(); Samples = $samples; Markers = $markers
         ImportSamples = $importSamples
         Workload = [ordered]@{
             SameInBothArms = if ($automated) { 'manifest-verified' } elseif ($SameWorkloadConfirmed) { 'operator-confirmed' } else { 'unknown' }
             MediaSHA256 = $MediaHash; DisplayGeometry = $display -join ' '
-            Images = if ($PSBoundParameters.ContainsKey('ImageCount')) { $ImageCount } else { 'unknown' }
-            Videos = if ($PSBoundParameters.ContainsKey('VideoCount')) { $VideoCount } else { 'unknown' }
+            Scope = $scope; Items = $catalogCount; Focused = $focus; Viewport = $catalogViewport
+            Images = if ($catalogRun) { $catalogImages } elseif ($PSBoundParameters.ContainsKey('ImageCount')) { $ImageCount } else { 'unknown' }
+            Videos = if ($catalogRun) { $catalogVideos } elseif ($PSBoundParameters.ContainsKey('VideoCount')) { $VideoCount } else { 'unknown' }
             AssetMiB = if ($AssetMiB) { $AssetMiB } else { 'unknown' }
             Width = if ($Width) { $Width } else { 'unknown' }
             Height = if ($Height) { $Height } else { 'unknown' }
             Displays = if ($DisplayCount) { $DisplayCount } else { 'unknown' }
-            ImportSeconds = if ($importEnd -and $importStart) { ($importEnd - $importStart).TotalSeconds } elseif ($ImportSeconds) { $ImportSeconds } elseif ($confirmed -and $ConfirmationFile) {
+            ImportSeconds = if ($catalogRun) { 'not-tested' } elseif ($importEnd -and $importStart) { ($importEnd - $importStart).TotalSeconds } elseif ($ImportSeconds) { $ImportSeconds } elseif ($confirmed -and $ConfirmationFile) {
                 [math]::Round(($confirmed - $fullBegin).TotalSeconds, 1)
             } else { 'unavailable' }
         }

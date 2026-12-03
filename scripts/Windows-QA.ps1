@@ -92,10 +92,18 @@ try {
     try {
         $reader = [IO.StreamReader]::new($archive.GetEntry('execution.json').Open())
         try { $execution = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
+        $reader = [IO.StreamReader]::new($archive.GetEntry('comparison.json').Open())
+        try { $comparison = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
     } finally { $archive.Dispose() }
     if ($execution.Status -notin @('blocked','invalid','partial','provisional')) { throw 'Unknown trial result.' }
     if ($execution.FailureStage -eq 'rollback') { throw 'Automatic trial rollback failed.' }
-    Write-Output ('QA automatic trial: ' + $execution.Status + ' ' + $execution.FailureStage)
+    $measurement = 'no-comparable-metrics'
+    if ($comparison.Runs.Count -eq 1 -and $comparison.Runs[0].Workload.Scope -in @('startup-only', 'catalog-scroll')) {
+        $measurement = $comparison.Runs[0].Workload.Scope
+    }
+    $trialMessage = 'QA automatic trial: ' + $execution.Status + ' ' + $measurement + ' ' + $execution.FailureStage
+    Write-Output $trialMessage
+    if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $trialMessage -Encoding UTF8 }
     [IO.File]::Copy($result[0].FullName, (Join-Path $PackageDirectory 'windows-trial-results.zip'))
     $message = 'QA Windows passed: original hook boundaries, synthetic lifecycle, diagnostics, compiled package install/remove, and verified package files.'
     Write-Output $message
