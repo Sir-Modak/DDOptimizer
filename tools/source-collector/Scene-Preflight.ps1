@@ -34,6 +34,33 @@ $gamePrefix = $installation.Root.TrimEnd('\','/') + [IO.Path]::DirectorySeparato
 if ($output -eq $installation.Root -or $output.StartsWith($gamePrefix,[StringComparison]::OrdinalIgnoreCase)) { throw 'scene-output-in-game' }
 Assert-DDDirectoryTree (Split-Path -Parent $output)
 [void][IO.Directory]::CreateDirectory($output)
+# One read-only classification of the completed reference trial. Never export log lines.
+$log = Get-DDSafePath $installation.Root 'BepInEx/LogOutput.log'
+$evidence = [ordered]@{ Run = 47151467301; Status = 'unavailable'; Exceptions = @() }
+if (Test-Path -LiteralPath $log -PathType Leaf) {
+    $modified = (Get-Item -LiteralPath $log).LastWriteTimeUtc
+    $first = [DateTimeOffset]::Parse('2026-12-03T16:40:50Z').UtcDateTime
+    $last = [DateTimeOffset]::Parse('2026-12-03T16:41:10Z').UtcDateTime
+    if ($modified -ge $first -and $modified -le $last) {
+        $tail = @(Get-Content -LiteralPath $log -Tail 2400)
+        if (@($tail | Where-Object { $_ -match 'refresh-callback' }).Count) {
+            $evidence.Status = 'attributed'
+            $evidence.Exceptions = @(for ($i=0; $i -lt $tail.Count; $i++) {
+                $type = [regex]::Match($tail[$i], '\b(?:NullReferenceException|MissingReferenceException|InvalidOperationException|ArgumentException|ObjectDisposedException)\b').Value
+                if (!$type) { continue }
+                $stack = $tail[$i..([Math]::Min($i+15,$tail.Count-1))] -join " "
+                if ($stack -notmatch 'LoadedVideoUrl[.:]+ProcessFrame') { continue }
+                $frames = @([regex]::Matches($stack,'\b(?:DragableLoadedFile|PropVideoUnity|PropVideo|LoadedVideoUrl|BasePropInspector|PropBase|Prop|LayoutRebuilder|CatalogLayoutPatch|CatalogTexturePatch)[.:]+(?:OnRefresh|OnLoadedFileRefreshed|ShowFirstFramePlaceholder|ProcessFrame|ForceRebuildLayoutImmediate|BeginOpenMedia|UpdateInspectors|AfterFrame|Refresh)\b') |
+                    ForEach-Object Value | Select-Object -Unique)
+                [ordered]@{ Type=$type; Frames=$frames }
+            }) | Select-Object -First 12
+        }
+    }
+}
+$evidence | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $output 'scene-preflight.json') -Encoding UTF8
+Write-Output ($evidence | ConvertTo-Json -Depth 6 -Compress)
+return
+
 $repoSpec = Read-SceneJson (Join-Path $PSScriptRoot '../benchmark/fixed-workload.json')
 $service = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'DDOptimizer/BenchmarkAssets'
 $stage = 'service-manifest'
