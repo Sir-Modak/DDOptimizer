@@ -114,6 +114,16 @@ internal static class ThumbnailPatch
                 !list.Skip(store + 1).Take(detach - store - 1).Any(i => i.opcode == OpCodes.Callvirt && Equals(i.operand, removeFrame)))
                 throw new InvalidOperationException("Unexpected thumbnail player detach boundary.");
 
+            if (trackLeases)
+            {
+                var invoke = typeof(Action).GetMethod(nameof(Action.Invoke));
+                var callbacks = list.Skip(detach + 1).Where(i => i.opcode == OpCodes.Callvirt && Equals(i.operand, invoke)).ToArray();
+                if (callbacks.Length != 1)
+                    throw new InvalidOperationException("Unexpected thumbnail refresh dispatch.");
+                callbacks[0].opcode = OpCodes.Call;
+                callbacks[0].operand = typeof(CatalogTexturePatch).GetMethod(nameof(CatalogTexturePatch.NotifyRefresh));
+            }
+
             // This is after return to the dedicated pool and both unsubscriptions, before refreshed
             // can synchronously lease the same player again.
             int after = detach + 1;

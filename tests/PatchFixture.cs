@@ -163,7 +163,7 @@ internal sealed class PatchFixture
         if (CatalogTexturePatch.ImportsPending != 0 || CatalogTexturePatch.ImportsCompleted != 1)
             throw new Exception("Native callback did not complete its import.");
 
-        Sprite Publish(TestVideo owner)
+        Sprite Publish(TestVideo owner, Action notification = null)
         {
             CatalogTexturePatch.BeforeGenerate(owner);
             var player = owner.Player.GetComponent<VideoPlayer>();
@@ -172,7 +172,12 @@ internal sealed class PatchFixture
             owner.Current = Sprite.Create(texture, default, default);
             owner.Player = null;
             CatalogTexturePatch.TakenFrame(player);
-            CatalogTexturePatch.AfterFrame(player, state, null);
+            Exception failure = null;
+            try { CatalogTexturePatch.NotifyRefresh(notification); }
+            catch (NullReferenceException ex) { failure = ex; }
+            CatalogTexturePatch.AfterFrame(player, state, failure);
+            if (notification != null && failure == null)
+                throw new Exception("A native subscriber exception was lost.");
             return owner.Current;
         }
 
@@ -221,6 +226,24 @@ internal sealed class PatchFixture
         if (first.Player != null || first.Pool.Returns != 1 || wrong.Stops != 1 || wrong.url != "" ||
             CatalogTexturePatch.Pending != 0 || CatalogTexturePatch.Cancelled != 2 || CatalogTexturePatch.QueuedCancelled != 1)
             throw new Exception("Reimport did not cancel its previous decoder before pool return.");
+        var isolated = Asset();
+        var isolatedRow = new TestRow { File = isolated };
+        CatalogTexturePatch.Attach(isolatedRow, isolated);
+        bool subsequentSubscriberRan = false;
+        Action callbacks = () => throw new NullReferenceException("Simulated late native subscriber.");
+        callbacks += () => subsequentSubscriberRan = true;
+        var pinned = Publish(isolated, callbacks);
+
+        var unrelated = Asset();
+        var unrelatedRow = new TestRow { File = unrelated };
+        CatalogTexturePatch.Attach(unrelatedRow, unrelated);
+        var released = Publish(unrelated);
+        Time.realtimeSinceStartup = 35;
+        CatalogTexturePatch.Tick();
+        if (!subsequentSubscriberRan || !CatalogTexturePatch.Active || pinned.Destroyed ||
+            !released.Destroyed || CatalogTexturePatch.Pending != 0 ||
+            CatalogTexturePatch.RefreshCallbackFailures != 1)
+            throw new Exception("A late refresh callback affected another asset's lifecycle.");
         Console.WriteLine("PASS synthetic catalog lifetime, multi-row eviction, pinned consumers and cancelled preparation.");
     }
 

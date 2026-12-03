@@ -75,6 +75,8 @@ internal static class CatalogTexturePatch
     internal static long Failed { get; private set; }
     internal static int Pending => Leases.Count + waiting;
     internal static long Evicted { get; private set; }
+    internal static long RefreshCallbackFailures { get; private set; }
+    internal static string LastRefreshCallback { get; private set; } = "none";
     internal static long QueuedCancelled { get; private set; }
     internal static int Waiting => waiting;
     internal static string Failure { get; private set; } = "none";
@@ -693,6 +695,34 @@ internal static class CatalogTexturePatch
         }
     }
 
+    public static void NotifyRefresh(Action callbacks)
+    {
+        if (callbacks == null) return;
+        if (frameLease == null)
+        {
+            callbacks();
+            return;
+        }
+
+        // A delayed publication can cross a scene boundary. Notify live subscribers
+        // independently and retain the original exception after the other callbacks run.
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo failure = null;
+        foreach (Action callback in callbacks.GetInvocationList())
+        {
+            if (callback.Target is UnityEngine.Object target && target == null) continue;
+            try { callback(); }
+            catch (Exception ex)
+            {
+                RefreshCallbackFailures++;
+                var method = callback.Method;
+                LastRefreshCallback = (method.DeclaringType?.Name ?? "unknown") + "." + method.Name + "." + ex.GetType().Name;
+                if (failure == null)
+                    failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex);
+            }
+        }
+        failure?.Throw();
+    }
+
     public static void AfterFrame(VideoPlayer __0, FrameState __state, Exception __exception)
     {
         if (__state == null) return;
@@ -720,7 +750,13 @@ internal static class CatalogTexturePatch
                     }
                     FailLease(__0, lease);
                 }
-                else Fallback("refresh-callback");
+                else
+                {
+                    // The native frame and pool return succeeded. A subscriber may
+                    // already hold this sprite, so quarantine this asset only.
+                    state.Escaped = true;
+                    state.RetryBlocked = true;
+                }
             }
             ReleaseOwned(lease.Owner, state, lease.Retired, state.Owned);
         }

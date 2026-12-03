@@ -1,5 +1,5 @@
 function Read-DDMarkers([string]$Path) {
-    $pattern = '(?:^|\]\s+)DDOPT03 (start|sample) (\S+) (\d{1,10}) (0\.2\.0) ([A-F0-9]{64}) ([A-F0-9]{64}) (active|disabled|unsupported|rejected|fallback) (\d{1,3}) (-?\d{1,10}) (\d{1,18}) ([01]) (-?\d{1,7})(?: (\d{1,18}))?(?: ((?:(?:active|disabled|unsupported|rejected|fallback) ){5}(?:\d{1,18} ){7}\d{1,9}))?(?: ((?:\d{1,18} ){7}[a-z0-9-]{1,32}))?(?: ((?:\d{1,18} ){2}[a-z0-9-]{1,32} [A-Za-z0-9-]{1,32}))?$'
+    $pattern = '(?:^|\]\s+)DDOPT03 (start|sample) (\S+) (\d{1,10}) (0\.2\.0) ([A-F0-9]{64}) ([A-F0-9]{64}) (active|disabled|unsupported|rejected|fallback) (\d{1,3}) (-?\d{1,10}) (\d{1,18}) ([01]) (-?\d{1,7})(?: (\d{1,18}))?(?: ((?:(?:active|disabled|unsupported|rejected|fallback) ){5}(?:\d{1,18} ){7}\d{1,9}))?(?: ((?:\d{1,18} ){7}[a-z0-9-]{1,32}))?(?: ((?:\d{1,18} ){2}[a-z0-9-]{1,32} [A-Za-z0-9-]{1,32}))?(?: (\d{1,18}) ([A-Za-z0-9_.-]{1,120}))?$'
     $file = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
     $reader = [IO.StreamReader]::new($file)
     try {
@@ -35,7 +35,9 @@ function Read-DDMarkers([string]$Path) {
                         LayoutCalls = if ($layout) { [long]$layout[0] } else { 'unknown' }
                         LayoutForced = if ($layout) { [long]$layout[1] } else { 'unknown' }
                         LayoutLastForce = if ($layout) { $layout[2] } else { 'unknown' }
-                        LazyInstallStage = if ($layout) { $layout[3] } else { 'unknown' } }
+                        LazyInstallStage = if ($layout) { $layout[3] } else { 'unknown' }
+                        RefreshCallbackFailures = if ($g[17].Success) { [long]$g[17].Value } else { 'unknown' }
+                        LastRefreshCallback = if ($g[18].Success) { $g[18].Value } else { 'unknown' } }
                 } else { $null }
                 MeasuredFPS = if ([int]$g[12].Value -ge 0) { [int]$g[12].Value / 1000.0 } else { 'unavailable' }
             }
@@ -134,6 +136,8 @@ function Get-DDTrialFeatures($Records, [datetime]$WorkloadBegin, [switch]$Catalo
             $initial = $baseline.Features.Imports
             $decoders = $latest.Features
             if (-not $imports -or -not $initial) { $reason = 'missing-import-counters' }
+            elseif ($decoders.RefreshCallbackFailures -is [ValueType] -and
+                $decoders.RefreshCallbackFailures -gt $baseline.Features.RefreshCallbackFailures) { $reason = 'native-refresh-callback-failed' }
             elseif ($imports.Failed -gt $initial.Failed -or $decoders.Failed -gt $baseline.Features.Failed) { $reason = 'import-or-decoder-failed' }
             elseif ($imports.Pending -ne 0 -or $decoders.Pending -ne 0 -or
                 $imports.Started -ne ($imports.Completed + $imports.Failed) -or
