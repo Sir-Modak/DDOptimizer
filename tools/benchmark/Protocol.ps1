@@ -1,5 +1,5 @@
 function Read-DDMarkers([string]$Path) {
-    $pattern = '(?:^|\]\s+)DDOPT03 (start|sample) (\S+) (\d{1,10}) (0\.2\.0) ([A-F0-9]{64}) ([A-F0-9]{64}) (active|disabled|unsupported|rejected|fallback) (\d{1,3}) (-?\d{1,10}) (\d{1,18}) ([01]) (-?\d{1,7})(?: (\d{1,18}))?(?: ((?:(?:active|disabled|unsupported|rejected|fallback) ){5}(?:\d{1,18} ){7}\d{1,9}))?(?: ((?:\d{1,18} ){7}[a-z0-9-]{1,32}))?(?: ((?:\d{1,18} ){2}[a-z0-9-]{1,32} [A-Za-z0-9-]{1,32}))?(?: (\d{1,18}) ([A-Za-z0-9_.-]{1,120})(?: (\d{1,18})(?: ([A-F0-9]{64}|unavailable))?)?)?$'
+    $pattern = '(?:^|\]\s+)DDOPT03 (start|sample) (\S+) (\d{1,10}) (0\.2\.0) ([A-F0-9]{64}) ([A-F0-9]{64}) (active|disabled|unsupported|rejected|fallback) (\d{1,3}) (-?\d{1,10}) (\d{1,18}) ([01]) (-?\d{1,7})(?: (\d{1,18}))?(?: ((?:(?:active|disabled|unsupported|rejected|fallback) ){5}(?:\d{1,18} ){7}\d{1,9}))?(?: ((?:\d{1,18} ){7}[a-z0-9-]{1,32}))?(?: ((?:\d{1,18} ){2}[a-z0-9-]{1,32} [A-Za-z0-9-]{1,32}))?(?: (\d{1,18}) ([A-Za-z0-9_.-]{1,120})(?: (\d{1,18})(?: ([A-F0-9]{64}|unavailable)(?: (none|[a-z-]+:\d{1,18}(?:,[a-z-]+:\d{1,18}){0,15}))?)?)?)?$'
     $file = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
     $reader = [IO.StreamReader]::new($file)
     try {
@@ -28,7 +28,8 @@ function Read-DDMarkers([string]$Path) {
                             [pscustomobject]@{ Started = [long]$split[0]; Completed = [long]$split[1]
                                 Failed = [long]$split[2]; Pending = [long]$split[3]
                                 NonMedia = if ($g[19].Success) { [long]$g[19].Value } else { 0 }
-                                FailureFingerprint = if ($g[20].Success) { $g[20].Value } else { 'unavailable' } }
+                                FailureFingerprint = if ($g[20].Success) { $g[20].Value } else { 'unavailable' }
+                                FailureKinds = if ($g[21].Success) { $g[21].Value } else { 'unavailable' } }
                         } else { $null }
                         Evicted = if ($split) { [long]$split[4] } else { 'unknown' }
                         Waiting = if ($split) { [long]$split[5] } else { 'unknown' }

@@ -15,7 +15,15 @@ internal static class CatalogTexturePatch
     {
         private readonly string path;
         private int ended;
+        internal Import Parent;
+        internal string SynchronousFailure;
+        internal string PathForClassification => path;
         internal Import(string path) { this.path = path; }
+        internal void Decline(string reason)
+        {
+            if (ReferenceEquals(currentImport, this)) SynchronousFailure = reason;
+            else End(false, reason);
+        }
         internal void End(bool success, string failure = null, bool nonMedia = false)
         {
             if (System.Threading.Interlocked.Exchange(ref ended, 1) != 0) return;
@@ -23,16 +31,29 @@ internal static class CatalogTexturePatch
             else
             {
                 if (nonMedia) System.Threading.Interlocked.Increment(ref importNonMedia);
-                RecordImportFailure(path, failure);
                 System.Threading.Interlocked.Increment(ref importFailed);
+                RecordImportFailure(path, failure);
             }
             System.Threading.Interlocked.Decrement(ref importPending);
         }
     }
     private static long importStarted, imported, importFailed, importNonMedia;
     private static int importPending;
+    [ThreadStatic] private static Import currentImport;
     private static byte[] importKey;
+    private static bool fingerprintFailed;
     private static readonly List<string> ImportFailures = new List<string>();
+    private static readonly Dictionary<string, long> ImportFailureKinds = new Dictionary<string, long>(StringComparer.Ordinal);
+    internal static string ImportFailureSummary
+    {
+        get
+        {
+            lock (ImportFailures)
+                return ImportFailureKinds.Count == 0 ? "none" :
+                    string.Join(",", ImportFailureKinds.OrderBy(x => x.Key, StringComparer.Ordinal)
+                        .Select(x => x.Key + ":" + x.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        }
+    }
     internal static string ImportFailureFingerprint
     {
         get
@@ -40,7 +61,7 @@ internal static class CatalogTexturePatch
             if (importKey == null) return "unavailable";
             lock (ImportFailures)
             {
-                if (ImportFailures.Count > 64 || ImportFailures.Count != ImportsFailed) return "unavailable";
+                if (fingerprintFailed || ImportFailures.Count > 64 || ImportFailures.Count != ImportsFailed) return "unavailable";
                 using (var hmac = new System.Security.Cryptography.HMACSHA256(importKey))
                     return Hex(hmac.ComputeHash(System.Text.Encoding.UTF8.GetBytes(string.Join("\n", ImportFailures.OrderBy(x => x, StringComparer.Ordinal)))));
             }
@@ -68,12 +89,21 @@ internal static class CatalogTexturePatch
 
     private static void RecordImportFailure(string path, string failure)
     {
-        if (importKey == null) return;
         lock (ImportFailures)
         {
-            if (ImportFailures.Count >= 65) return;
-            using (var hmac = new System.Security.Cryptography.HMACSHA256(importKey))
-                ImportFailures.Add(Hex(hmac.ComputeHash(System.Text.Encoding.UTF8.GetBytes((path ?? "").ToUpperInvariant() + "\n" + failure))));
+            // Fixed reason codes only. Do not retain or export a file path.
+            string kind = failure ?? "unknown";
+            if (kind.StartsWith("native-error-", StringComparison.Ordinal)) kind = "native-error";
+            else if (kind.StartsWith("load-exception-", StringComparison.Ordinal)) kind = "load-exception";
+            ImportFailureKinds.TryGetValue(kind, out long count);
+            ImportFailureKinds[kind] = count + 1;
+            if (importKey == null || fingerprintFailed || ImportFailures.Count >= 65) return;
+            try
+            {
+                using (var hmac = new System.Security.Cryptography.HMACSHA256(importKey))
+                    ImportFailures.Add(Hex(hmac.ComputeHash(System.Text.Encoding.UTF8.GetBytes((path ?? "").ToUpperInvariant() + "\n" + failure))));
+            }
+            catch (Exception) { fingerprintFailed = true; }
         }
     }
     private static FieldInfo openableTypes;
@@ -89,6 +119,8 @@ internal static class CatalogTexturePatch
         public readonly List<WeakReference> Rows = new List<WeakReference>();
         public readonly List<WeakReference> Inspectors = new List<WeakReference>();
         public bool Deferred, Waiting, Escaped, RetryBlocked, HasCatalogBinding;
+        // A queued request must keep its owner alive until started/cancelled.
+        public object WaitingOwner;
         public float LastVisible;
         public Sprite Owned;
         public Lease Decoder;
@@ -116,7 +148,8 @@ internal static class CatalogTexturePatch
     private static MethodInfo rowRefresh;
     private static FieldInfo preference;
     private static FieldInfo defaultThumbnail, rowImage, siblingImage, contentRefresh, refreshed;
-    private static int waiting;
+    private static readonly HashSet<Preview> WaitingOwners = new HashSet<Preview>();
+    private static int waiting => WaitingOwners.Count;
     private static FieldInfo hoverRow, boundProp, inspectorImage, thumbnail;
 
     private static int cursor;
@@ -246,7 +279,8 @@ internal static class CatalogTexturePatch
     {
         var action = load.GetParameters()[1].ParameterType;
         var prefix = typeof(CatalogTexturePatch).GetMethod(nameof(BeforeLoad)).MakeGenericMethod(action.GetGenericArguments());
-        harmony.Patch(load, prefix: new HarmonyMethod(prefix), finalizer: Hook(nameof(AfterLoad)));
+        harmony.Patch(load, prefix: new HarmonyMethod(prefix), transpiler: Hook(nameof(ObserveLoadExits)),
+            finalizer: Hook(nameof(AfterLoad)));
     }
 
     internal static void Install(Harmony harmony, Assembly game, Type row)
@@ -283,8 +317,7 @@ internal static class CatalogTexturePatch
         harmony.Patch(methods["bind"], prefix: Hook(nameof(BeforeInspect)), postfix: Hook(nameof(AfterInspect)));
         InstallStage = "patch-overlay";
         harmony.Patch(methods["overlay"], prefix: Hook(nameof(BeforeOverlay)));
-        InstallStage = "patch-load";
-        InstallImportObserver(harmony, methods["load"]);
+        // The import observer is installed independently, only for diagnostics.
         InstallStage = "patch-refresh";
         harmony.Patch(methods["refresh"], prefix: Hook(nameof(BeforeRefresh)));
         InstallStage = "patch-constructor";
@@ -298,35 +331,85 @@ internal static class CatalogTexturePatch
     public static void BeforeLoad<TType, TFile>(string __0, ref Action<TType, TFile> __1,
         ref Action<Exception> __3, ref Action __4, out Import __state)
     {
-        // HarmonyX 2.9 supplies __args as a copy. Typed ref parameters update the
-        // actual arguments consumed by the native synchronous and async loaders.
-        var measurement = new Import(__0);
+        // Preserve the actual optional callback values. SelectLoading intentionally
+        // supplies null error/unavailable handlers. The exact native early returns
+        // are observed separately, without making those arguments non-null.
+        var measurement = new Import(__0) { Parent = currentImport };
+        currentImport = measurement;
         var success = __1;
         var error = __3;
         var unavailable = __4;
-        __1 = (type, file) =>
-        {
-            try
+        if (success != null)
+            __1 = (type, file) =>
             {
-                success?.Invoke(type, file);
-                measurement.End(file != null, "null-result");
-            }
-            catch { measurement.End(false, "subscriber-exception"); throw; }
-        };
-        __3 = exception =>
-        {
-            try { error?.Invoke(exception); }
-            finally { measurement.End(false, "native-error-" + (exception?.GetType().Name ?? "unknown")); }
-        };
-        __4 = () =>
-        {
-            try { unavailable?.Invoke(); }
-            catch { measurement.End(false, "subscriber-exception"); throw; }
-            measurement.End(false, "native-declined", IsNativeNonMedia(__0));
-        };
+                try { success(type, file); measurement.End(file != null, "null-result"); }
+                catch { measurement.End(false, "subscriber-exception"); throw; }
+            };
+        if (error != null)
+            __3 = exception =>
+            {
+                try { error(exception); }
+                catch { measurement.End(false, "subscriber-exception"); throw; }
+                measurement.Decline("native-error-" + (exception?.GetType().Name ?? "unknown"));
+            };
+        if (unavailable != null)
+            __4 = () =>
+            {
+                try { unavailable(); }
+                catch { measurement.End(false, "subscriber-exception"); throw; }
+                measurement.Decline("native-declined");
+            };
         System.Threading.Interlocked.Increment(ref importStarted);
         System.Threading.Interlocked.Increment(ref importPending);
         __state = measurement;
+    }
+
+    // Original Build 26266074 OpenFileHandler.Load has ten returns: four
+    // synchronous rejection branches and six dispatches to native loaders.
+    // The branch target must include the observation even when a callback is null.
+    public static IEnumerable<CodeInstruction> ObserveLoadExits(IEnumerable<CodeInstruction> instructions)
+    {
+        var list = instructions.ToList();
+        var exits = list.Where(i => i.opcode == OpCodes.Ret).ToArray();
+        var calls = list.Where(i => i.opcode == OpCodes.Call && i.operand is MethodInfo m &&
+            m.Name.StartsWith("Handle", StringComparison.Ordinal) &&
+            m.Name.EndsWith("Loading", StringComparison.Ordinal)).ToArray();
+        string[] names = { "HandleAudioLoading", "HandleSpriteLoading", "HandleVideoLoading",
+            "HandleGameObjectLoading", "HandleAnimationLoading", "HandleObjLoading" };
+        if (exits.Length != 10 || calls.Length != names.Length ||
+            !calls.Select(i => ((MethodInfo)i.operand).Name).SequenceEqual(names) ||
+            calls.Where((i, index) => list.IndexOf(i) + 1 != list.IndexOf(exits[index + 3])).Any())
+            throw new InvalidOperationException("Native load dispatch boundaries changed.");
+        int[] rejection = { 0, 1, 2, 9 };
+        foreach (int index in rejection)
+        {
+            var ret = exits[index];
+            int at = list.IndexOf(ret);
+            if (at == 0 || ret.labels.Count == 0 || ret.blocks.Count != 0 || list[at - 1].opcode != OpCodes.Callvirt ||
+                !(list[at - 1].operand is MethodInfo invoke) || invoke.Name != "Invoke" ||
+                !invoke.DeclaringType.Name.StartsWith("Action", StringComparison.Ordinal))
+                throw new InvalidOperationException("Native load rejection boundary changed.");
+            var reason = new CodeInstruction(OpCodes.Ldc_I4, index);
+            reason.labels.AddRange(ret.labels);
+            ret.labels.Clear();
+            list.Insert(at, reason);
+            list.Insert(at + 1, new CodeInstruction(OpCodes.Call,
+                typeof(CatalogTexturePatch).GetMethod(nameof(ObserveNativeLoadExit))));
+        }
+        return list;
+    }
+
+    public static void ObserveNativeLoadExit(int index)
+    {
+        var state = currentImport;
+        if (state == null) return;
+        switch (index)
+        {
+            case 0: state.Decline("empty-path"); break;
+            case 1: state.Decline("missing-path"); break;
+            case 2: state.Decline("excluded-extension"); break;
+            case 9: state.Decline("unsupported-extension"); break;
+        }
     }
 
     private static bool IsNativeNonMedia(string path)
@@ -342,7 +425,20 @@ internal static class CatalogTexturePatch
 
     public static void AfterLoad(Import __state, Exception __exception)
     {
-        if (__exception != null) __state?.End(false, "load-exception-" + __exception.GetType().Name);
+        if (__state == null) return;
+        try
+        {
+            if (__exception != null) __state.End(false, "load-exception-" + __exception.GetType().Name);
+            else if (__state.SynchronousFailure != null)
+                __state.End(false, __state.SynchronousFailure,
+                    __state.SynchronousFailure == "unsupported-extension" && IsNativeNonMedia(__state.PathForClassification));
+            // An unobservable asynchronous outcome remains pending, never success.
+        }
+        finally
+        {
+            if (ReferenceEquals(currentImport, __state)) currentImport = __state.Parent;
+            __state.Parent = null;
+        }
     }
 
     public static IEnumerable<CodeInstruction> DeferConstructor(IEnumerable<CodeInstruction> instructions)
@@ -535,7 +631,8 @@ internal static class CatalogTexturePatch
         if ((bool)disposed.GetValue(__instance) || state.Waiting || state.Decoder != null) return false;
         state.Waiting = true;
         state.Deferred = false;
-        waiting++;
+        state.WaitingOwner = __instance;
+        WaitingOwners.Add(state);
         StartQueued(__instance, state);
         return false;
     }
@@ -566,7 +663,8 @@ internal static class CatalogTexturePatch
     {
         if (!state.Waiting) return;
         state.Waiting = false;
-        waiting--;
+        WaitingOwners.Remove(state);
+        state.WaitingOwner = null;
     }
 
     private static void ReplaceRowSprite(Component row, Sprite old, Sprite replacement)
@@ -625,7 +723,13 @@ internal static class CatalogTexturePatch
             cursor++;
             try
             {
-                if ((bool)disposed.GetValue(owner)) continue;
+                if ((bool)disposed.GetValue(owner))
+                {
+                    if (state.Waiting) QueuedCancelled++;
+                    EndWait(state);
+                    CancelDecoder(state);
+                    continue;
+                }
                 if (!Active)
                 {
                     if (state.Waiting) { EndWait(state); state.Deferred = true; }

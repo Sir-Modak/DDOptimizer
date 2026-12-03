@@ -19,7 +19,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
     private const string Version = "0.2.0";
     private const string GameHash = "A3416F140BE5EEF52E235E877E0D95219189B62C1CE3135D4461BD9D8900FE2A";
     private static DDOptimizer measurement;
-    private Harmony harmony, layoutHarmony, lazyHarmony;
+    private Harmony harmony, layoutHarmony, lazyHarmony, importHarmony;
     private string layoutState = "disabled", lazyState = "disabled", allocationState = "disabled";
     private bool quitting, report, fpsChanged, vsyncChanged, previews, decoders;
     private int pid, previousFps, previousVsync, appliedFps;
@@ -67,13 +67,20 @@ public sealed class DDOptimizer : BaseUnityPlugin
                 return;
             }
             if (control || trial) CatalogTexturePatch.ConfigureImportFingerprint(Environment.GetCommandLineArgs());
-            if (control)
+            if (report)
             {
-                // Both arms observe bounded native load outcomes with identical callbacks.
-                harmony = new Harmony(Id);
-                CatalogTexturePatch.InstallImportObserver(harmony, game);
-                return;
+                // Identical diagnostic observer in both arms. No callback changes
+                // in ordinary release use when diagnostics are disabled.
+                importHarmony = new Harmony(Id + ".imports");
+                try { CatalogTexturePatch.InstallImportObserver(importHarmony, game); }
+                catch (Exception)
+                {
+                    importHarmony.UnpatchSelf();
+                    importHarmony = null;
+                    Logger.LogWarning("Native import observation rejected.");
+                }
             }
+            if (control) return;
             if (!enabled && !trial) return;
             if (previews || decoders || direct || lazy)
             {
@@ -190,7 +197,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
     private void WriteMarker(string kind, int measuredFpsMilli)
     {
         Logger.LogInfo(String.Format(CultureInfo.InvariantCulture,
-            "DDOPT03 {0} {1:O} {2} {3} {4} {5} {6} {7} {8} {9} {10} {11} {12} {13} {14} {15} {16} {17} {18} {19} {20} {21} {22} {23} {24} {25} {26} {27} {28} {29} {30} {31} {32} {33} {34} {35} {36} {37} {38} {39} {40} {41}",
+            "DDOPT03 {0} {1:O} {2} {3} {4} {5} {6} {7} {8} {9} {10} {11} {12} {13} {14} {15} {16} {17} {18} {19} {20} {21} {22} {23} {24} {25} {26} {27} {28} {29} {30} {31} {32} {33} {34} {35} {36} {37} {38} {39} {40} {41} {42}",
             kind, DateTime.UtcNow, pid, Version, gameHash, pluginHash,
             patchState == "active" && ((previews && !ThumbnailPatch.IsEnabled) || (decoders && !ThumbnailPatch.DecoderEnabled))
                 ? "fallback" : patchState,
@@ -211,7 +218,8 @@ public sealed class DDOptimizer : BaseUnityPlugin
             CatalogLayoutPatch.Forced, CatalogLayoutPatch.LastForce, CatalogTexturePatch.InstallStage,
             CatalogTexturePatch.RefreshCallbackFailures,
             System.Text.RegularExpressions.Regex.IsMatch(CatalogTexturePatch.LastRefreshCallback, @"^[A-Za-z0-9_.-]{1,120}$")
-                ? CatalogTexturePatch.LastRefreshCallback : "unknown", CatalogTexturePatch.ImportsNonMedia, CatalogTexturePatch.ImportFailureFingerprint));
+                ? CatalogTexturePatch.LastRefreshCallback : "unknown", CatalogTexturePatch.ImportsNonMedia, CatalogTexturePatch.ImportFailureFingerprint,
+            CatalogTexturePatch.ImportFailureSummary));
     }
 
     private void RemovePatch()
@@ -248,6 +256,12 @@ public sealed class DDOptimizer : BaseUnityPlugin
         measurement = null;
         ThumbnailPatch.Disable();
         RemovePatch();
+        if (importHarmony != null)
+        {
+            try { importHarmony.UnpatchSelf(); }
+            catch (Exception) { Logger.LogWarning("Import observer teardown failed."); }
+            importHarmony = null;
+        }
         RestoreSettings();
     }
 

@@ -162,6 +162,14 @@ try {
                 })
                 $revised | Set-Content -LiteralPath $log
                 $trial = @(Read-DDMarkers $log)
+                # Round-trip the current complete marker suffix, without relying on
+                # live log output or dropping backward-compatible legacy markers.
+                $fullLine = $revised[-1] + ' 1 0 none complete 0 none 0 ' + ('C' * 64) + ' missing-path:2,excluded-extension:1'
+                $fullLine | Set-Content -LiteralPath $log
+                $newMarkers = @(Read-DDMarkers $log)
+                Assert-True ($newMarkers.Count -eq 1 -and $newMarkers[0].Features.Imports.FailureFingerprint -eq ('C' * 64) -and
+                    $newMarkers[0].Features.Imports.FailureKinds -eq 'missing-path:2,excluded-extension:1') 'Native failure evidence was lost in marker parsing.'
+                $revised | Set-Content -LiteralPath $log
                 $features = Get-DDTrialFeatures $trial $processStart
                 Assert-True ($trial.Count -eq 17 -and $trial[-1].Features.Evicted -eq 1 -and
                     @($features.Values | Where-Object Valid).Count -eq 5) 'Separated trial counters did not validate.'

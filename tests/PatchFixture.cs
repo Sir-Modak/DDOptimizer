@@ -80,6 +80,7 @@ internal sealed class PatchFixture
             throw new Exception("CPU release exception did not preserve fallback.");
         Console.WriteLine("PASS synthetic publication guards, unchanged geometry, CPU-copy release and ordinary fallback.");
         VerifyCatalogLifecycle();
+        VerifyWaitingLifetime();
     }
 
     private sealed class TestVideo
@@ -158,10 +159,13 @@ internal sealed class PatchFixture
         Action<int, string> callback = (kind, path) => { };
         Action<Exception> error = null;
         Action unavailable = null;
-        CatalogTexturePatch.BeforeLoad("fixture.mp4", ref callback, ref error, ref unavailable, out _);
+        CatalogTexturePatch.BeforeLoad("fixture.mp4", ref callback, ref error, ref unavailable, out var import);
+        if (error != null || unavailable != null) throw new Exception("Optional native callbacks were replaced.");
         callback(0, "test");
+        CatalogTexturePatch.AfterLoad(import, null);
         if (CatalogTexturePatch.ImportsPending != 0 || CatalogTexturePatch.ImportsCompleted != 1)
             throw new Exception("Native callback did not complete its import.");
+        VerifyImportObservation();
 
         Sprite Publish(TestVideo owner, Action notification = null)
         {
@@ -245,6 +249,100 @@ internal sealed class PatchFixture
             CatalogTexturePatch.RefreshCallbackFailures != 1)
             throw new Exception("A late refresh callback affected another asset's lifecycle.");
         Console.WriteLine("PASS synthetic catalog lifetime, multi-row eviction, pinned consumers and cancelled preparation.");
+    }
+
+    private static void VerifyImportObservation()
+    {
+        var patch = typeof(CatalogTexturePatch);
+        var flags = BindingFlags.Static | BindingFlags.NonPublic;
+        patch.GetField("importKey", flags).SetValue(null, Enumerable.Repeat((byte)0x45, 64).ToArray());
+        long started = CatalogTexturePatch.ImportsStarted, completed = CatalogTexturePatch.ImportsCompleted;
+        long failed = CatalogTexturePatch.ImportsFailed;
+        Action<int, string> success = null;
+        Action<Exception> error = null;
+        Action unavailable = null;
+        CatalogTexturePatch.BeforeLoad<int, string>("missing.mp4", ref success, ref error, ref unavailable, out var missing);
+        if (success != null || error != null || unavailable != null)
+            throw new Exception("Native null callback semantics changed.");
+        CatalogTexturePatch.ObserveNativeLoadExit(1);
+        CatalogTexturePatch.AfterLoad(missing, null);
+        string fingerprint = CatalogTexturePatch.ImportFailureFingerprint;
+        if (CatalogTexturePatch.ImportsFailed != failed + 1 || CatalogTexturePatch.ImportsPending != 0 ||
+            fingerprint == "unavailable" || CatalogTexturePatch.ImportFailureSummary != "missing-path:1")
+            throw new Exception("Native no-callback return was not classified.");
+
+        int seen = 0;
+        success = (kind, file) => seen++;
+        unavailable = () => seen++;
+        CatalogTexturePatch.BeforeLoad<int, string>("excluded.ext", ref success, ref error, ref unavailable, out var excluded);
+        unavailable();
+        CatalogTexturePatch.ObserveNativeLoadExit(2);
+        CatalogTexturePatch.AfterLoad(excluded, null);
+        if (seen != 1 || CatalogTexturePatch.ImportFailureSummary != "excluded-extension:1,missing-path:1" ||
+            fingerprint == CatalogTexturePatch.ImportFailureFingerprint)
+            throw new Exception("Native branch reason or fingerprint was lost.");
+
+        // Synchronous nested calls must restore their parent's state.
+        success = (kind, file) => seen++;
+        unavailable = null;
+        CatalogTexturePatch.BeforeLoad<int, string>("outer.mp4", ref success, ref error, ref unavailable, out var outer);
+        Action<int, string> innerSuccess = null;
+        Action<Exception> innerError = null;
+        Action innerUnavailable = null;
+        CatalogTexturePatch.BeforeLoad<int, string>("", ref innerSuccess, ref innerError, ref innerUnavailable, out var inner);
+        CatalogTexturePatch.ObserveNativeLoadExit(0);
+        CatalogTexturePatch.AfterLoad(inner, null);
+        CatalogTexturePatch.AfterLoad(outer, null);
+        success(0, "loaded");
+        success(0, "loaded-again");
+        if (seen != 3 || CatalogTexturePatch.ImportsCompleted != completed + 1 ||
+            CatalogTexturePatch.ImportsFailed != failed + 3 || CatalogTexturePatch.ImportsPending != 0)
+            throw new Exception("Nested/asynchronous or repeated native callback accounting failed.");
+
+        var expected = new InvalidOperationException("subscriber");
+        success = (kind, file) => throw expected;
+        CatalogTexturePatch.BeforeLoad<int, string>("subscriber.mp4", ref success, ref error, ref unavailable, out var subscriber);
+        try { success(0, "loaded"); throw new Exception("Subscriber exception swallowed."); }
+        catch (InvalidOperationException ex) { if (!ReferenceEquals(ex, expected)) throw; }
+        CatalogTexturePatch.AfterLoad(subscriber, expected);
+        if (CatalogTexturePatch.ImportsStarted != started + 5 || CatalogTexturePatch.ImportsFailed != failed + 4 ||
+            CatalogTexturePatch.ImportsPending != 0 || !CatalogTexturePatch.ImportFailureSummary.Contains("subscriber-exception:1"))
+            throw new Exception("Subscriber exception was duplicated or hidden.");
+        Console.WriteLine("PASS native import observer: null callbacks, exact rejection branches, nested/async completion, duplicate notification and subscriber exception.");
+    }
+
+    private static void VerifyWaitingLifetime()
+    {
+        var placeholder = Sprite.Create(new Texture2D(2, 2), default, default);
+        TestVideo Asset() => new TestVideo { Default = placeholder, Current = placeholder };
+        var first = Asset();
+        var second = Asset();
+        CatalogTexturePatch.BeforeGenerate(first);
+        CatalogTexturePatch.BeforeGenerate(second);
+        // Keep only a weak reference to the third queued owner.
+        var queued = QueueUnreferenced(placeholder);
+        GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+        if (!queued.IsAlive || CatalogTexturePatch.Waiting != 1 || CatalogTexturePatch.Pending != 3)
+            throw new Exception("Queued owner was collected with an outstanding request.");
+        CatalogTexturePatch.BeforeDispose(first, true); first.Disposed = true;
+        var third = (TestVideo)queued.Target;
+        Time.realtimeSinceStartup += 10;
+        CatalogTexturePatch.Tick();
+        if (CatalogTexturePatch.Waiting != 0 || third.Player == null || CatalogTexturePatch.Pending != 2)
+            throw new Exception("A queued owner did not receive the released decoder slot.");
+        CatalogTexturePatch.BeforeDispose(second, true); second.Disposed = true;
+        CatalogTexturePatch.BeforeDispose(third, true); third.Disposed = true;
+        if (CatalogTexturePatch.Pending != 0 || CatalogTexturePatch.Waiting != 0)
+            throw new Exception("Queued/active disposal left outstanding work.");
+        Console.WriteLine("PASS waiting lifetime: queued request survives GC, advances and releases its decoder.");
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static WeakReference QueueUnreferenced(Sprite placeholder)
+    {
+        var asset = new TestVideo { Default = placeholder, Current = placeholder };
+        CatalogTexturePatch.BeforeGenerate(asset);
+        return new WeakReference(asset);
     }
 
     private static void VerifyIlHashes(string report)

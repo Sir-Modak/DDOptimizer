@@ -44,6 +44,16 @@ try {
     & (Join-Path $PSScriptRoot '../tests/Test-Compile.ps1') -Dotnet $dotnet -BepInExZip $beZip -LifecycleOnly
     $stage = 'diagnostics'
     & (Join-Path $PSScriptRoot '../tests/Test.ps1') -BenchmarkOnly
+    if ($env:DD_QA_RUNTIME_CHECK_ONLY -eq 'true') {
+        [void][IO.Directory]::CreateDirectory($PackageDirectory)
+        [IO.File]::Copy((Join-Path $build 'DDOptimizer.dll'), (Join-Path $PackageDirectory 'DDOptimizer.dll'), $false)
+        [IO.File]::Copy((Join-Path $build 'build.json'), (Join-Path $PackageDirectory 'build.json'), $false)
+        [ordered]@{ Status = 'runtime-check-passed'; PluginSHA256 = $proof.PluginSHA256; GameSHA256 = $proof.GameSHA256
+            Build = 'passed'; OriginalBindings = 'passed'; Lifecycle = 'passed'; Protocol = 'passed'; EditorLaunched = $false } |
+            ConvertTo-Json | Set-Content -LiteralPath (Join-Path $PackageDirectory 'runtime-check.json') -Encoding UTF8
+        Write-Output 'PASS P2 runtime-only build and regression checks (no editor launch).'
+        return
+    }
     $stage = 'package-round-trip'
     & (Join-Path $PSScriptRoot '../tests/Test-WindowsPackage.ps1') -RunDirectory $run -BuildDirectory $build -BepInExZip $beZip *> $null
     $stage = 'package'

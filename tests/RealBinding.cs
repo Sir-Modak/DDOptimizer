@@ -182,6 +182,15 @@ internal static class RealBinding
         bool HasCall(IEnumerable body, string name, int count) => body.Cast<object>()
             .Count(i => (Emit.OpCode)opcode.GetValue(i)! == Emit.OpCodes.Call && operand.GetValue(i) is MethodInfo m && m.Name == name) == count;
 
+        var nativeLoad = gameModule.GetType("DynamicDungeons.FileHandling.OpenFileHandler").Methods
+            .Single(m => m.Name == "Load" && m.Parameters.Count == 5);
+        var nativeReturns = nativeLoad.Body.Instructions.Where(i => i.OpCode.Code == Code.Ret).ToArray();
+        Require(nativeLoad.Body.ExceptionHandlers.Count == 0 &&
+            nativeReturns.Select(i => i.Offset).SequenceEqual(new[] { 29, 65, 138, 166, 194, 222, 250, 278, 306, 380 }),
+            "Original native load outcome boundaries changed.");
+        var loadBody = CreateInstructions(nativeLoad);
+        Require(HasCall(RunTranspiler(lazy, "ObserveLoadExits", loadBody), "ObserveNativeLoadExit", 4),
+            "Native load rejection branches could not be observed.");
         var ctor = CreateInstructions(video.Methods.Single(m => m.IsConstructor && !m.IsStatic));
         Require(ctor.Cast<object>().Any(i => (Emit.OpCode)opcode.GetValue(i)! == Emit.OpCodes.Brfalse) &&
             HasCall(RunTranspiler(lazy, "DeferConstructor", ctor), "Defer", 1), "Normalized Harmony constructor guard failed.");
