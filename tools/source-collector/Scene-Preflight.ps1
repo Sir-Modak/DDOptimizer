@@ -97,13 +97,13 @@ try {
     $assembly = [Mono.Cecil.AssemblyDefinition]::ReadAssembly($installation.Assembly)
     try {
         $core = @('SaveFileStorage','CampaignData','StoryHeaderUI','StoryMainUI','CampaignLoader','OpenFileHandler',
-            'DragableLoadedFile','LoadedFile','LoadedVideoUrl','LoadedSprite','PropVideo','BaseProp','LoadedFilesVisualizer','HoverMouseMenu','ConfirmExitOnApplication')
-        $methodPattern = 'Create|Load|Open|Save|Close|Add|Set|Apply|Start|Play|Loop|Drag|Drop|Background|Weather|Overlay|Story|Campaign|Scale|Position|Resolution|Ready|Remove|Delete|Dispose|ForceQuit|get_|set_'
+            'DragableLoadedFile','LoadedFile','LoadedVideoUrl','LoadedSprite','PropVideo','BaseProp','LoadedFilesVisualizer','HoverMouseMenu','ConfirmExitOnApplication','Prop','PropSprite','PropFactory','PropBuilder','Story','Campaign','StoryHeader','StoryHeaderData','DDSceneManager','VideoPropData','SpritePropData','PropVideoData','PropSpriteData','PropVideoUnity','GlobalData','GridData','PostProcessingData','ImageEffectSprite','PathToAssetAttribute','PathToAssetExplorer')
+        $methodPattern = 'Create|Load|Open|Save|Close|Add|Set|Apply|Start|Play|Loop|Drag|Drop|Background|Weather|Overlay|Story|Campaign|Scale|Position|Resolution|Ready|Remove|Delete|Dispose|ForceQuit|ToDataClass|FromDataClass|ApplyData|OnPointerClick|GenerateThumbnail|MoveNext|Dirty|Bounds|get_|set_'
         $selected = @($assembly.MainModule.GetTypes() | Where-Object {
-            $_.Name -in $core -or ($_.Name -match 'Background|Weather|StoryData|StoryScene|StoryMatrix|PropData|SceneData|SaveFile|StoryLoader|Overlay' -and
+            $_.Name -in $core -or ($_.Name -match '^<(?:DelayOverlay|GenerateThumbnailSequentially|LoadAssetsInCurrentSaveFile|SelectLoading|HandleVideoLoading|HandleSpriteLoading)>' -and $_.FullName -match '^DynamicDungeons\.') -or ($_.Name -match 'Background|Weather|StoryData|StoryScene|StoryMatrix|PropData|SceneData|SaveFile|StoryLoader|Overlay' -and
             $_.Name -notmatch '[<>]' -and $_.FullName -match '^DynamicDungeons\.')
         } | Sort-Object FullName)
-        if ($selected.Count -gt 100) { throw 'too-many-scene-types' }
+        if ($selected.Count -gt 120) { throw 'too-many-scene-types' }
         foreach ($type in $selected) {
             $methods = @(foreach ($method in $type.Methods) {
                 if ($method.Name -notmatch $methodPattern -and $method.Name -ne '.ctor') { continue }
@@ -120,6 +120,18 @@ try {
                     Parameters = @($method.Parameters | ForEach-Object { [ordered]@{ Name = [string]$_.Name; Type = [string]$_.ParameterType.FullName } })
                     Calls = @($calls | Select-Object -First 80)
                     CallsTruncated = ($calls.Count -gt 80)
+                    Flow = @(if ($method.HasBody -and ($method.Name -in @('MoveNext','GenerateThumbnailSequentially','GenerateThumbnail','SetOverlay','DelayOverlay','OnPointerClick','ToDataClass','CreateProp','CreateSaveFile','SetBackground','CreateOrUpdateLoadedVideo','Load','SelectLoading') -or $type.Name -in @('StoryHeaderData','PropVideoData','PropSpriteData','VideoPropData','SpritePropData'))) {
+                        foreach ($i in $method.Body.Instructions | Select-Object -First 700) {
+                            $operand = $i.Operand
+                            $safe = if ($operand -is [Mono.Cecil.MethodReference] -or $operand -is [Mono.Cecil.FieldReference] -or $operand -is [Mono.Cecil.TypeReference]) { [string]$operand.FullName }
+                                elseif ($operand -is [Mono.Cecil.Cil.Instruction]) { 'IL_{0:X4}' -f $operand.Offset }
+                                elseif ($operand -is [Mono.Cecil.Cil.VariableDefinition] -or $operand -is [Mono.Cecil.ParameterDefinition]) { [string]$operand.Index }
+                                elseif ($operand -is [string]) { '[literal-redacted]' }
+                                elseif ($operand -is [ValueType]) { [string]$operand }
+                                else { $null }
+                            [ordered]@{ At = $i.Offset; Op = $i.OpCode.Name; Operand = $safe }
+                        }
+                    })
                 }
             })
             $types += [ordered]@{
@@ -144,7 +156,7 @@ $report = [ordered]@{
     Bindings = [ordered]@{ Status = $bindingStatus; Reason = $bindingError; Types = $types }
 }
 $json = ConvertTo-Json -InputObject $report -Depth 12
-if ([Text.Encoding]::UTF8.GetByteCount($json) -gt 4194304) { throw 'scene-report-too-large' }
+if ([Text.Encoding]::UTF8.GetByteCount($json) -gt 8388608) { throw 'scene-report-too-large' }
 [IO.File]::WriteAllText((Join-Path $output 'scene-preflight.json'), $json, [Text.UTF8Encoding]::new($false))
 Write-Output ('Scene preflight: ' + $check + '; verified assets: ' + $verified.Count + '; stage: ' + $stage + '; id: ' + $assetId + '; reason: ' + $failure)
 Write-Output ('Scene bindings: ' + $bindingStatus + '; types: ' + $types.Count + '; reason: ' + $bindingError)
