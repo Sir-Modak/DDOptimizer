@@ -54,8 +54,11 @@ function Stop-DDTrial([string]$Directory, [string]$Token, [datetime]$After) {
                 if ($command -notmatch ('(?:^|\s)-ddoptimizer-scenario\s+["]?' + $Token + '(?:["\s]|$)')) { continue }
             }
             [IO.File]::WriteAllText((Join-Path $Directory 'quit'), '')
-            if (-not $process.WaitForExit(10000)) { [void]$process.CloseMainWindow() }
-            if (-not $process.WaitForExit(25000)) { throw 'owned-editor-did-not-exit' }
+            if (-not $process.WaitForExit(20000)) {
+                if (Test-Path -LiteralPath (Join-Path $Directory 'quit-refused')) { throw 'owned-editor-foreign-campaign' }
+                if (Test-Path -LiteralPath (Join-Path $Directory 'quit-accepted')) { throw 'owned-editor-native-quit-pending' }
+                throw 'owned-editor-quit-not-acknowledged'
+            }
         }
         if (@(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue).Count) {
             throw 'unowned-editor-present'
@@ -64,9 +67,14 @@ function Stop-DDTrial([string]$Directory, [string]$Token, [datetime]$After) {
 }
 
 function Repair-DDPreviousTrial {
-    # These hashes belong to the closed e1cc856 incident. Diagnosis never guesses ownership.
+    # Only the two recorded interrupted QA trials are eligible for automatic recovery.
     $previousPlugin = '173757867ED9ADE882F84C05054E374C506913D88EBBC65D2D7D67A3180E0C2E'
-    $previousAdapter = '0999B06F63DA19CD14CF963C2DC946311DEFBD148B0BFF73C9043634A0840ABD'
+    $knownTrials = @(
+        @{ Hash = '0999B06F63DA19CD14CF963C2DC946311DEFBD148B0BFF73C9043634A0840ABD'
+            From = '2026-12-03T11:03:02Z'; To = '2026-12-03T11:05:12Z' },
+        @{ Hash = '860FC1696C85808537B6B521C6EFD0D5875223A3817AD9FE8130F2C7A248BD5A'
+            From = '2026-12-03T11:11:33Z'; To = '2026-12-03T11:14:35Z' }
+    )
     $oldAdapter = Get-DDSafePath $installation.Root 'BepInEx/plugins/DDScenario.dll'
     $oldJournal = Get-DDSafePath $installation.Root $script:DDJournal
     $oldPlugin = Get-DDSafePath $installation.Root $script:DDPlugin
@@ -76,10 +84,11 @@ function Repair-DDPreviousTrial {
     if ($record.PluginSHA256 -cne $previousPlugin) { throw 'previous-journal-not-owned' }
     if ((Test-Path -LiteralPath $oldPlugin) -and (Get-DDHash $oldPlugin) -cne $previousPlugin) { throw 'previous-plugin-changed' }
     $adapterPresent = Test-Path -LiteralPath $oldAdapter -PathType Leaf
-    if ($adapterPresent -and (Get-DDHash $oldAdapter) -cne $previousAdapter) { throw 'previous-adapter-changed' }
-
-    $from = [DateTimeOffset]::Parse('2026-12-03T11:03:02Z').UtcDateTime
-    $to = [DateTimeOffset]::Parse('2026-12-03T11:05:12Z').UtcDateTime
+    if ($adapterPresent) {
+        $observedHash = Get-DDHash $oldAdapter
+        $knownTrials = @($knownTrials | Where-Object Hash -CEQ $observedHash)
+        if (-not $knownTrials.Count) { throw 'previous-adapter-changed' }
+    }
     $arms = @(foreach ($dir in Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Directory -Filter 'ddoptimizer-ab-*') {
         if ($dir.Name -cnotmatch '^ddoptimizer-ab-([a-f0-9]{32})$' -or
             ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
@@ -89,8 +98,12 @@ function Repair-DDPreviousTrial {
         if (-not (Test-Path -LiteralPath $permit -PathType Leaf) -or [IO.File]::ReadAllText($permit) -cne 'catalog' -or
             -not (Test-Path -LiteralPath $launch -PathType Leaf)) { continue }
         $started = [DateTimeOffset]::Parse([IO.File]::ReadAllText($launch)).UtcDateTime
-        if ($started -ge $from -and $started -le $to) {
-            @{ Directory = $dir.FullName; Token = $token; After = $started }
+        foreach ($trial in $knownTrials) {
+            $from = [DateTimeOffset]::Parse($trial.From).UtcDateTime
+            $to = [DateTimeOffset]::Parse($trial.To).UtcDateTime
+            if ($started -ge $from -and $started -le $to) {
+                @{ Directory = $dir.FullName; Token = $token; After = $started }
+            }
         }
     })
     if (-not $adapterPresent -and -not $arms.Count) { throw 'previous-ownership-unconfirmed' }

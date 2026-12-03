@@ -50,8 +50,16 @@ internal sealed class EditorScenario : BaseUnityPlugin
         {
             quitRequested = true;
             FinishScenario();
-            enabled = false;
-            Application.Quit();
+            var storage = Find<SaveFileStorage>().FirstOrDefault();
+            if (storage != null && storage.IsSaveFileOpen && !OwnsCampaign(storage))
+            {
+                Write("quit-refused", "foreign-campaign");
+                return;
+            }
+            // Native noninteractive exit removes only the editor's confirmation handler.
+            // Application.quitting and the original SaveFileStorage.OnQuit still run.
+            Write("quit-accepted", "native-force-quit");
+            ConfirmExitOnApplication.ForceQuit();
             return;
         }
         if (scenario == null) return;
@@ -164,6 +172,27 @@ internal sealed class EditorScenario : BaseUnityPlugin
         }
     }
 
+    private static RectTransform Viewport(ScrollRect scroll) =>
+        scroll.viewport != null ? scroll.viewport : (RectTransform)scroll.transform;
+
+    private static float RowY(DragableLoadedFile row, ScrollRect scroll)
+    {
+        var rect = (RectTransform)row.transform;
+        return Viewport(scroll).InverseTransformPoint(rect.TransformPoint(rect.rect.center)).y;
+    }
+
+    private static void ScrollTo(DragableLoadedFile row, ScrollRect scroll)
+    {
+        var view = Viewport(scroll);
+        var bounds = RectTransformUtility.CalculateRelativeRectTransformBounds(view, scroll.content);
+        float extent = bounds.size.y - view.rect.height;
+        if (extent <= 0f) throw new InvalidOperationException("catalog-scroll-range");
+        scroll.StopMovement();
+        scroll.verticalNormalizedPosition = Mathf.Clamp01(
+            scroll.verticalNormalizedPosition + (RowY(row, scroll) - view.rect.center.y) / extent);
+        Canvas.ForceUpdateCanvases();
+    }
+
     private string CampaignPath => Path.Combine(root, "scenario.ddstory");
 
     private bool OwnsCampaign(SaveFileStorage storage) => storage != null && storage.IsSaveFileOpen &&
@@ -247,18 +276,20 @@ internal sealed class EditorScenario : BaseUnityPlugin
             {
                 if (!Generated(top)) throw new InvalidOperationException("catalog-preview-missing");
                 Step("scroll-away-" + cycle);
-                viewport.StopMovement();
-                viewport.verticalNormalizedPosition = 0f;
-                Canvas.ForceUpdateCanvases();
-                float until = Time.realtimeSinceStartup + 12f;
+                var away = rows.Where(row => row != top && row != null && row.isActiveAndEnabled)
+                    .OrderByDescending(row => Mathf.Abs(RowY(row, viewport) - RowY(top, viewport))).FirstOrDefault();
+                if (away == null) throw new InvalidOperationException("catalog-away-row-missing");
+                ScrollTo(away, viewport);
+                foreach (var frame in Wait("scroll-away-visible", () => Visible(away, viewport) && !Visible(top, viewport), 20f))
+                    yield return frame;
+                foreach (var frame in Wait("scroll-away-generated", () => Generated(away), 65f)) yield return frame;
+                float until = Time.realtimeSinceStartup + 10f;
                 while (Time.realtimeSinceStartup < until) yield return null;
-                if (!Application.isFocused || !OwnsCampaign(storage) || Visible(top, viewport) ||
-                    !rows.Any(row => Visible(row, viewport) && Generated(row)))
-                    throw new InvalidOperationException("scroll-away-unverified");
+                if (!Application.isFocused || !OwnsCampaign(storage) || !Visible(away, viewport) || Visible(top, viewport))
+                    throw new InvalidOperationException("scroll-away-not-stable");
                 bool released = !Generated(top);
                 Step("offscreen-" + cycle);
-                viewport.verticalNormalizedPosition = 1f;
-                Canvas.ForceUpdateCanvases();
+                ScrollTo(top, viewport);
                 foreach (var frame in Wait("scroll-return-generated", () => Visible(top, viewport) && Generated(top), 60f))
                     yield return frame;
                 Write("cycle-" + cycle, released ? "1 1 1" : "1 0 1");
