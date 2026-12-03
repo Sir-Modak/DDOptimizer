@@ -119,6 +119,7 @@ try {
                 throw 'Reports are not independent, complete, and comparable.'
             }
             foreach ($field in @('Images', 'Videos', 'AssetMiB', 'Width', 'Height', 'Displays', 'SameInBothArms', 'MediaSHA256', 'DisplayGeometry', 'Items', 'Scope', 'Focused', 'SteadyFocused', 'SceneFocus', 'Viewport')) {
+                if ($referenceRun -and $field -eq 'Focused') { continue }
                 if ($r.Workload.$field -ne $first.Workload.$field) { throw 'Workload properties differed between reports.' }
             }
             $arm = if ($r.Phase -eq 'B' -and $r.Profile -ne 'Thumbnail') { 'optimizer' } else { 'control' }
@@ -176,6 +177,15 @@ try {
                 $baselineLoader = $r.Loader
             }
         }
+        if ($referenceRun -and -not $featureRejected) {
+            $aImports = $a1[0].Markers[-1].Features.Imports
+            $bImports = $b[0].Markers[-1].Features.Imports
+            if ($aImports.Started -lt 1 -or $bImports.Started -lt 1 -or $aImports.Pending -ne 0 -or $bImports.Pending -ne 0 -or
+                $aImports.NonMedia -ne $bImports.NonMedia -or $aImports.Failed -ne $aImports.NonMedia -or
+                $bImports.Failed -ne $bImports.NonMedia) { throw 'Reference load outcomes differed.' }
+        }
+        $startupComparable = -not $referenceRun -or ($a1[0].Workload.Focused -eq $b[0].Workload.Focused)
+        $catalogComparable = -not $referenceRun -or ($a1[0].Workload.CatalogFocused -eq $true -and $b[0].Workload.CatalogFocused -eq $true)
         $byMetric = [ordered]@{}
         $fullMetric = [ordered]@{}
         $importMetric = [ordered]@{}
@@ -194,7 +204,7 @@ try {
             }
             if ($catalogRun -and $first.Workload.Scope -eq 'catalog-scroll') {
                 foreach ($window in @('CatalogSamples','OffscreenSamples','ReturnedSamples')) {
-                    $result = if ($a1[0].$window.Count -and $b[0].$window.Count) {
+                    $result = if ($catalogComparable -and $a1[0].$window.Count -and $b[0].$window.Count) {
                         Get-DDMetric $run $metric $window $true
                     } else { 'unavailable' }
                     switch ($window) {
@@ -205,23 +215,23 @@ try {
                 }
             }
             if ($Pair) {
-                $fullMetric[$metric] = Get-DDMetric $run $metric 'FullSamples' $true
+                $fullMetric[$metric] = if ($startupComparable -and $catalogComparable) { Get-DDMetric $run $metric 'FullSamples' $true } else { 'unavailable' }
                 if ($a1[0].ImportSamples.Count -and $b[0].ImportSamples.Count) {
                     $importMetric[$metric] = Get-DDMetric $run $metric 'ImportSamples' $true
                 } elseif ($automated) { $importMetric[$metric] = 'unavailable' }
                 if ($automated) {
-                    $startupMetric[$metric] = if ($a1[0].StartupSamples.Count -and $b[0].StartupSamples.Count) {
+                    $startupMetric[$metric] = if ($startupComparable -and $a1[0].StartupSamples.Count -and $b[0].StartupSamples.Count) {
                         Get-DDMetric $run $metric 'StartupSamples' $true
                     } else { 'unavailable' }
                 }
             }
         }
         if ($catalogRun) {
-            $timings['StartupSeconds'] = Get-DDPairDelta $a1[0].StartupSeconds $b[0].StartupSeconds
+            $timings['StartupSeconds'] = if ($startupComparable) { Get-DDPairDelta $a1[0].StartupSeconds $b[0].StartupSeconds } else { 'focus-mismatch' }
             if ($first.Workload.Scope -eq 'catalog-scroll') {
                 $timeA = ((Convert-DDUtc $a1[0].StepEvidence.'catalog-ready') - (Convert-DDUtc $a1[0].StepEvidence.'catalog-start')).TotalSeconds
                 $timeB = ((Convert-DDUtc $b[0].StepEvidence.'catalog-ready') - (Convert-DDUtc $b[0].StepEvidence.'catalog-start')).TotalSeconds
-                $timings['CatalogSeconds'] = Get-DDPairDelta $timeA $timeB
+                $timings['CatalogSeconds'] = if ($catalogComparable) { Get-DDPairDelta $timeA $timeB } else { 'focus-interrupted' }
             }
         } elseif ($automated) {
             $cpuA = $a1[0].BoundaryCounters.'import-end'.CPUSeconds - $a1[0].BoundaryCounters.'import-start'.CPUSeconds

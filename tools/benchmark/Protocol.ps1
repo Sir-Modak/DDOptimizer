@@ -1,5 +1,5 @@
 function Read-DDMarkers([string]$Path) {
-    $pattern = '(?:^|\]\s+)DDOPT03 (start|sample) (\S+) (\d{1,10}) (0\.2\.0) ([A-F0-9]{64}) ([A-F0-9]{64}) (active|disabled|unsupported|rejected|fallback) (\d{1,3}) (-?\d{1,10}) (\d{1,18}) ([01]) (-?\d{1,7})(?: (\d{1,18}))?(?: ((?:(?:active|disabled|unsupported|rejected|fallback) ){5}(?:\d{1,18} ){7}\d{1,9}))?(?: ((?:\d{1,18} ){7}[a-z0-9-]{1,32}))?(?: ((?:\d{1,18} ){2}[a-z0-9-]{1,32} [A-Za-z0-9-]{1,32}))?(?: (\d{1,18}) ([A-Za-z0-9_.-]{1,120}))?$'
+    $pattern = '(?:^|\]\s+)DDOPT03 (start|sample) (\S+) (\d{1,10}) (0\.2\.0) ([A-F0-9]{64}) ([A-F0-9]{64}) (active|disabled|unsupported|rejected|fallback) (\d{1,3}) (-?\d{1,10}) (\d{1,18}) ([01]) (-?\d{1,7})(?: (\d{1,18}))?(?: ((?:(?:active|disabled|unsupported|rejected|fallback) ){5}(?:\d{1,18} ){7}\d{1,9}))?(?: ((?:\d{1,18} ){7}[a-z0-9-]{1,32}))?(?: ((?:\d{1,18} ){2}[a-z0-9-]{1,32} [A-Za-z0-9-]{1,32}))?(?: (\d{1,18}) ([A-Za-z0-9_.-]{1,120})(?: (\d{1,18}))?)?$'
     $file = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
     $reader = [IO.StreamReader]::new($file)
     try {
@@ -26,7 +26,8 @@ function Read-DDMarkers([string]$Path) {
                         Completed = [long]$extra[9]; Cancelled = [long]$extra[10]; Failed = [long]$extra[11]; Pending = [int]$extra[12]
                         Imports = if ($split) {
                             [pscustomobject]@{ Started = [long]$split[0]; Completed = [long]$split[1]
-                                Failed = [long]$split[2]; Pending = [long]$split[3] }
+                                Failed = [long]$split[2]; Pending = [long]$split[3]
+                                NonMedia = if ($g[19].Success) { [long]$g[19].Value } else { 0 } }
                         } else { $null }
                         Evicted = if ($split) { [long]$split[4] } else { 'unknown' }
                         Waiting = if ($split) { [long]$split[5] } else { 'unknown' }
@@ -138,7 +139,9 @@ function Get-DDTrialFeatures($Records, [datetime]$WorkloadBegin, [switch]$Catalo
             if (-not $imports -or -not $initial) { $reason = 'missing-import-counters' }
             elseif ($decoders.RefreshCallbackFailures -is [ValueType] -and
                 $decoders.RefreshCallbackFailures -gt $baseline.Features.RefreshCallbackFailures) { $reason = 'native-refresh-callback-failed' }
-            elseif ($imports.Failed -gt $initial.Failed -or $decoders.Failed -gt $baseline.Features.Failed) { $reason = 'import-or-decoder-failed' }
+            elseif (($imports.Failed - $(if ($Catalog) { $imports.NonMedia } else { 0 })) -gt
+                ($initial.Failed - $(if ($Catalog) { $initial.NonMedia } else { 0 })) -or
+                $decoders.Failed -gt $baseline.Features.Failed) { $reason = 'import-or-decoder-failed' }
             elseif ($imports.Pending -ne 0 -or $decoders.Pending -ne 0 -or
                 $imports.Started -ne ($imports.Completed + $imports.Failed) -or
                 $decoders.Started -ne ($decoders.Completed + $decoders.Failed + $decoders.Cancelled)) {

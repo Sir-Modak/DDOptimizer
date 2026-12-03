@@ -14,20 +14,26 @@ internal static class CatalogTexturePatch
     public sealed class Import
     {
         private int ended;
-        internal void End(bool success)
+        internal void End(bool success, bool nonMedia = false)
         {
             if (System.Threading.Interlocked.Exchange(ref ended, 1) != 0) return;
             if (success) System.Threading.Interlocked.Increment(ref imported);
-            else System.Threading.Interlocked.Increment(ref importFailed);
+            else
+            {
+                if (nonMedia) System.Threading.Interlocked.Increment(ref importNonMedia);
+                System.Threading.Interlocked.Increment(ref importFailed);
+            }
             System.Threading.Interlocked.Decrement(ref importPending);
         }
     }
-    private static long importStarted, imported, importFailed;
+    private static long importStarted, imported, importFailed, importNonMedia;
     private static int importPending;
-    private static MethodInfo wrapLoad;
+    private static FieldInfo openableTypes;
+    private static MethodInfo matchesFile;
     internal static long ImportsStarted => System.Threading.Interlocked.Read(ref importStarted);
     internal static long ImportsCompleted => System.Threading.Interlocked.Read(ref imported);
     internal static long ImportsFailed => System.Threading.Interlocked.Read(ref importFailed);
+    internal static long ImportsNonMedia => System.Threading.Interlocked.Read(ref importNonMedia);
     internal static int ImportsPending => importPending;
 
     private sealed class Preview
@@ -132,16 +138,7 @@ internal static class CatalogTexturePatch
         inspectorImage = inspector.GetField("thumbnailImage", Instance);
         thumbnail = video.BaseType.BaseType.GetField("thumbnail", Instance);
         getThumbnail = video.BaseType.BaseType.GetProperty("Thumbnail", Instance)?.GetGetMethod();
-        Type fileHandler = game.GetType("DynamicDungeons.FileHandling.OpenFileHandler", true);
-        var load = fileHandler.GetMethods().Single(m => m.Name == "Load" && m.GetParameters().Length == 5);
-        var parameters = load.GetParameters();
-        var action = parameters[1].ParameterType;
-        if (!action.IsGenericType || action.GetGenericTypeDefinition() != typeof(Action<,>) ||
-            parameters[0].ParameterType != typeof(string) || parameters[2].ParameterType != typeof(bool) ||
-            parameters[3].ParameterType != typeof(Action<Exception>) || parameters[4].ParameterType != typeof(Action))
-            throw new InvalidOperationException("Unexpected file load callbacks.");
-        wrapLoad = typeof(CatalogTexturePatch).GetMethod(nameof(BeforeLoad))
-            .MakeGenericMethod(action.GetGenericArguments());
+        var load = LoadMethod(game);
         var refresh = video.GetMethod("Refresh", new[] { typeof(string) });
         generate = video.GetMethod("GenerateThumbnail", Instance);
         frame = video.GetMethod("ProcessFrame", Instance);
@@ -175,6 +172,33 @@ internal static class CatalogTexturePatch
             ["createProp"] = createProp, ["hasThumbnail"] = hasThumbnail, ["bind"] = bind, ["overlay"] = overlay,
             ["load"] = load, ["refresh"] = refresh, ["constructor"] = constructor
         };
+    }
+
+    private static MethodInfo LoadMethod(Assembly game)
+    {
+        Type fileHandler = game.GetType("DynamicDungeons.FileHandling.OpenFileHandler", true);
+        var load = fileHandler.GetMethods().Single(m => m.Name == "Load" && m.GetParameters().Length == 5);
+        var parameters = load.GetParameters();
+        var action = parameters[1].ParameterType;
+        if (!action.IsGenericType || action.GetGenericTypeDefinition() != typeof(Action<,>) ||
+            parameters[0].ParameterType != typeof(string) || parameters[2].ParameterType != typeof(bool) ||
+            parameters[3].ParameterType != typeof(Action<Exception>) || parameters[4].ParameterType != typeof(Action))
+            throw new InvalidOperationException("Unexpected file load callbacks.");
+        Type fileType = game.GetType("DynamicDungeons.FileHandling.OpenableType", true);
+        openableTypes = fileType.GetField("AllTypes");
+        matchesFile = fileType.GetMethod("MatchesFile", new[] { typeof(string) });
+        if (openableTypes?.FieldType != fileType.MakeArrayType() || matchesFile?.ReturnType != typeof(bool))
+            throw new InvalidOperationException("Unexpected file type classification.");
+        return load;
+    }
+
+    internal static void InstallImportObserver(Harmony harmony, Assembly game) => InstallImportObserver(harmony, LoadMethod(game));
+
+    private static void InstallImportObserver(Harmony harmony, MethodBase load)
+    {
+        var action = load.GetParameters()[1].ParameterType;
+        var prefix = typeof(CatalogTexturePatch).GetMethod(nameof(BeforeLoad)).MakeGenericMethod(action.GetGenericArguments());
+        harmony.Patch(load, prefix: new HarmonyMethod(prefix), finalizer: Hook(nameof(AfterLoad)));
     }
 
     internal static void Install(Harmony harmony, Assembly game, Type row)
@@ -212,7 +236,7 @@ internal static class CatalogTexturePatch
         InstallStage = "patch-overlay";
         harmony.Patch(methods["overlay"], prefix: Hook(nameof(BeforeOverlay)));
         InstallStage = "patch-load";
-        harmony.Patch(methods["load"], prefix: new HarmonyMethod(wrapLoad), finalizer: Hook(nameof(AfterLoad)));
+        InstallImportObserver(harmony, methods["load"]);
         InstallStage = "patch-refresh";
         harmony.Patch(methods["refresh"], prefix: Hook(nameof(BeforeRefresh)));
         InstallStage = "patch-constructor";
@@ -223,11 +247,9 @@ internal static class CatalogTexturePatch
 
     private static HarmonyMethod Hook(string name) => new HarmonyMethod(typeof(CatalogTexturePatch), name);
 
-    public static void BeforeLoad<TType, TFile>(ref Action<TType, TFile> __1,
+    public static void BeforeLoad<TType, TFile>(string __0, ref Action<TType, TFile> __1,
         ref Action<Exception> __3, ref Action __4, out Import __state)
     {
-        __state = null;
-        if (!Active) return;
         // HarmonyX 2.9 supplies __args as a copy. Typed ref parameters update the
         // actual arguments consumed by the native synchronous and async loaders.
         var measurement = new Import();
@@ -251,11 +273,23 @@ internal static class CatalogTexturePatch
         __4 = () =>
         {
             try { unavailable?.Invoke(); }
-            finally { measurement.End(false); }
+            catch { measurement.End(false); throw; }
+            measurement.End(false, IsNativeNonMedia(__0));
         };
         System.Threading.Interlocked.Increment(ref importStarted);
         System.Threading.Interlocked.Increment(ref importPending);
         __state = measurement;
+    }
+
+    private static bool IsNativeNonMedia(string path)
+    {
+        try
+        {
+            if (!System.IO.File.Exists(path) && !System.IO.Directory.Exists(path)) return false;
+            var types = (Array)openableTypes.GetValue(null);
+            return types.Length > 0 && !types.Cast<object>().Any(type => (bool)matchesFile.Invoke(type, new object[] { path }));
+        }
+        catch (Exception) { return false; }
     }
 
     public static void AfterLoad(Import __state, Exception __exception)

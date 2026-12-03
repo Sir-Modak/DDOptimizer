@@ -38,6 +38,7 @@ $catalogSamples = @()
 $cycleEvidence = @()
 $catalogViewport = 'unknown'
 $sceneFocus = 'unknown'
+$catalogFocused = $null
 $sceneFocusByWindow = @{}
 $focusEpoch = 0
 $focusValue = $null
@@ -196,7 +197,7 @@ try {
                     if ($sceneFocusByWindow.ContainsKey($window)) { continue }
                     $windowStart = Read-DDTime ($window + '-ready')
                     if ($focusChanged) { $sceneSamples[$window].Clear() }
-                    if ($windowStart -and $focusEpoch -and -not $focusChanged -and $utc.AddSeconds(-$interval) -ge $windowStart) {
+                    if ($windowStart -and $focusValue -eq '1' -and -not $focusChanged -and $utc.AddSeconds(-$interval) -ge $windowStart) {
                         $sceneSamples[$window].Add($sample)
                         if ($sceneSamples[$window].Count -eq 12) {
                             $sceneFocusByWindow[$window] = $focusValue
@@ -238,7 +239,7 @@ try {
                     $ready = $ram.Minimum -gt 0 -and ($ram.Maximum - $ram.Minimum) -le [math]::Max(64, 0.05 * $ram.Maximum) -and
                         ($load.Maximum - $load.Minimum) -le [math]::Max(3, 0.5 * $load.Maximum)
                 }
-                if ($ready -and (-not $referenceRun -or $focusEpoch)) {
+                if ($ready -and (-not $referenceRun -or $focusValue -eq '1')) {
                     $begin = $utc
                     if ($referenceRun) { $steadyFocus = $focusValue -eq '1' }
                 }
@@ -392,6 +393,10 @@ try {
     if ($catalogRun -and (Test-Path -LiteralPath (Join-Path $AutomationDirectory 'error')) -and
         -not $issues.Contains('sampling-interrupted')) { $issues.Add('catalog-interrupted') }
     if ($referenceRun) {
+        $catalogFocusPath = Join-Path $AutomationDirectory 'catalog-focus'
+        if (Test-Path -LiteralPath $catalogFocusPath -PathType Leaf) {
+            $catalogFocused = [IO.File]::ReadAllText($catalogFocusPath) -eq '1'
+        }
         if ($sceneFocusByWindow.Count -eq 2) {
             $sceneFocus = "$($sceneFocusByWindow.static) $($sceneFocusByWindow.animated)"
         } else { $issues.Add('reference-window-focus-unknown') }
@@ -495,7 +500,8 @@ try {
         Workload = [ordered]@{
             SameInBothArms = if ($automated) { 'manifest-verified' } elseif ($SameWorkloadConfirmed) { 'operator-confirmed' } else { 'unknown' }
             MediaSHA256 = $MediaHash; DisplayGeometry = $display -join ' '
-            Scope = $scope; Items = $catalogCount; Focused = $focus; SteadyFocused = $steadyFocus; SceneFocus = $sceneFocus; Viewport = $catalogViewport
+            Scope = $scope; Items = $catalogCount; Focused = $focus; CatalogFocused = $catalogFocused
+            SteadyFocused = $steadyFocus; SceneFocus = $sceneFocus; Viewport = $catalogViewport
             Images = if ($catalogRun) { $catalogImages } elseif ($PSBoundParameters.ContainsKey('ImageCount')) { $ImageCount } else { 'unknown' }
             Videos = if ($catalogRun) { $catalogVideos } elseif ($PSBoundParameters.ContainsKey('VideoCount')) { $VideoCount } else { 'unknown' }
             AssetMiB = if ($AssetMiB) { $AssetMiB } else { 'unknown' }

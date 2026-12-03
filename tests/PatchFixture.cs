@@ -158,7 +158,7 @@ internal sealed class PatchFixture
         Action<int, string> callback = (kind, path) => { };
         Action<Exception> error = null;
         Action unavailable = null;
-        CatalogTexturePatch.BeforeLoad(ref callback, ref error, ref unavailable, out _);
+        CatalogTexturePatch.BeforeLoad("fixture.mp4", ref callback, ref error, ref unavailable, out _);
         callback(0, "test");
         if (CatalogTexturePatch.ImportsPending != 0 || CatalogTexturePatch.ImportsCompleted != 1)
             throw new Exception("Native callback did not complete its import.");

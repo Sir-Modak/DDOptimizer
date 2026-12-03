@@ -538,6 +538,8 @@ internal sealed partial class EditorScenario
             var loader = Find<OpenFileHandler>().Single();
             foreach (var frame in Wait("benchmark-registered-dlc", () => targets.All(asset =>
                 loader.LoadAllFromCache().Any(entry => SameAsset(entry.LoadedFile, asset))), 90f)) yield return frame;
+            foreach (var frame in Wait("benchmark-catalog-focus", () => Application.isFocused, 90f)) yield return frame;
+            int catalogFocusEpoch = focusEpoch;
             Step("catalog-start");
             var ui = Find<StoryMainUI>().Single();
             ui.OpenLibrary();
@@ -594,6 +596,7 @@ internal sealed partial class EditorScenario
                 }
             }
 
+            Write("catalog-focus", focusEpoch == catalogFocusEpoch && Application.isFocused ? "1" : "0");
             foreach (var frame in MeasureReferenceWindow("static")) yield return frame;
             for (int i = 1; i <= 2; i++)
             {
