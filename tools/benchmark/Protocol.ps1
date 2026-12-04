@@ -216,6 +216,8 @@ function Compare-DDReferenceSmoke($A, $B) {
     if ($null -eq $A.Features.Imports.NonMedia -or $null -eq $B.Features.Imports.NonMedia -or
         $A.Features.Imports.NonMedia -ne $B.Features.Imports.NonMedia) { $issues.Add('native-nonmedia-mismatch') }
 
+    # Focus is observational for smoke; only actual workload/view conditions gate it.
+    $focusIssues = [Collections.Generic.List[string]]::new()
     $focus = [ordered]@{}
     $gate = $A.Signals['focus-gate']
     foreach ($name in @('focus-gate','catalog-focus','smoke-render-catalog','smoke-render-static','smoke-render-animated','smoke-render-recovery')) {
@@ -224,7 +226,7 @@ function Compare-DDReferenceSmoke($A, $B) {
             elseif ($left -cne $right) { 'mismatch' }
             elseif ($left -cne $gate) { 'mode-changed' } else { 'matched' }
         $focus[$name] = [ordered]@{ A1 = $left; B = $right; State = $state }
-        if ($state -ne 'matched') { $conditions.Add($name + '-' + $state) }
+        if ($state -ne 'matched') { $focusIssues.Add($name + '-' + $state) }
     }
     $display = $A.Signals['display']
     if ($display -cnotmatch '^[1-9]\d* [1-9]\d* [1-9]\d*$' -or $display -cne $B.Signals['display']) { $conditions.Add('display-mismatch') }
@@ -242,7 +244,8 @@ function Compare-DDReferenceSmoke($A, $B) {
             $right -cnotmatch ('^1 [A-F0-9]{64}' + [regex]::Escape($expectedTail) + '$') -or
             $left -cne $right) { $conditions.Add($key + '-unverified-or-mismatch') }
     }
-    [pscustomobject]@{ Issues = $issues.ToArray(); ConditionIssues = $conditions.ToArray(); FocusWindows = $focus
+    [pscustomobject]@{ Issues = $issues.ToArray(); ConditionIssues = $conditions.ToArray(); FocusIssues = $focusIssues.ToArray(); FocusWindows = $focus
+        SmokePassed = ($issues.Count -eq 0 -and $conditions.Count -eq 0)
         ImportComparison = [ordered]@{ UniqueSuccessA1 = $successA.Count; UniqueSuccessB = $successB.Count
             GenuineFailuresA1 = $failA; GenuineFailuresB = $failB; VerifiedDuplicateCandidatesA1 = $duplicateA
             VerifiedDuplicateCandidatesB = $duplicateB; RequestsA1 = @($A.ImportOutcomes).Count; RequestsB = @($B.ImportOutcomes).Count } }

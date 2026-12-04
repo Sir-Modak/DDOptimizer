@@ -697,7 +697,13 @@ internal sealed partial class EditorScenario
                 Step("probe-ready");
                 while (true) yield return null;
             }
-            foreach (var frame in ReferenceFocusGate()) yield return frame;
+            if (File.Exists(Path.Combine(root, "smoke")))
+            {
+                // No focus wait or focus target in functional smoke. Snapshot only.
+                Write("focus-gate", "0 " + (Application.isFocused ? "1" : "0"));
+            }
+            else
+                foreach (var frame in ReferenceFocusGate()) yield return frame;
             int catalogFocusEpoch = focusEpoch;
             bool catalogFocused = Application.isFocused;
             bool catalogNativeAgreement = NativeFocusAgrees();

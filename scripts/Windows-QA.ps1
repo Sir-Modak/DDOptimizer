@@ -127,11 +127,11 @@ try {
     if ($probe -and $execution.Status -ne 'import-probe-complete') { throw 'Import probe did not complete.' }
     if ($smoke -and -not $probe -and ($execution.Status -ne 'smoke-passed' -or
         $comparison.ShortConditionsStatus -ne 'matched' -or $comparison.FunctionalSmokeStatus -ne 'passed')) {
-        throw 'Functional smoke or short conditions did not pass.'
+        throw 'Functional smoke or non-focus short conditions did not pass.'
     }
 
     $message = if ($probe) { 'QA Windows: startup probe completed; diagnostic data only, no functional or performance acceptance.' }
-        elseif ($smoke) { 'QA Windows: short reference smoke and conditions passed; new import and performance not accepted.' }
+        elseif ($smoke) { 'QA Windows: short functional reference smoke and non-focus conditions passed; focus is diagnostic; new import and performance not accepted.' }
         else { 'QA Windows passed: original hook boundaries, synthetic lifecycle, diagnostics, compiled package install/remove, and verified package files.' }
     Write-Output $message
     if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $message -Encoding UTF8 }

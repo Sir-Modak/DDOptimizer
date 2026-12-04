@@ -468,10 +468,7 @@ try {
             [IO.File]::WriteAllText((Join-Path $arm 'manifest-key'), $manifestKey)
             [IO.File]::WriteAllText((Join-Path $arm 'permit'), 'reference-benchmark')
             if ($phase -eq 'B' -and -not $ImportProbe -and -not $OptimizedDiagnostic) {
-                if ($ReferenceSmoke) {
-                    $gate = $smokeReports[0].Signals['focus-gate']
-                    if ($gate -cmatch '^1 ([01])$') { [IO.File]::WriteAllText((Join-Path $arm 'requested-focus'), $Matches[1]) }
-                } else {
+                if (-not $ReferenceSmoke) {
                     $control = Get-Content -LiteralPath (Join-Path $output "$scenarioName-Thumbnail-1-A1.json") -Raw | ConvertFrom-Json
                     if ($control.Workload.CatalogFocused -is [bool]) {
                         [IO.File]::WriteAllText((Join-Path $arm 'requested-focus'), $(if ($control.Workload.CatalogFocused) { '1' } else { '0' }))
@@ -651,15 +648,17 @@ try {
         $ai = $a.Features.Imports
         $bi = $b.Features.Imports
         $pair = Compare-DDReferenceSmoke $a $b
-        $status = if ($pair.Issues.Count -eq 0 -and $pair.ConditionIssues.Count -eq 0) { 'smoke-passed' } else { 'invalid' }
+        $status = if ($pair.SmokePassed) { 'smoke-passed' } else { 'invalid' }
         [ordered]@{ Status = $status; WorkloadMode = 'fixed-reference-smoke'; Issues = $pair.Issues
             PluginSHA256 = $build.PluginSHA256; ScenarioSHA256 = $proof.ScenarioSHA256
             ReferenceSHA256 = $storyHash; WorkloadSHA256 = $reference.ManifestSHA256
             ImportsA1 = $ai; ImportsB = $bi; PerformanceMeasured = $false
-            FunctionalSmokeStatus = if ($pair.Issues.Count) { 'invalid' } else { 'passed' }
+            FunctionalSmokeStatus = if ($pair.SmokePassed) { 'passed' } else { 'invalid' }
             FunctionalAcceptance = $false; NewImportStatus = 'not-tested-isolation-unverified'
             FocusWindows = $pair.FocusWindows; ShortConditionsStatus = if ($pair.ConditionIssues.Count) { 'not-matched' } else { 'matched' }
-            ConditionIssues = $pair.ConditionIssues; ImportComparison = $pair.ImportComparison } |
+            ConditionIssues = $pair.ConditionIssues; FocusIssues = $pair.FocusIssues
+            FocusStatus = if ($pair.FocusIssues.Count) { 'unmatched-or-unverified' } else { 'matched' }
+            ImportComparison = $pair.ImportComparison } |
             ConvertTo-Json -Depth 9 | Set-Content -LiteralPath (Join-Path $output 'comparison.json') -Encoding UTF8
         Trace-DD $stage $status
     } elseif ($OptimizedDiagnostic) {

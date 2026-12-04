@@ -52,19 +52,28 @@ try {
     }
     $left = New-SmokeFixture; $right = New-SmokeFixture
     $pair = Compare-DDReferenceSmoke $left $right
-    Assert-True ($pair.Issues.Count -eq 0 -and $pair.ConditionIssues.Count -eq 0) 'P3 valid background pair rejected.'
+    Assert-True ($pair.SmokePassed -and $pair.FocusIssues.Count -eq 0) 'P3 valid background pair rejected.'
     foreach ($signal in @('focus-gate','catalog-focus','smoke-render-catalog','smoke-render-static','smoke-render-animated','smoke-render-recovery')) {
         $right = New-SmokeFixture; $right.Signals[$signal] = '1 1'
-        Assert-True ((Compare-DDReferenceSmoke $left $right).ConditionIssues.Count -gt 0) 'P3 focus mismatch accepted.'
+        $pair = Compare-DDReferenceSmoke $left $right
+        Assert-True ($pair.SmokePassed -and $pair.FocusIssues.Count -gt 0) 'P3 focus mismatch blocked smoke or was hidden.'
         $right.Signals[$signal] = '0 0'
-        Assert-True ((Compare-DDReferenceSmoke $left $right).ConditionIssues.Count -gt 0) 'P3 unstable focus accepted.'
+        $pair = Compare-DDReferenceSmoke $left $right
+        Assert-True ($pair.SmokePassed -and $pair.FocusIssues.Count -gt 0) 'P3 unstable focus blocked smoke or was hidden.'
     }
-    $right = New-SmokeFixture; $right.Signals.Remove('smoke-view-animated')
-    Assert-True ((Compare-DDReferenceSmoke $left $right).ConditionIssues.Count -gt 0) 'P3 missing render evidence accepted.'
+    # Observed 47423185647 pattern: all A1 unstable foreground, all B stable background.
+    $left = New-SmokeFixture; $right = New-SmokeFixture
+    foreach ($signal in @('focus-gate','catalog-focus','smoke-render-catalog','smoke-render-static','smoke-render-animated','smoke-render-recovery')) { $left.Signals[$signal] = '0 1' }
+    $pair = Compare-DDReferenceSmoke $left $right
+    Assert-True ($pair.SmokePassed -and $pair.FocusIssues.Count -eq 6) 'Historical focus-only failure still blocks functional smoke.'
+    $right.Signals['smoke-view-animated'] = '0 ' + ('A' * 64) + ' 11 8 1920 1129 1 1 -1'
+    Assert-True (-not (Compare-DDReferenceSmoke $left $right).SmokePassed) 'Actual render failure masked by focus policy.'
+    $left = New-SmokeFixture; $right = New-SmokeFixture; $right.Signals.Remove('smoke-view-animated')
+    Assert-True (-not (Compare-DDReferenceSmoke $left $right).SmokePassed) 'P3 missing render evidence accepted.'
     $right = New-SmokeFixture; $right.Signals['smoke-view-static'] = "1 $('C' * 64) 3 0 1920 1129 1 1 -1"
-    Assert-True ((Compare-DDReferenceSmoke $left $right).ConditionIssues.Count -gt 0) 'P3 changed camera accepted.'
+    Assert-True (-not (Compare-DDReferenceSmoke $left $right).SmokePassed) 'P3 changed camera accepted.'
     $right = New-SmokeFixture; $right.Signals['settings'] = '0 60 0'
-    Assert-True ((Compare-DDReferenceSmoke $left $right).ConditionIssues.Count -gt 0) 'P3 changed frame settings accepted.'
+    Assert-True (-not (Compare-DDReferenceSmoke $left $right).SmokePassed) 'P3 changed frame settings accepted.'
     $right = New-SmokeFixture; $right.ImportOutcomes += [pscustomobject]@{ Identity = ('A' * 64); Outcome = 'sprite-duplicate-current' }
     Assert-True ((Compare-DDReferenceSmoke $left $right).Issues.Count -eq 0) 'P3 verified repeat request rejected.'
     $right.ImportOutcomes += [pscustomobject]@{ Identity = ('C' * 64); Outcome = 'sprite-duplicate-current' }
