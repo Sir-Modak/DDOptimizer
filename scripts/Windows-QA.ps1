@@ -159,7 +159,7 @@ try {
         Write-Output ('QA Windows failure location: ' + [IO.Path]::GetFileName($where.ScriptName) + ':' + $where.ScriptLineNumber)
     }
     $reason = $_.Exception.Message
-    if ($stage -eq 'diagnostics' -and $reason -cmatch '^(?:PowerShell parse failure in [A-Za-z0-9.-]+|[A-Za-z][A-Za-z0-9 /()-]{1,120}[.])$') {
+    if ($stage -in @('diagnostics','external-import-protocol') -and $reason -cmatch '^(?:PowerShell parse failure in [A-Za-z0-9.-]+|[A-Za-z][A-Za-z0-9 /()-]{1,120}[.])$') {
         Write-Output ('QA diagnostics: ' + $reason)
     }
     throw ('qa-' + $stage + $codeSuffix)

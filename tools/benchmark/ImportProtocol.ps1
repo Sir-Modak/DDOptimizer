@@ -157,12 +157,12 @@ function Compare-DDExternalImport($A,$B) {
         if ($aGrid.Count -ne 3 -or $bGrid.Count -ne 3 -or [math]::Abs($aGrid[0]-$bGrid[0]) -gt .02 -or
             [math]::Abs($aGrid[1]-$bGrid[1]) -gt 1 -or [math]::Abs($aGrid[2]-$bGrid[2]) -gt 1) { $issues.Add("grid-pair-$stage") }
         foreach ($id in @('png','webm')) {
-            $a = @(Convert-DDImportNumbers $A.Signals["import-geometry-$id-$stage"] 11)
-            $b = @(Convert-DDImportNumbers $B.Signals["import-geometry-$id-$stage"] 11)
-            if ($a.Count -ne 11 -or $b.Count -ne 11 -or @(for($i=3;$i -lt 11;$i++){if([math]::Abs($a[$i]-$b[$i]) -gt $(if($i -lt 7){.03}else{.02})){$i}}).Count) { $issues.Add("geometry-pair-$id-$stage") }
-            $a = @(Convert-DDImportNumbers $A.Signals["import-alpha-$id-$stage"] 5)
-            $b = @(Convert-DDImportNumbers $B.Signals["import-alpha-$id-$stage"] 5)
-            if ($a.Count -ne 5 -or $b.Count -ne 5 -or @(for($i=0;$i -lt 5;$i++){if([math]::Abs($a[$i]-$b[$i]) -gt .08){$i}}).Count) { $issues.Add("alpha-pair-$id-$stage") }
+            $valuesA = @(Convert-DDImportNumbers $A.Signals["import-geometry-$id-$stage"] 11)
+            $valuesB = @(Convert-DDImportNumbers $B.Signals["import-geometry-$id-$stage"] 11)
+            if ($valuesA.Count -ne 11 -or $valuesB.Count -ne 11 -or @(for($i=3;$i -lt 11;$i++){if([math]::Abs($valuesA[$i]-$valuesB[$i]) -gt $(if($i -lt 7){.03}else{.02})){$i}}).Count) { $issues.Add("geometry-pair-$id-$stage") }
+            $valuesA = @(Convert-DDImportNumbers $A.Signals["import-alpha-$id-$stage"] 5)
+            $valuesB = @(Convert-DDImportNumbers $B.Signals["import-alpha-$id-$stage"] 5)
+            if ($valuesA.Count -ne 5 -or $valuesB.Count -ne 5 -or @(for($i=0;$i -lt 5;$i++){if([math]::Abs($valuesA[$i]-$valuesB[$i]) -gt .08){$i}}).Count) { $issues.Add("alpha-pair-$id-$stage") }
         }
     }
     [pscustomobject]@{ Passed = $issues.Count -eq 0; Issues = $issues.ToArray()
