@@ -27,7 +27,7 @@ jobs:
   validate:
     if: github.repository == 'Sir-Modak/DDOptimizer' && github.event_name == 'push' && github.ref == 'refs/heads/codex/ddoptimizer-0.2.0'
     runs-on: [self-hosted, Windows, X64, ddoptimizer]
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - name: Confirm permitted branch and exact revision
         env:
@@ -72,6 +72,7 @@ jobs:
           DD_QA_IMPORT_PROBE: ${{ contains(github.event.head_commit.message, '[import-probe]') }}
           DD_QA_REFERENCE_SMOKE: ${{ contains(github.event.head_commit.message, '[reference-smoke]') }}
           DD_QA_EXTERNAL_IMPORT_PACKAGE: ${{ contains(github.event.head_commit.message, '[external-import-package]') }}
+          DD_QA_P4: ${{ contains(github.event.head_commit.message, '[p4]') }}
           DD_QA_RUNTIME_CHECK_ONLY: ${{ contains(github.event.head_commit.message, '[runtime-check]') }}
           DD_QA_OPTIMIZED_DIAGNOSTIC: ${{ contains(github.event.head_commit.message, '[diagnostic-b]') }}
         run: |

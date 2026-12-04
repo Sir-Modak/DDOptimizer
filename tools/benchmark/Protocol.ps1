@@ -250,3 +250,191 @@ function Compare-DDReferenceSmoke($A, $B) {
             GenuineFailuresA1 = $failA; GenuineFailuresB = $failB; VerifiedDuplicateCandidatesA1 = $duplicateA
             VerifiedDuplicateCandidatesB = $duplicateB; RequestsA1 = @($A.ImportOutcomes).Count; RequestsB = @($B.ImportOutcomes).Count } }
 }
+
+
+function Convert-DDP4Utc($Value) {
+    if ($Value -is [datetime]) { return $Value.ToUniversalTime() }
+    [datetime]::Parse($Value,[cultureinfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+}
+function Get-DDP4Window($Arm,$Evidence,[string]$Name) {
+    $reasons = [Collections.Generic.List[string]]::new()
+    $collection = @{catalog='CatalogSamples';static='StaticSamples';animated='AnimatedSamples';recovery='RecoverySamples'}[$Name]
+    $samples = @($Arm.$collection | Where-Object { $_ })
+    $signal = $Evidence.Signals.('p4-window-' + $Name)
+    $fpsText = $Evidence.Signals.('p4-fps-' + $Name)
+    $view = $Evidence.Signals.('smoke-view-' + $Name)
+    if ($Evidence.Signals -is [System.Collections.IDictionary]) { $signal=$Evidence.Signals['p4-window-'+$Name]; $fpsText=$Evidence.Signals['p4-fps-'+$Name]; $view=$Evidence.Signals['smoke-view-'+$Name] }
+    $mode = $null; $seconds=0.0; $frames=0; $fps=@(); $frameGap=$null
+    if ($signal -cmatch '^([01]) ([01]) ([01]) ([01]) ([01]) ([01]) (\d+\.\d+) (\d+) (\d+\.\d+) (\d+) (\d+) (\d+)$') {
+        $bits = $signal.Split(' ')
+        $mode = $bits[1]
+        $seconds = [double]::Parse($bits[6],[cultureinfo]::InvariantCulture)
+        $frames = [int]$bits[7]
+        $frameGap = [double]::Parse($bits[8],[cultureinfo]::InvariantCulture)
+        $checks = [int]$bits[9]
+        if ($bits[0] -ne '1' -or $bits[10] -ne $bits[11]) { $reasons.Add('focus-unstable-or-native-unknown') }
+        if ($bits[2] -ne '1') { $reasons.Add('window-hidden-or-minimized-unverified') }
+        if ($bits[3] -ne '1' -or $frames -lt 3 -or $frameGap -gt 3) { $reasons.Add('render-unverified') }
+        if ($bits[4] -ne '1') { $reasons.Add('playback-unverified') }
+        $counts = if ($Name -eq 'animated') {'11 8'} else {'3 0'}
+        $tail = ' ' + $counts + ' ' + $Arm.Workload.DisplayGeometry + ' ' + $Arm.VSync + ' ' + $Arm.TargetFPS
+        if ($bits[5] -ne '1' -or $view -cnotmatch ('^1 [A-F0-9]{64}'+[regex]::Escape($tail)+'$') -or $Arm.TargetFPS -ne -1) { $reasons.Add('view-unverified') }
+        if ($fpsText -cmatch '^\d+\.\d+(?: \d+\.\d+)*$') { $fps = @($fpsText.Split(' ') | ForEach-Object { [double]::Parse($_,[cultureinfo]::InvariantCulture) }) }
+        if ($fps.Count -ne $checks -or $checks -lt 3 -or $checks -lt ($seconds-3)/2) { $reasons.Add('fps-window-incomplete') }
+    } else { $reasons.Add('window-evidence-missing') }
+    $duration = 0.0; $prev = $null
+    $begin = $null; $end = $null
+    try {
+        $startName = if ($Name -eq 'catalog') {'catalog-start'} else {$Name+'-ready'}
+        $begin = Convert-DDP4Utc $Arm.StepEvidence.$startName
+        $end = Convert-DDP4Utc $Arm.StepEvidence.($Name+'-end')
+        if ($end -le $begin -or [math]::Abs(($end-$begin).TotalSeconds-$seconds) -gt 3) { $reasons.Add('window-boundaries-mismatch') }
+        foreach ($sample in $samples) {
+            $at = Convert-DDP4Utc $sample.Utc
+            $interval = [double]$sample.IntervalSeconds
+            $from = $at.AddSeconds(-$interval)
+            if ($interval -lt 3 -or $interval -gt 8 -or $from -lt $begin.AddMilliseconds(-10) -or $at -gt $end.AddMilliseconds(10) -or
+                ($prev -and [math]::Abs(($from-$prev).TotalSeconds) -gt .05)) { $reasons.Add('noncontiguous-samples'); break }
+            $duration += $interval; $prev = $at
+        }
+        if ($Name -ne 'catalog' -and ($samples.Count -ne 12 -or $duration -lt 59 -or $seconds -lt 59 -or $seconds -gt 80)) { $reasons.Add('60s-window-incomplete') }
+        if ($Name -eq 'catalog' -and ($samples.Count -lt 3 -or $duration -lt 15)) { $reasons.Add('catalog-window-incomplete') }
+        if ($samples.Count -gt 0) {
+            $first = (Convert-DDP4Utc $samples[0].Utc).AddSeconds(-[double]$samples[0].IntervalSeconds)
+            if (($first-$begin).TotalSeconds -gt 8 -or ($end-$prev).TotalSeconds -gt 8) { $reasons.Add('window-coverage-incomplete') }
+        }
+        $markers = @($Arm.Markers | ForEach-Object { $_.Utc = Convert-DDP4Utc $_.Utc; $_ })
+        $profile = if ($Arm.Phase -eq 'A1') {'control'} else {'Thumbnail'}
+        $checked = @(Confirm-DDMarkers $markers $Arm.EditorPid (Convert-DDP4Utc $Arm.ProcessStartUtc) $begin $end $Arm.GameSHA256 $Arm.PluginSHA256 $profile -ObserveActivation:($Arm.Phase -eq 'B'))
+        $expected = if ($Arm.Phase -eq 'B') {'active'} else {'disabled'}
+        $during = @($checked | Where-Object { $_.Utc -ge $begin -and $_.Utc -le $end })
+        if ($Name -ne 'catalog') {
+            if ($during.Count -lt 3) { $reasons.Add('settling-markers-missing') }
+            else {
+                $first=$during[0].Features
+                if (@($during | Where-Object { $_.Features.Pending -ne 0 -or $_.Features.Waiting -ne 0 -or $_.Features.Imports.Pending -ne 0 -or
+                    $_.Features.Started -ne $first.Started -or $_.Features.Completed -ne $first.Completed -or $_.Features.Evicted -ne $first.Evicted -or
+                    $_.Features.Imports.Started -ne $first.Imports.Started }).Count) { $reasons.Add('window-not-settled') }
+            }
+        }
+        foreach ($record in $checked) {
+            if ($record.VSync -ne $Arm.VSync -or $record.TargetFPS -ne $Arm.TargetFPS -or @('CPUCopy','Decoder','Allocation','Lazy','Layout' | Where-Object { $record.Features.$_ -ne $expected }).Count) { $reasons.Add('marker-window-invalid'); break }
+        }
+    } catch { $reasons.Add('window-boundary-or-marker-unverified') }
+    [pscustomobject]@{ Valid = $reasons.Count -eq 0; Issues = @($reasons | Select-Object -Unique); Focus = $mode; View = $view
+        DurationSeconds = [math]::Round($duration,3); ObserverSeconds = $seconds; Frames = $frames; MaxRenderGap = $frameGap
+        Samples = $samples; FPS = $fps }
+}
+
+function Get-DDP4Stats($Values) {
+    $v = @($Values | Where-Object { $_ -is [ValueType] -and $_ -isnot [bool] -and $_ -ge 0 -and -not [double]::IsNaN([double]$_) -and -not [double]::IsInfinity([double]$_) } | Sort-Object)
+    if (-not $v.Count) { return 'unavailable' }
+    $mid = [int][math]::Floor($v.Count/2)
+    $median = if ($v.Count%2) {$v[$mid]} else {($v[$mid-1]+$v[$mid])/2}
+    [ordered]@{ Samples=$v.Count; Median=[math]::Round($median,3); P95=$v[[int][math]::Ceiling(.95*$v.Count)-1]; Max=$v[-1] }
+}
+function Get-DDP4Metric($Left,$Right,[string]$Metric,[bool]$Comparable) {
+    $source = $null
+    if ($Metric -like 'GPU*') {
+        foreach ($candidate in @('CIM','PDH')) {
+            if ($Left.Samples.Count -gt 0 -and $Right.Samples.Count -gt 0 -and
+                @($Left.Samples | Where-Object { $_.GPUValid -ne $true -or $_.GPUSource -cne $candidate -or $_.$Metric -isnot [ValueType] }).Count -eq 0 -and
+                @($Right.Samples | Where-Object { $_.GPUValid -ne $true -or $_.GPUSource -cne $candidate -or $_.$Metric -isnot [ValueType] }).Count -eq 0) { $source=$candidate; break }
+        }
+    }
+    $stats = [ordered]@{}; $sources=[ordered]@{}
+    foreach ($side in @('A1','B')) {
+        $window = if ($side -eq 'A1') {$Left} else {$Right}
+        if ($Metric -eq 'FPS') { $values = @($window.FPS) }
+        elseif ($Metric -like 'GPU*') {
+            $sideSource=$source
+            if (-not $sideSource) {
+                $sideSource = @($window.Samples | Where-Object GPUValid -eq $true | Group-Object GPUSource | Sort-Object Count -Descending | Select-Object -First 1 -ExpandProperty Name)[0]
+            }
+            $sources[$side]=$sideSource
+            $values=@($window.Samples | Where-Object {$_.GPUValid -eq $true -and $_.GPUSource -ceq $sideSource} | ForEach-Object {$_.$Metric})
+        } else { $values=@($window.Samples | ForEach-Object {$_.$Metric}) }
+        $stats[$side]=Get-DDP4Stats $values
+    }
+    $delta=[ordered]@{}
+    foreach ($stat in @('Median','P95','Max')) {
+        $delta[$stat]='unavailable'
+        if ($Comparable -and ($Metric -notlike 'GPU*' -or $source) -and $stats.A1 -ne 'unavailable' -and $stats.B -ne 'unavailable' -and
+            ($Metric -eq 'FPS' -or ($stats.A1.Samples -eq $Left.Samples.Count -and $stats.B.Samples -eq $Right.Samples.Count))) {
+            $d=[math]::Round($stats.B[$stat]-$stats.A1[$stat],3)
+            $delta[$stat]=[ordered]@{BMinusA1=$d; Percent=if ($stats.A1[$stat] -gt 0) {[math]::Round(100*$d/$stats.A1[$stat],2)} else {'unavailable'}}
+        }
+    }
+    [ordered]@{Phases=$stats; Delta=$delta; CommonGPUSource=$source; ObservedGPUSources=$sources}
+}
+function Compare-DDP4($Reports,$Evidence,[bool]$Verified) {
+    $left = @($Reports | Where-Object Phase -eq 'A1')
+    $right = @($Reports | Where-Object Phase -eq 'B')
+    $global = [Collections.Generic.List[string]]::new()
+    $pair = $null
+    if (-not $Verified) { $global.Add('rollback-or-source-not-verified') }
+    if ($left.Count -ne 1 -or $right.Count -ne 1 -or $Reports.Count -ne 2) { $global.Add('pair-incomplete') }
+    $a1 = $left | Select-Object -First 1
+    $b = $right | Select-Object -First 1
+    $ea = $Evidence.A1; $eb = $Evidence.B
+    if ($a1 -and $b -and $ea -and $eb) {
+        foreach ($field in @('GameSHA256','PluginSHA256','ScenarioSHA256','ReferenceSHA256','ReferenceWorkloadSHA256','Control','LogicalProcessors','Profile','SteamBuildId','Loader')) {
+            if ($null -eq $a1.$field -or $a1.$field -cne $b.$field) { $global.Add('identity-' + $field) }
+        }
+        if ($a1.PerformanceVersion -ne 1 -or $b.PerformanceVersion -ne 1 -or $a1.ValidationStatus -ne 'valid' -or $b.ValidationStatus -ne 'valid' -or
+            (Convert-DDP4Utc $a1.EndUtc) -ge (Convert-DDP4Utc $b.ProcessStartUtc)) { $global.Add('execution-incomplete-or-not-independent') }
+        if ($a1.PluginSHA256 -cne 'C3DF8F3B0C2EFA65D7F8C91FDD75717D661AE5F223BC122E775B056275B87206' -or
+            $a1.ReferenceSHA256 -cne '50EDB829929720E67F6016151EBFCDC47F995BC6B7BE0F94645C75161369B702' -or
+            $a1.ReferenceWorkloadSHA256 -cne 'F0B0A8313DFD01DC29616C842C62F9175E4BC91470334CC28DA6A878A30DEE63' -or
+            $a1.GameSHA256 -cne 'A3416F140BE5EEF52E235E877E0D95219189B62C1CE3135D4461BD9D8900FE2A' -or
+            $a1.ScenarioSHA256 -cnotmatch '^[A-F0-9]{64}$' -or $a1.Control -cne 'same-loader-and-harness' -or $a1.Loader -cne 'Pinned') { $global.Add('pinned-identity-unverified') }
+        # Convert JSON property bags back to dictionary for the existing ledger comparator.
+        foreach ($e in @($ea,$eb)) {
+            if ($e.Signals -isnot [System.Collections.IDictionary]) {
+                $map = [ordered]@{}; foreach ($prop in $e.Signals.PSObject.Properties) {$map[$prop.Name]=$prop.Value}; $e.Signals=$map
+            }
+        }
+        $pair = Compare-DDReferenceSmoke $ea $eb
+        foreach ($issue in $pair.Issues) {$global.Add($issue)}
+        # Native content identity is global; render interruptions disqualify individual windows.
+    } else { $global.Add('functional-evidence-incomplete') }
+    $windows=[ordered]@{}; $valid=0; $renderIssue=$false
+    foreach ($name in @('catalog','static','animated','recovery')) {
+        $la=Get-DDP4Window $a1 $ea $name; $rb=Get-DDP4Window $b $eb $name
+        $issues=@($la.Issues)+@($rb.Issues)
+        if (@($issues | Where-Object { $_ -in @('render-unverified','playback-unverified','window-evidence-missing') }).Count) { $renderIssue=$true }
+        if ($la.Focus -cne $rb.Focus) {$issues+='focus-mismatch'}
+        if ($la.View -cne $rb.View) {$issues+='view-mismatch'}
+        if ($global.Count) {$issues+='global-functional-or-rollback-unverified'}
+        $ok=$issues.Count -eq 0
+        if ($ok) {$valid++}
+        $metrics=[ordered]@{}
+        foreach ($metric in @('RAMPrivateMiB','WorkingSetMiB','GPUDedicatedMiB','GPUSharedMiB','CPUPercent','FPS','SystemCPUPercent','SystemAvailableMiB')) { $metrics[$metric]=Get-DDP4Metric $la $rb $metric $ok }
+        $windows[$name]=[ordered]@{Status=if ($ok){'matched'}else{'not-comparable'}; Issues=@($issues|Select-Object -Unique)
+            A1=[ordered]@{Focus=$la.Focus;View=$la.View;Duration=$la.DurationSeconds;ObserverDuration=$la.ObserverSeconds;Samples=$la.Samples.Count;Frames=$la.Frames;MaxRenderGap=$la.MaxRenderGap;Issues=$la.Issues}
+            B=[ordered]@{Focus=$rb.Focus;View=$rb.View;Duration=$rb.DurationSeconds;ObserverDuration=$rb.ObserverSeconds;Samples=$rb.Samples.Count;Frames=$rb.Frames;MaxRenderGap=$rb.MaxRenderGap;Issues=$rb.Issues}
+            Metrics=$metrics}
+    }
+    $timings=[ordered]@{}
+    foreach ($arm in $Reports) {
+        $t=[ordered]@{StartupSeconds=$arm.StartupSeconds;StartupComparability='not-certified-from-process-start'}
+        foreach ($name in @('catalog','animated-1','static-1','animated-2','static-2')) {
+            if ($name -eq 'catalog') {$from='catalog-start';$to='catalog-ready'} else {$parts=$name.Split('-');$from=$parts[0]+'-transition-'+$parts[1];$to=$parts[0]+'-verified-'+$parts[1]}
+            if ($arm.StepEvidence.$from -and $arm.StepEvidence.$to) {$t[$name]=((Convert-DDP4Utc $arm.StepEvidence.$to)-(Convert-DDP4Utc $arm.StepEvidence.$from)).TotalSeconds}
+        }
+        $t.LoadingPeak=[ordered]@{}
+        foreach ($metric in @('RAMPrivateMiB','WorkingSetMiB','GPUDedicatedMiB','GPUSharedMiB','CPUPercent')) {
+            $subset=@($arm.StartupSamples)
+            if ($metric -like 'GPU*') { $subset=@($subset|Where-Object {$_.GPUValid -eq $true -and $_.GPUSource -eq 'CIM'}); if (-not $subset.Count) {$subset=@($arm.StartupSamples|Where-Object {$_.GPUValid -eq $true -and $_.GPUSource -eq 'PDH'})} }
+            $t.LoadingPeak[$metric]=Get-DDP4Stats @($subset | ForEach-Object {$_.$metric})
+        }
+        $timings[$arm.Phase]=$t
+    }
+    [ordered]@{Status=if($valid -eq 4){'provisional'}else{'invalid'};ExecutionStatus=if($left.Count -eq 1 -and $right.Count -eq 1 -and $a1.ValidationStatus -eq 'valid' -and $b.ValidationStatus -eq 'valid'){'complete'}else{'incomplete'}
+        FunctionalStatus=if($pair -and -not $pair.Issues.Count -and -not $renderIssue){'observed-valid'}elseif($pair -and -not $pair.Issues.Count){'partial-render-evidence'}else{'unverified'}
+        ComparabilityStatus=if($valid -eq 4){'matched-required-windows'}elseif($valid){'partially-matched'}else{'none'}
+        ValidWindows=$valid;GlobalIssues=$global.ToArray();Windows=$windows;Timings=$timings;TimingDelta='unavailable-without-transition-focus-proof'
+        RollbackAndSourceVerified=$Verified;ProfileRollback='not-verified';WorkloadMode='fixed-reference';ImportComparison=$pair.ImportComparison
+        CPUUnit='percent-of-all-logical-processors';FPSUnit='unique-main-camera-frames-per-second';SequentialPair=$true
+        PerformanceMeasured=(@($Reports | Where-Object {$_.FullSamples.Count -gt 0}).Count -gt 0);ExternalImport='not-tested';FunctionalAcceptance=$false}
+}

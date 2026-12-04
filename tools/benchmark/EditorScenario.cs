@@ -24,6 +24,9 @@ internal sealed partial class EditorScenario : BaseUnityPlugin
     private string root, stage = "boot";
     private bool quitRequested, watchFocus, expectedFocus, referenceMeasurement;
     private int focusEpoch;
+    private uint ownPid;
+    private ReferenceWindowWatch p4Watch;
+    private bool p4Measure;
     private IEnumerator scenario;
     private static readonly BindingFlags Members = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
     private static readonly FieldInfo Thumbnail = typeof(LoadedFile).GetField("thumbnail", Members);
@@ -43,7 +46,8 @@ internal sealed partial class EditorScenario : BaseUnityPlugin
         if (mode != "catalog" && mode != "synthetic" && mode != "reference" && mode != "reference-benchmark" && mode != "external-import") { root = null; return; }
         referenceMeasurement = mode == "reference-benchmark";
         if (referenceMeasurement) RecordFocus(Application.isFocused);
-        using (var process = System.Diagnostics.Process.GetCurrentProcess()) Write("pid", process.Id.ToString());
+        using (var process = System.Diagnostics.Process.GetCurrentProcess()) { ownPid = (uint)process.Id; Write("pid", process.Id.ToString()); }
+        p4Measure = referenceMeasurement && File.Exists(Path.Combine(root, "performance"));
         scenario = mode == "reference" ? RunReference() : mode == "reference-benchmark" ? RunReferenceBenchmark() :
             mode == "external-import" ? RunExternalImport() : mode == "catalog" ? RunCatalog() : RunSynthetic();
     }
@@ -72,6 +76,7 @@ internal sealed partial class EditorScenario : BaseUnityPlugin
         if (scenario == null) return;
         try
         {
+            p4Watch?.Tick();
             if (!scenario.MoveNext()) scenario = null;
         }
         catch (Exception ex)
@@ -94,6 +99,8 @@ internal sealed partial class EditorScenario : BaseUnityPlugin
 
     private void FinishScenario()
     {
+        p4Watch?.Dispose();
+        p4Watch = null;
         (scenario as IDisposable)?.Dispose();
         scenario = null;
     }
@@ -121,8 +128,7 @@ internal sealed partial class EditorScenario : BaseUnityPlugin
     {
         IntPtr window = GetForegroundWindow();
         if (window == IntPtr.Zero || GetWindowThreadProcessId(window, out uint pid) == 0) return false;
-        using (var process = System.Diagnostics.Process.GetCurrentProcess())
-            return Application.isFocused == (pid == (uint)process.Id);
+        return Application.isFocused == (pid == ownPid);
     }
 
     private void RecordFocus(bool focused)

@@ -30,8 +30,9 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'GPU.ps1')
 $automated = -not [string]::IsNullOrWhiteSpace($AutomationDirectory)
 $referenceRun = $automated -and $Scenario -eq 'reference-ab'
+$p4 = $referenceRun -and (Test-Path -LiteralPath (Join-Path $AutomationDirectory 'performance'))
 $catalogRun = $automated -and $Scenario -in @('catalog','reference-ab')
-$sceneSamples = @{ static = [Collections.Generic.List[object]]::new(); animated = [Collections.Generic.List[object]]::new() }
+$sceneSamples = @{ static = [Collections.Generic.List[object]]::new(); animated = [Collections.Generic.List[object]]::new(); recovery = [Collections.Generic.List[object]]::new() }
 $scope = if ($catalogRun) { 'unknown' } else { 'synthetic-full' }
 $catalogCount = $catalogVideos = $catalogImages = $focus = $steadyFocus = $null
 $catalogSamples = @()
@@ -157,6 +158,9 @@ try {
                 GPUSource = $gpu.Source; GPUValid = $gpu.Valid; GPUReason = $gpu.Reason; GPUInstances = $gpu.Instances
             }
             $full.Add($sample)
+            if ($p4) {
+                [IO.File]::AppendAllText((Join-Path $OutputDirectory ('samples-' + $Phase + '.jsonl')), ($sample | ConvertTo-Json -Depth 4 -Compress) + [Environment]::NewLine)
+            }
             $lastCpu = $cpu
             $previous = $now
             $samplingStage = 'scenario-signals'
@@ -199,6 +203,16 @@ try {
                     $focusEpoch++
                     $focusChanged = $true
                 }
+                if ($p4) {
+                    foreach ($window in @('static','animated','recovery')) {
+                        if ($sceneSamples[$window].Count -ge 12) { continue }
+                        $windowStart = Read-DDTime ($window + '-ready')
+                        if ($windowStart -and $utc.AddSeconds(-$interval) -ge $windowStart) {
+                            $sceneSamples[$window].Add($sample)
+                            if ($sceneSamples[$window].Count -eq 12) { [IO.File]::WriteAllText((Join-Path $AutomationDirectory ($window + '-done')), '') }
+                        }
+                    }
+                } else {
                 foreach ($window in @('static','animated')) {
                     if ($sceneFocusByWindow.ContainsKey($window)) { continue }
                     $windowStart = Read-DDTime ($window + '-ready')
@@ -216,12 +230,22 @@ try {
                     $begin = $null
                     $steadyFocus = $null
                 }
+                }
             }
             if (-not $confirmed -and (Test-Path -LiteralPath $ConfirmationFile -PathType Leaf)) {
                 $confirmed = if ($automated) { Read-DDTime 'steady-ready' } else { (Get-Item -LiteralPath $ConfirmationFile).LastWriteTimeUtc }
                 $deadline = $confirmed.AddMinutes(5)
             }
 
+            if ($p4) {
+                if ($confirmed -and $sceneSamples.recovery.Count -eq 12) {
+                    $begin = (Parse-DDUtc $sceneSamples.recovery[0].Utc).AddSeconds(-$sceneSamples.recovery[0].IntervalSeconds)
+                    foreach ($item in $sceneSamples.recovery) { $stable.Add($item) }
+                    $stability = 'stable'; break
+                }
+                if ($utc -ge $deadline) { break }
+                continue
+            }
             if ($begin) {
                 $copy = $sample | Select-Object *
                 $copy.Seconds = [math]::Round(($utc - $begin).TotalSeconds, 3)
@@ -260,7 +284,7 @@ try {
             $issues.Add($detail)
         } else { $issues.Add('sampling-stage-' + $samplingStage) }
     }
-    $end = $fullBegin.AddSeconds($previous)
+    $end = if ($p4 -and $sceneSamples.recovery.Count -eq 12) { Parse-DDUtc $sceneSamples.recovery[-1].Utc } else { $fullBegin.AddSeconds($previous) }
     $samples = @($stable.ToArray())
     if (-not $begin) { $begin = $end }
     $markers = @()
@@ -273,7 +297,7 @@ try {
                 Start-Sleep -Seconds 1
             }
         } catch { $issues.Add('marker-read-failed') }
-        if ($stability -eq 'stable') {
+        if ($stability -eq 'stable' -and -not $p4) {
             try {
                 $validateProfile = if ($automated -and $Phase -eq 'A1') { 'control' } else { $Profile }
                 $validated = @(Confirm-DDMarkers $markers $editorPid $processStart $begin $end $installation.GameHash $pluginHash $validateProfile -ObserveActivation:($catalogRun -and $Phase -eq 'B'))
@@ -328,6 +352,7 @@ try {
                 'animated-verified-1','static-transition-1','static-verified-1','animated-transition-2','animated-verified-2',
                 'static-transition-2','static-verified-2')
         }
+        if ($p4) { $names += @('catalog-end','recovery-ready','recovery-end') }
         foreach ($name in $names) {
             $time = Read-DDTime $name
             if ($time) {
@@ -379,7 +404,7 @@ try {
                 }
             }
             if ($startupEnd -le $processStart -or $MediaHash -cnotmatch '^[A-F0-9]{64}$' -or
-                $display.Count -ne 3 -or $scope -ne 'catalog-scroll' -or $null -eq $focus -or $null -eq $steadyFocus) { $issues.Add('scenario-boundaries-invalid') }
+                $display.Count -ne 3 -or $scope -ne 'catalog-scroll' -or $null -eq $focus -or (-not $p4 -and $null -eq $steadyFocus)) { $issues.Add('scenario-boundaries-invalid') }
         } else {
             $firstFramePath = Join-Path $AutomationDirectory 'first-frame-evidence'
             if ((Test-Path -LiteralPath $firstFramePath) -and [IO.File]::ReadAllText($firstFramePath) -eq 'generated-placeholder') {
@@ -410,18 +435,20 @@ try {
                 $catalogFocused = $false
             } else { $catalogFocusStable = $false }
         }
+        if (-not $p4) {
         if ($referenceFocusMode -notin @('0','1') -or $catalogFocusStable -ne $true -or
             $null -eq $catalogFocused -or $catalogFocused -ne ($referenceFocusMode -eq '1')) { $issues.Add('reference-focus-gate-unverified') }
         if ($sceneFocusByWindow.Count -eq 2) {
             $sceneFocus = "$($sceneFocusByWindow.static) $($sceneFocusByWindow.animated)"
         } else { $issues.Add('reference-window-focus-unknown') }
+        }
         if ($ReferenceSHA256 -cnotmatch '^[A-F0-9]{64}$' -or $ReferenceWorkloadSHA256 -cnotmatch '^[A-F0-9]{64}$' -or
-            $sceneSamples.static.Count -ne 12 -or $sceneSamples.animated.Count -ne 12 -or
+            $sceneSamples.static.Count -ne 12 -or $sceneSamples.animated.Count -ne 12 -or ($p4 -and $sceneSamples.recovery.Count -ne 12) -or
             @($names | Where-Object { -not $steps.Contains($_) }).Count) { $issues.Add('reference-window-incomplete') }
         if ($Phase -eq 'B' -and @($cycleEvidence | Where-Object { -not $_.Released -or -not $_.GeneratedOnReturn }).Count) {
             $issues.Add('reference-eviction-not-confirmed')
         }
-        if ($Phase -eq 'B' -and (!$featureValidation -or @($featureValidation.Values | Where-Object { -not $_.Valid }).Count)) {
+        if (-not $p4 -and $Phase -eq 'B' -and (!$featureValidation -or @($featureValidation.Values | Where-Object { -not $_.Valid }).Count)) {
             $issues.Add('reference-feature-not-verified')
         }
     }
@@ -457,8 +484,8 @@ try {
     }
     $catalogWindows = [ordered]@{}
     if ($catalogRun -and $scope -eq 'catalog-scroll' -and $steps.Contains('catalog-ready')) {
-        $firstCatalog = Parse-DDUtc $steps['catalog-ready']
-        $catalogEnd = if ($steps['scroll-return-2']) { Parse-DDUtc $steps['scroll-return-2'] }
+        $firstCatalog = Parse-DDUtc $steps[$(if ($p4) { 'catalog-start' } else { 'catalog-ready' })]
+        $catalogEnd = if ($p4 -and $steps['catalog-end']) { Parse-DDUtc $steps['catalog-end'] } elseif ($steps['scroll-return-2']) { Parse-DDUtc $steps['scroll-return-2'] }
         if ($catalogEnd) {
             $catalogSamples = @($full | Where-Object {
                 $sampleUtc = Parse-DDUtc $_.Utc
@@ -492,7 +519,7 @@ try {
     if ($referenceRun) { $notTested = @('manual-drag','reimport','scene-alpha-compositing','webp-compatibility') }
     if ($catalogRun -and $scope -ne 'catalog-scroll') { $notTested += @('catalog-scroll','thumbnail-eviction','thumbnail-regeneration') }
     $report = [ordered]@{
-        Schema = 3; Phase = $Phase; Run = $Run; Scenario = $Scenario; Profile = $Profile; ImportComplete = (-not $catalogRun -and $null -ne $confirmed)
+        Schema = 3; PerformanceVersion = if ($p4) { 1 } else { 0 }; Phase = $Phase; Run = $Run; Scenario = $Scenario; Profile = $Profile; ImportComplete = (-not $catalogRun -and $null -ne $confirmed)
         SteamBuildId = $installation.BuildId; GameSHA256 = $installation.GameHash; Loader = $loader; PluginSHA256 = $pluginHash
         EditorPid = $editorPid; ProcessStartUtc = $processStart.ToString('O'); BeginUtc = $begin.ToString('O'); EndUtc = $end.ToString('O')
         LogicalProcessors = [Environment]::ProcessorCount; VSync = $VSync; TargetFPS = $TargetFPS
@@ -501,6 +528,7 @@ try {
         ScenarioSHA256 = $ScenarioHash; StepEvidence = $steps; BoundaryCounters = $boundaries
         ReferenceSHA256 = $ReferenceSHA256; ReferenceWorkloadSHA256 = $ReferenceWorkloadSHA256
         StaticSamples = $sceneSamples.static.ToArray(); AnimatedSamples = $sceneSamples.animated.ToArray()
+        RecoverySamples = $sceneSamples.recovery.ToArray()
         ReferenceFocusChanges = if ($referenceRun) { [Math]::Max(0, $focusEpoch - 1) } else { $null }
         CatalogSamples = $catalogSamples; CatalogWindows = $catalogWindows; CatalogCycles = $cycleEvidence
         OffscreenSamples = $offscreenSamples; ReturnedSamples = $returnedSamples

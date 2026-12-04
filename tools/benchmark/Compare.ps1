@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string[]]$Report, [Parameter(Mandatory)][string]$Output, [switch]$Pair)
+param([Parameter(Mandatory)][string[]]$Report, [Parameter(Mandatory)][string]$Output, [switch]$Pair,[switch]$P4,[switch]$VerifiedRollbackAndSource)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Protocol.ps1')
 
@@ -151,6 +151,16 @@ function Save-DDInvalidPair($Reports, [string]$Reason, [string]$FailureKind = 'v
         $record.Observations = @(Get-DDReferenceObservations $Reports)
     }
     $record | ConvertTo-Json -Depth 14 | Set-Content -LiteralPath $Output -Encoding UTF8
+}
+if ($P4) {
+    $r4 = @(foreach ($path in $Report) { Get-Content -LiteralPath $path -Raw | ConvertFrom-Json })
+    $e4 = @{}
+    foreach ($arm in $r4) {
+        $path = Join-Path (Split-Path -Parent $Output) ('functional-' + $arm.Phase + '.json')
+        if (Test-Path -LiteralPath $path -PathType Leaf) { $e4[$arm.Phase] = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json }
+    }
+    Compare-DDP4 $r4 $e4 ([bool]$VerifiedRollbackAndSource) | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath $Output -Encoding UTF8
+    return
 }
 $reports = @()
 try {

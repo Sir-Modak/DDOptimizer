@@ -1,10 +1,12 @@
 [CmdletBinding()]
 param([string]$GameRoot, [string]$BepInExZip, [string]$ResultsDirectory = (Join-Path $PSScriptRoot '..'),
     [switch]$Full, [switch]$RecoverPreviousTrial, [switch]$PrepareReference, [switch]$OptimizedDiagnostic, [switch]$ReferenceSmoke, [switch]$ImportProbe, [switch]$ExternalImport)
+$p4 = -not ($Full -or $PrepareReference -or $ReferenceSmoke -or $ImportProbe -or $ExternalImport -or $OptimizedDiagnostic)
 $scenarioName = if ($ExternalImport) { 'external-import' } elseif ($PrepareReference) { 'reference' } elseif ($Full) { 'auto' } else { 'reference-ab' }
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Deployment.ps1')
 . (Join-Path $PSScriptRoot '../tools/benchmark/LaunchEvidence.ps1')
+. (Join-Path $PSScriptRoot '../tools/benchmark/Protocol.ps1')
 if ($ExternalImport) { . (Join-Path $PSScriptRoot '../tools/benchmark/ImportProtocol.ps1') }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $output = Join-Path ([IO.Path]::GetFullPath($ResultsDirectory)) ('results-' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8))
@@ -172,13 +174,14 @@ function Get-DDReferenceSmokeEvidence([string]$Directory, [string]$Phase, [datet
         'smoke-render-static','smoke-render-animated','smoke-render-recovery','catalog-manifest','catalog-viewport',
         'catalog-focus','cycle-1','cycle-2','display','settings','focus-gate','smoke-render-catalog',
         'smoke-view-catalog','smoke-view-static','smoke-view-animated','smoke-view-recovery','smoke-manifest')
+    if ($p4) { $required += @('catalog-end','recovery-ready','recovery-end') + @(foreach ($name in @('catalog','static','animated','recovery')) { 'p4-window-' + $name; 'p4-fps-' + $name }) }
     if ($ImportProbe) { $required = @('startup-end','probe-ready','probe-manifest','smoke-render-probe','display','settings') }
     $signals = [ordered]@{}
     foreach ($name in ($required + @('error','error-stack'))) {
         $file = Join-Path $Directory $name
         if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { continue }
         $value = [IO.File]::ReadAllText($file)
-        if ($value -cmatch '^[A-Za-z0-9 ._:|+<>-]{1,1000}$') { $signals[$name] = $value }
+        if ($value -cmatch '^[A-Za-z0-9 ._:|+<>-]{1,8000}$') { $signals[$name] = $value }
     }
     $markers = @()
     $log = Get-DDSafePath $installation.Root 'BepInEx/LogOutput.log'
@@ -224,7 +227,7 @@ function Get-DDReferenceSmokeEvidence([string]$Directory, [string]$Phase, [datet
         }
     }
     $outcomes = @()
-    if ($ReferenceSmoke) {
+    if ($ReferenceSmoke -or $p4) {
         $path = Join-Path $Directory 'import-outcomes'
         if ((Test-Path -LiteralPath $path -PathType Leaf) -and (Get-Item -LiteralPath $path).Length -le 400000) {
             $lines = @([IO.File]::ReadAllLines($path))
@@ -244,6 +247,25 @@ function Get-DDReferenceSmokeEvidence([string]$Directory, [string]$Phase, [datet
     }
     [pscustomobject]@{ Phase = $Phase; Status = if ($issues.Count) { 'invalid' } else { 'valid' }; Issues = $issues.ToArray()
         Signals = $signals; Markers = $markers; Features = $f; ImportOutcomes = $outcomes }
+}
+
+function Assert-DDP4RecoveryClear {
+    Assert-DDEditorClosed $installation.Root
+    $metadata = [IO.File]::ReadAllLines((Get-DDSafePath $installation.Root 'Dynamic Dungeons Editor_Data/app.info'))
+    if ($metadata.Length -lt 2 -or @($metadata[0..1] | Where-Object { $_ -notmatch '^[A-Za-z0-9][A-Za-z0-9 ._-]{0,80}$' -or $_ -match '[ .]$' }).Count) { throw 'p4-profile-identity-unverified' }
+    $local = [Environment]::GetFolderPath('LocalApplicationData')
+    if (-not [IO.Path]::IsPathRooted($local)) { throw 'p4-profile-root-unverified' }
+    $dataRoot = Join-Path (Join-Path (Join-Path (Split-Path -Parent $local) 'LocalLow') $metadata[0]) $metadata[1]
+    Assert-DDDirectoryTree $dataRoot
+    $item = $null
+    try { $item = Get-Item -LiteralPath $dataRoot -Force -ErrorAction Stop } catch [System.Management.Automation.ItemNotFoundException] { }
+    if ($item) {
+        if (-not $item.PSIsContainer) { throw 'p4-profile-root-invalid' }
+        if (@($item.EnumerateDirectories() | Where-Object { $_.Name.StartsWith('SaveFile_',[StringComparison]::Ordinal) }).Count) {
+            throw 'p4-existing-recovery-directory'
+        }
+    }
+    Trace-DD 'recovery-gate' 'clear'
 }
 
 try {
@@ -270,7 +292,7 @@ try {
         if ($importGate.Report.Issues.Count) { throw 'external-isolation-blocked' }
         $data = $importGate.Data; $prefs = $importGate.Prefs
     }
-    if ($RecoverPreviousTrial) {
+    if ($RecoverPreviousTrial -and -not $p4) {
         $stage = 'previous-rollback'
         Repair-DDPreviousTrial
         $stage = 'clean-installation'
@@ -286,6 +308,7 @@ try {
     if (($Full -or $ExternalImport) -and ($originalLoader -ne 'Absent' -or (Test-Path -LiteralPath (Get-DDSafePath $installation.Root 'BepInEx')))) {
         throw 'The full trial needs a clean isolated installation.'
     }
+    if ($p4) { $stage = 'recovery-gate'; Assert-DDP4RecoveryClear }
     $stage = 'steam-session'
     $session = (Get-Process -Id $PID).SessionId
     $clients = @(Get-Process -Name steam -ErrorAction SilentlyContinue)
@@ -377,6 +400,7 @@ try {
     if ($ExternalImport) { Assert-DDImportFresh $importGate }
     $adapterPath = Get-DDSafePath $installation.Root 'BepInEx/plugins/DDScenario.dll'
     $build = Get-Content -LiteralPath (Join-Path $package 'build/build.json') -Raw | ConvertFrom-Json
+    if ($p4 -and ($build.PluginSHA256 -cne 'C3DF8F3B0C2EFA65D7F8C91FDD75717D661AE5F223BC122E775B056275B87206' -or $reference.ManifestSHA256 -cne 'F0B0A8313DFD01DC29616C842C62F9175E4BC91470334CC28DA6A878A30DEE63')) { throw 'p4-input-identity-mismatch' }
     try {
         & (Join-Path $PSScriptRoot 'Setup.ps1') -GameRoot $installation.Root -BepInExZip $BepInExZip
         $installed = $true
@@ -495,7 +519,8 @@ try {
             [IO.File]::WriteAllLines((Join-Path $arm 'reference-plan'), [string[]]$reference.Lines, [Text.UTF8Encoding]::new($false))
             [IO.File]::WriteAllText((Join-Path $arm 'manifest-key'), $manifestKey)
             [IO.File]::WriteAllText((Join-Path $arm 'permit'), 'reference-benchmark')
-            if ($phase -eq 'B' -and -not $ImportProbe -and -not $OptimizedDiagnostic) {
+            if ($p4) { [IO.File]::WriteAllText((Join-Path $arm 'performance'), '') }
+            if ($phase -eq 'B' -and -not $ImportProbe -and -not $OptimizedDiagnostic -and -not $p4) {
                 if (-not $ReferenceSmoke) {
                     $control = Get-Content -LiteralPath (Join-Path $output "$scenarioName-Thumbnail-1-A1.json") -Raw | ConvertFrom-Json
                     if ($control.Workload.CatalogFocused -is [bool]) {
@@ -578,6 +603,15 @@ try {
             }
             continue
         }
+        if ($p4) {
+            $stage = 'p4-steam-idle-' + $phase
+            $idle = Wait-DDSteamIdle $installation.Root
+            if ($idle.Status -ne 'ready') { throw 'steam-previous-session-active' }
+            Assert-DDP4RecoveryClear
+        }
+        $launch = [DateTime]::UtcNow
+        $p4Observation = $null
+        $p4Request = [ordered]@{Status='not-requested';Returned=$false}
         $job = Start-Job -ArgumentList (Join-Path $package 'tools/benchmark/Benchmark.ps1'),$params,$phase -ScriptBlock {
             param($benchmark,$options,$name)
             try {
@@ -602,6 +636,7 @@ try {
             }
             if (-not (Test-Path -LiteralPath $armed)) { throw 'Sampler did not arm.' }
             Assert-DDEditorClosed $installation.Root
+            if ($p4) { Assert-DDP4RecoveryClear }
             $launch = [DateTime]::UtcNow
             $stage = 'trial-' + $phase
             $owned = @{ Directory = $arm; Token = $token; After = $launch }
@@ -610,20 +645,41 @@ try {
             $editorArgs = @('-applaunch','1694430',$mode,'-ddoptimizer-scenario',$token,
                 '-logFile', ('"' + (Join-Path $arm 'unity.log') + '"'))
             if ($Full) { $editorArgs += @('-screen-width','1280','-screen-height','720','-screen-fullscreen','0') }
+            if ($p4) { $p4Observation = New-DDLaunchObservation $arm $installation.Root $steam; $p4Request.Status='requested' }
             Start-Process -FilePath $steam -ArgumentList $editorArgs
+            $p4Request.Returned=$true
             Trace-DD $stage 'started'
-            $finished = Wait-Job $job -Timeout 540
+            if ($p4) {
+                $jobDeadline=$launch.AddSeconds(900)
+                while ($job.State -in @('Running','NotStarted') -and [DateTime]::UtcNow -lt $jobDeadline) {
+                    Update-DDLaunchObservation $p4Observation $arm $token $launch $installation $session
+                    if ($p4Observation.ForeignObserved -or $p4Observation.Exited) { break }
+                    [void](Wait-Job $job -Timeout 5)
+                }
+                $finished = $job.State -eq 'Completed' -or $job.State -eq 'Failed'
+            } else { $finished = Wait-Job $job -Timeout 540 }
             if (-not $finished) { throw 'Scenario timed out.' }
             Receive-Job $job -ErrorAction Stop
             if ($job.State -ne 'Completed') { throw 'Sampler failed.' }
             Trace-DD $stage 'report-saved'
-            if (-not $Full -and $phase -eq 'A1') {
+            if (-not $p4 -and -not $Full -and $phase -eq 'A1') {
                 $controlReport = Get-Content -LiteralPath (Join-Path $output "$scenarioName-Thumbnail-1-A1.json") -Raw | ConvertFrom-Json
                 if ($controlReport.Workload.Scope -ne 'catalog-scroll' -or $controlReport.ValidationStatus -ne 'valid') {
                     throw 'control-catalog-unverified'
                 }
             }
         } finally {
+            if ($p4) {
+                if ($p4Observation) {
+                    try { Save-DDLaunchObservation $p4Observation $launch (Join-Path $output ('launch-' + $phase + '.json')) $idle $p4Request }
+                    catch { Trace-DD ('launch-' + $phase) 'evidence-write-failed' }
+                    finally { if ($p4Observation.Handle) { $p4Observation.Handle.Dispose() } }
+                }
+                try {
+                    $e = Get-DDReferenceSmokeEvidence $arm $phase $launch
+                    $e | ConvertTo-Json -Depth 14 | Set-Content -LiteralPath (Join-Path $output ('functional-' + $phase + '.json')) -Encoding UTF8
+                } catch { Trace-DD ('evidence-' + $phase) 'unavailable' }
+            }
             $samplerError = Join-Path $arm 'sampler-error'
             if (Test-Path -LiteralPath $samplerError -PathType Leaf) {
                 $detail = [IO.File]::ReadAllText($samplerError)
@@ -643,6 +699,7 @@ try {
                 Reset-DDTrialState
                 Remove-DDOwnedTree (Get-DDSafePath $installation.Root 'BepInEx/cache')
             }
+            if ($p4) { Assert-DDP4RecoveryClear }
             Remove-DDOwnedTree $arm
             $arm = $null
         }
@@ -714,6 +771,12 @@ try {
             ValidationIssues = $phaseReport.ValidationIssues } |
             ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $output 'comparison.json') -Encoding UTF8
         Trace-DD $stage $phaseReport.ValidationStatus
+    } elseif ($p4) {
+        $stage = 'p4-source-verification'
+        $afterReference = Read-DDReferencePlan $package $installation
+        if ($afterReference.ManifestSHA256 -cne $reference.ManifestSHA256 -or (Get-DDHash $sourceStory) -cne $storyHash) { throw 'p4-reference-changed' }
+        Trace-DD 'reference-source' 'verified'
+        $status = 'invalid'
     } else {
         $stage = 'comparison'
         $reports = @(Join-Path $output ("$scenarioName-Thumbnail-1-A1.json"); Join-Path $output ("$scenarioName-Thumbnail-1-B.json"))
@@ -788,6 +851,16 @@ try {
     }
     if ($referenceStage -and (Test-Path -LiteralPath $referenceStage)) { Remove-DDOwnedTree $referenceStage }
     if ($failure -and $status -ne 'blocked') { $status = 'invalid' }
+    if ($p4) {
+        try {
+            $verified = -not $failure -and @($journal | Where-Object { $_.Step -eq 'rollback' -and $_.Result -eq 'verified' }).Count -eq 1 -and @($journal | Where-Object { $_.Step -eq 'reference-source' -and $_.Result -eq 'verified' }).Count -eq 1
+            $reports = @(Get-ChildItem -LiteralPath $output -Filter 'reference-ab-Thumbnail-1-*.json' -File | ForEach-Object FullName)
+            if ($reports.Count -gt 0) {
+                & (Join-Path $package 'tools/benchmark/Compare.ps1') -Pair -Report $reports -Output (Join-Path $output 'comparison.json') -P4 -VerifiedRollbackAndSource:$verified
+                $status = (Get-Content -LiteralPath (Join-Path $output 'comparison.json') -Raw | ConvertFrom-Json).Status
+            }
+        } catch { $status = 'invalid'; Trace-DD 'p4-comparison' 'failed' }
+    }
     if ($ExternalImport -and (Test-Path -LiteralPath (Join-Path $output 'comparison.json'))) {
         $result = Get-Content -LiteralPath (Join-Path $output 'comparison.json') -Raw | ConvertFrom-Json
         $result.Status = $status

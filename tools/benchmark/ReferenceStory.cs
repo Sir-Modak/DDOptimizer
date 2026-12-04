@@ -506,6 +506,19 @@ internal sealed partial class EditorScenario
 
     private IEnumerable MeasureReferenceWindow(string name)
     {
+        if (p4Measure)
+        {
+            double settled = Time.realtimeSinceStartupAsDouble + 12.0;
+            while (Time.realtimeSinceStartupAsDouble < settled) yield return null;
+            using (var watch = BeginP4Window(name))
+            {
+                Step(name + "-ready");
+                foreach (var frame in Wait(name + "-sampler", () => File.Exists(Path.Combine(root, name + "-done")), 150f)) yield return frame;
+                watch.Complete();
+                Step(name + "-end");
+            }
+            yield break;
+        }
         Step(name + "-ready");
         if (File.Exists(Path.Combine(root, "smoke")))
         {
@@ -655,6 +668,110 @@ internal sealed partial class EditorScenario
         Write("smoke-view-" + name, FormattableString.Invariant($"{(!changed && initial == last ? 1 : 0)} {last} {props.Length} {videos.Count} {Screen.width} {Screen.height} {Display.displays.Length} {QualitySettings.vSyncCount} {Application.targetFrameRate}"));
     }
 
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr hwnd);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hwnd);
+
+    private ReferenceWindowWatch BeginP4Window(string name)
+    {
+        if (p4Watch != null) throw new InvalidOperationException("p4-overlapping-window");
+        return p4Watch = new ReferenceWindowWatch(this, name);
+    }
+
+    // Same observer in both arms. Per-frame callback counts unique main-camera
+    // frames; fingerprint and video checks at one-second cadence, not screenshots.
+    private sealed class ReferenceWindowWatch : IDisposable
+    {
+        private readonly EditorScenario owner;
+        private readonly string name;
+        private readonly Camera camera;
+        private readonly Prop[] props, videos;
+        private readonly double[] previous, lastMove;
+        private readonly double started;
+        private readonly int epoch;
+        private readonly bool focused;
+        private readonly Camera.CameraCallback callback;
+        private readonly Action<UnityEngine.Rendering.ScriptableRenderContext, Camera> srp;
+        private readonly List<string> fps = new List<string>();
+        private bool agreement = true, visible = true, viewStable = true, playback = true, disposed;
+        private string view;
+        private int frameCount, lastFrame = -1, previousCount, checks;
+        private double lastRender, maxGap, lastCheck;
+        public ReferenceWindowWatch(EditorScenario owner, string name)
+        {
+            this.owner = owner; this.name = name;
+            camera = Camera.main;
+            props = owner.SmokeProps(name);
+            videos = props.Where(p => p.MainAsset is LoadedVideoUrl).ToArray();
+            if (props.Length != (name == "animated" ? 11 : 3) || videos.Length != (name == "animated" ? 8 : 0))
+                throw new InvalidOperationException("p4-scene-count");
+            previous = videos.Select(Playback).ToArray();
+            started = lastRender = lastCheck = Time.realtimeSinceStartupAsDouble;
+            lastMove = videos.Select(p => started).ToArray();
+            epoch = owner.focusEpoch; focused = Application.isFocused;
+            callback = Rendered; srp = (context, c) => Rendered(c);
+            Camera.onPostRender += callback;
+            UnityEngine.Rendering.RenderPipelineManager.endCameraRendering += srp;
+        }
+        private void Rendered(Camera c)
+        {
+            if (c != camera || lastFrame == Time.frameCount) return;
+            lastFrame = Time.frameCount; frameCount++;
+            double now = Time.realtimeSinceStartupAsDouble;
+            maxGap = Math.Max(maxGap, now - lastRender); lastRender = now;
+        }
+        public void Tick()
+        {
+            agreement &= owner.NativeFocusAgrees() && epoch == owner.focusEpoch && focused == Application.isFocused;
+            double now = Time.realtimeSinceStartupAsDouble;
+            if (now - lastCheck < 1.0) return;
+            checks++;
+            using (var process = System.Diagnostics.Process.GetCurrentProcess())
+            {
+                IntPtr hwnd = process.MainWindowHandle;
+                visible &= hwnd != IntPtr.Zero && IsWindowVisible(hwnd) && !IsIconic(hwnd);
+            }
+            string current = owner.SmokeView(camera, props);
+            if (current == null) viewStable = false;
+            else if (view == null) view = current;
+            else if (view != current) viewStable = false;
+            for (int i = 0; i < videos.Length; i++)
+            {
+                double position = Playback(videos[i]);
+                if (Math.Abs(position - previous[i]) > .02) lastMove[i] = now;
+                previous[i] = position;
+                if (now - lastMove[i] > 4.0) playback = false;
+            }
+            fps.Add(FormattableString.Invariant($"{(frameCount - previousCount) / (now - lastCheck):F3}"));
+            previousCount = frameCount; lastCheck = now;
+        }
+        public void Complete()
+        {
+            Tick();
+            double now = Time.realtimeSinceStartupAsDouble;
+            maxGap = Math.Max(maxGap, now - lastRender);
+            bool rendered = frameCount >= 3 && maxGap <= 3.0 && checks > 0;
+            playback &= lastMove.All(x => x > started && now - x <= 4.0);
+            string final = owner.SmokeView(camera, props);
+            viewStable &= view != null && final == view;
+            owner.Write("smoke-render-" + name, (agreement ? "1" : "0") + " " + (focused ? "1" : "0"));
+            owner.Write("smoke-view-" + name, FormattableString.Invariant($"{(viewStable ? 1 : 0)} {final ?? new string('0',64)} {props.Length} {videos.Length} {Screen.width} {Screen.height} {Display.displays.Length} {QualitySettings.vSyncCount} {Application.targetFrameRate}"));
+            owner.Write("p4-window-" + name, FormattableString.Invariant($"{(agreement ? 1 : 0)} {(focused ? 1 : 0)} {(visible ? 1 : 0)} {(rendered ? 1 : 0)} {(playback ? 1 : 0)} {(viewStable ? 1 : 0)} {now-started:F3} {frameCount} {maxGap:F3} {checks} {epoch} {owner.focusEpoch}"));
+            owner.Write("p4-fps-" + name, string.Join(" ", fps));
+            // Preserve all windows when focus/minimization interrupts rendering.
+        }
+        public void Dispose()
+        {
+            if (disposed) return;
+            disposed = true;
+            Camera.onPostRender -= callback;
+            UnityEngine.Rendering.RenderPipelineManager.endCameraRendering -= srp;
+            if (owner.p4Watch == this) owner.p4Watch = null;
+        }
+    }
+
     private IEnumerator RunReferenceBenchmark()
     {
         bool oldBackground = Application.runInBackground;
@@ -707,6 +824,8 @@ internal sealed partial class EditorScenario
             int catalogFocusEpoch = focusEpoch;
             bool catalogFocused = Application.isFocused;
             bool catalogNativeAgreement = NativeFocusAgrees();
+            using (var catalogWatch = p4Measure ? BeginP4Window("catalog") : null)
+            {
             Step("catalog-start");
             var ui = Find<StoryMainUI>().Single();
             ui.OpenLibrary();
@@ -768,6 +887,8 @@ internal sealed partial class EditorScenario
             Write("catalog-focus", (catalogNativeAgreement && NativeFocusAgrees() &&
                 focusEpoch == catalogFocusEpoch && catalogFocused == Application.isFocused ? "1" : "0") +
                 " " + (catalogFocused ? "1" : "0"));
+            if (p4Measure) { catalogWatch.Complete(); Step("catalog-end"); }
+            }
             foreach (var frame in MeasureReferenceWindow("static")) yield return frame;
             for (int i = 1; i <= 2; i++)
             {
@@ -782,9 +903,11 @@ internal sealed partial class EditorScenario
                 foreach (var frame in ObserveReferenceScene(storage, 1, still)) yield return frame;
                 Step("static-verified-" + i);
             }
-            if (File.Exists(Path.Combine(root, "smoke")))
+            if (p4Measure)
+                foreach (var frame in MeasureReferenceWindow("recovery")) yield return frame;
+            if (p4Measure || File.Exists(Path.Combine(root, "smoke")))
             {
-                foreach (var frame in VerifySmokeRender("recovery")) yield return frame;
+                if (!p4Measure) foreach (var frame in VerifySmokeRender("recovery")) yield return frame;
                 var optimizer = AppDomain.CurrentDomain.GetAssemblies().Single(a => a.GetName().Name == "DDOptimizer");
                 var evidenceMethod = optimizer.GetType("CatalogTexturePatch").GetMethod("ImportOutcomeEvidence", BindingFlags.Static | BindingFlags.NonPublic);
                 string evidence = null;

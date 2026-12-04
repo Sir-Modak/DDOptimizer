@@ -15,7 +15,12 @@ $previousTelemetry = $env:DOTNET_CLI_TELEMETRY_OPTOUT
 try {
     $env:DOTNET_CLI_HOME = $run
     $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
+    $p4 = $env:DD_QA_P4 -eq 'true'
     $importPackage = $env:DD_QA_EXTERNAL_IMPORT_PACKAGE -eq 'true'
+    if ($p4) {
+        $stage = 'p4-protocol'
+        & (Join-Path $PSScriptRoot '../tests/Test-P4.ps1')
+    }
     if ($importPackage) {
         $stage = 'external-import-protocol'
         & (Join-Path $PSScriptRoot '../tests/Test-ExternalImport.ps1')
@@ -34,7 +39,7 @@ try {
     Write-Output $message
     if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $message -Encoding UTF8 }
 
-    if (-not $importPackage) {
+    if (-not $importPackage -and -not $p4) {
     $dotnet = Join-Path $sdk 'dotnet.exe'
     $stage = 'real-binding'
     . (Join-Path $PSScriptRoot '../tools/source-collector/research/Compile.ps1')
@@ -110,7 +115,7 @@ try {
         $optimizedOnly = $env:DD_QA_OPTIMIZED_DIAGNOSTIC -eq 'true'
         $probe = $env:DD_QA_IMPORT_PROBE -eq 'true'
         $smoke = $env:DD_QA_REFERENCE_SMOKE -eq 'true' -or $probe
-        & (Join-Path $PackageDirectory 'scripts/Measure.ps1') -ResultsDirectory $resultDir -BepInExZip $beZip -RecoverPreviousTrial -OptimizedDiagnostic:$optimizedOnly -ReferenceSmoke:$smoke -ImportProbe:$probe *> $null
+        & (Join-Path $PackageDirectory 'scripts/Measure.ps1') -ResultsDirectory $resultDir -BepInExZip $beZip -RecoverPreviousTrial:(-not $p4) -OptimizedDiagnostic:$optimizedOnly -ReferenceSmoke:$smoke -ImportProbe:$probe *> $null
     } catch {
         if (-not @(Get-ChildItem -LiteralPath $resultDir -Filter 'results-*.zip' -ErrorAction SilentlyContinue).Count) { throw }
     }
@@ -145,6 +150,11 @@ try {
         throw 'Functional smoke or non-focus short conditions did not pass.'
     }
 
+    if ($p4) {
+        Write-Output ('P4 result: ' + $comparison.ComparabilityStatus + '; valid windows=' + $comparison.ValidWindows + '; rollback/source=' + $comparison.RollbackAndSourceVerified)
+        if ($execution.Status -eq 'blocked' -or -not $comparison.RollbackAndSourceVerified -or $comparison.ValidWindows -lt 1) { throw 'P4 no comparable window or safety gate failed.' }
+        return
+    }
     $message = if ($probe) { 'QA Windows: startup probe completed; diagnostic data only, no functional or performance acceptance.' }
         elseif ($smoke) { 'QA Windows: short functional reference smoke and non-focus conditions passed; focus is diagnostic; new import and performance not accepted.' }
         else { 'QA Windows passed: original hook boundaries, synthetic lifecycle, diagnostics, compiled package install/remove, and verified package files.' }
@@ -159,7 +169,7 @@ try {
         Write-Output ('QA Windows failure location: ' + [IO.Path]::GetFileName($where.ScriptName) + ':' + $where.ScriptLineNumber)
     }
     $reason = $_.Exception.Message
-    if ($stage -in @('diagnostics','external-import-protocol') -and $reason -cmatch '^(?:PowerShell parse failure in [A-Za-z0-9.-]+|[A-Za-z][A-Za-z0-9 /()-]{1,120}[.])$') {
+    if ($stage -in @('diagnostics','external-import-protocol','p4-protocol') -and $reason -cmatch '^(?:PowerShell parse failure in [A-Za-z0-9.-]+|[A-Za-z][A-Za-z0-9 /()-]{1,120}[.])$') {
         Write-Output ('QA diagnostics: ' + $reason)
     }
     throw ('qa-' + $stage + $codeSuffix)
