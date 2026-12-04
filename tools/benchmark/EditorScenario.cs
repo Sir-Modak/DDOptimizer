@@ -40,12 +40,12 @@ internal sealed partial class EditorScenario : BaseUnityPlugin
         string permit = Path.Combine(root, "permit");
         if (!File.Exists(permit)) { root = null; return; }
         string mode = File.ReadAllText(permit);
-        if (mode != "catalog" && mode != "synthetic" && mode != "reference" && mode != "reference-benchmark") { root = null; return; }
+        if (mode != "catalog" && mode != "synthetic" && mode != "reference" && mode != "reference-benchmark" && mode != "external-import") { root = null; return; }
         referenceMeasurement = mode == "reference-benchmark";
         if (referenceMeasurement) RecordFocus(Application.isFocused);
         using (var process = System.Diagnostics.Process.GetCurrentProcess()) Write("pid", process.Id.ToString());
         scenario = mode == "reference" ? RunReference() : mode == "reference-benchmark" ? RunReferenceBenchmark() :
-            mode == "catalog" ? RunCatalog() : RunSynthetic();
+            mode == "external-import" ? RunExternalImport() : mode == "catalog" ? RunCatalog() : RunSynthetic();
     }
 
     private void Update()
@@ -85,7 +85,9 @@ internal sealed partial class EditorScenario : BaseUnityPlugin
                     .Take(8).Select(m => (m.DeclaringType == null ? "" : m.DeclaringType.Name + ".") + m.Name);
                 Write("error-stack", string.Join("|", names));
             }
-            Write("error", stage + "-" + ex.GetType().Name);
+            string safeReason = File.Exists(Path.Combine(root, "import-roots")) &&
+                System.Text.RegularExpressions.Regex.IsMatch(ex.Message, "^external-[a-z-]{2,100}$") ? "-" + ex.Message : "";
+            Write("error", stage + "-" + ex.GetType().Name + safeReason);
             FinishScenario();
         }
     }

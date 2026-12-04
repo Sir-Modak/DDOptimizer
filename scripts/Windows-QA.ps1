@@ -15,6 +15,11 @@ $previousTelemetry = $env:DOTNET_CLI_TELEMETRY_OPTOUT
 try {
     $env:DOTNET_CLI_HOME = $run
     $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
+    $importPackage = $env:DD_QA_EXTERNAL_IMPORT_PACKAGE -eq 'true'
+    if ($importPackage) {
+        $stage = 'external-import-protocol'
+        & (Join-Path $PSScriptRoot '../tests/Test-ExternalImport.ps1')
+    }
     $stage = 'dependencies'
     Get-DDArchive $sdkZip $script:DDDependencies.SdkUrl $script:DDDependencies.SdkHash SHA512
     Get-DDArchive $beZip $script:DDDependencies.BepInExUrl $script:DDDependencies.BepInExHash SHA256
@@ -29,6 +34,7 @@ try {
     Write-Output $message
     if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $message -Encoding UTF8 }
 
+    if (-not $importPackage) {
     $dotnet = Join-Path $sdk 'dotnet.exe'
     $stage = 'real-binding'
     . (Join-Path $PSScriptRoot '../tools/source-collector/research/Compile.ps1')
@@ -56,16 +62,17 @@ try {
     }
     $stage = 'package-round-trip'
     & (Join-Path $PSScriptRoot '../tests/Test-WindowsPackage.ps1') -RunDirectory $run -BuildDirectory $build -BepInExZip $beZip *> $null
+    }
     $stage = 'package'
     if (Test-Path -LiteralPath $PackageDirectory) { throw 'Package directory already exists.' }
     $repo = Split-Path -Parent $PSScriptRoot
     $packageFiles = @(
-        'Install-DDOptimizer.cmd', 'Uninstall-DDOptimizer.cmd', 'Measure-DDOptimizer.cmd', 'Smoke-DDOptimizer.cmd',
+        'Install-DDOptimizer.cmd', 'Uninstall-DDOptimizer.cmd', 'Measure-DDOptimizer.cmd', 'Smoke-DDOptimizer.cmd', 'Import-DDOptimizer.cmd',
         'scripts/Setup.ps1', 'scripts/Install.ps1', 'scripts/Uninstall.ps1', 'scripts/Measure.ps1',
         'scripts/Common.ps1', 'scripts/Deployment.ps1', 'scripts/Dependencies.psd1', 'scripts/LoaderFiles.json',
         'tools/benchmark/Benchmark.ps1', 'tools/benchmark/Protocol.ps1', 'tools/benchmark/Compare.ps1', 'tools/benchmark/GPU.ps1',
         'tools/benchmark/fixtures/alpha.png', 'tools/benchmark/fixtures/alpha.webm', 'tools/benchmark/fixtures/video.mp4',
-        'tools/benchmark/ReferencePlan.ps1', 'tools/benchmark/fixed-workload.json', 'tools/benchmark/LaunchEvidence.ps1'
+        'tools/benchmark/ReferencePlan.ps1', 'tools/benchmark/fixed-workload.json', 'tools/benchmark/LaunchEvidence.ps1', 'tools/benchmark/ImportProtocol.ps1'
     )
     foreach ($relative in $packageFiles) {
         $destination = Join-Path $PackageDirectory $relative
@@ -89,6 +96,14 @@ try {
     [ordered]@{ ScenarioSHA256 = Get-DDHash $scenario; Media = $media } |
         ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $bench 'scenario.json') -Encoding UTF8
 
+    if ($importPackage) {
+        [ordered]@{ Status = 'external-import-package-compiled'; PluginSHA256 = $proof.PluginSHA256; GameSHA256 = $proof.GameSHA256
+            ScenarioSHA256 = Get-DDHash $scenario; Media = $media; Protocol = 'passed'; EditorLaunched = $false
+            PracticalImport = 'not-tested'; FunctionalAcceptance = $false } |
+            ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $PackageDirectory 'external-import-package.json') -Encoding UTF8
+        Write-Output 'PASS external import package build and targeted offline protocol (no editor launch).'
+        return
+    }
     $stage = 'automated-trial'
     $resultDir = Join-Path $run 'trial'
     try {

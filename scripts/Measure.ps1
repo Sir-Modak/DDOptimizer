@@ -1,10 +1,11 @@
 [CmdletBinding()]
 param([string]$GameRoot, [string]$BepInExZip, [string]$ResultsDirectory = (Join-Path $PSScriptRoot '..'),
-    [switch]$Full, [switch]$RecoverPreviousTrial, [switch]$PrepareReference, [switch]$OptimizedDiagnostic, [switch]$ReferenceSmoke, [switch]$ImportProbe)
-$scenarioName = if ($PrepareReference) { 'reference' } elseif ($Full) { 'auto' } else { 'reference-ab' }
+    [switch]$Full, [switch]$RecoverPreviousTrial, [switch]$PrepareReference, [switch]$OptimizedDiagnostic, [switch]$ReferenceSmoke, [switch]$ImportProbe, [switch]$ExternalImport)
+$scenarioName = if ($ExternalImport) { 'external-import' } elseif ($PrepareReference) { 'reference' } elseif ($Full) { 'auto' } else { 'reference-ab' }
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Deployment.ps1')
 . (Join-Path $PSScriptRoot '../tools/benchmark/LaunchEvidence.ps1')
+if ($ExternalImport) { . (Join-Path $PSScriptRoot '../tools/benchmark/ImportProtocol.ps1') }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $output = Join-Path ([IO.Path]::GetFullPath($ResultsDirectory)) ('results-' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8))
 [void][IO.Directory]::CreateDirectory($output)
@@ -37,8 +38,13 @@ function Remove-DDOwnedTree([string]$Path) {
 }
 
 function Reset-DDTrialState {
+    if ($ExternalImport) {
+        Assert-DDImportCleanupRoot $importGate
+        if (-not $importGate.CacheInsideData) { Remove-DDOwnedTree $importGate.Cache }
+    }
     Remove-DDOwnedTree $data
-    if (Test-Path -LiteralPath $prefs) { Remove-Item -LiteralPath $prefs -Recurse -Force }
+    if (Test-Path -LiteralPath $prefs -ErrorAction Stop) { Remove-Item -LiteralPath $prefs -Recurse -Force }
+    if ($ExternalImport) { Assert-DDImportFresh $importGate }
 }
 
 function Stop-DDTrial([string]$Directory, [string]$Token, [datetime]$After) {
@@ -242,6 +248,7 @@ function Get-DDReferenceSmokeEvidence([string]$Directory, [string]$Phase, [datet
 
 try {
     Assert-DDWindows
+    if ($ExternalImport -and ($Full -or $PrepareReference -or $OptimizedDiagnostic -or $ReferenceSmoke -or $ImportProbe -or $RecoverPreviousTrial)) { throw 'incompatible-external-import-mode' }
     if ($ReferenceSmoke -and ($Full -or $PrepareReference -or $OptimizedDiagnostic)) { throw 'incompatible-smoke-mode' }
     if ($ImportProbe -and -not $ReferenceSmoke) { throw 'probe-requires-smoke-mode' }
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -256,6 +263,13 @@ try {
     $stage = 'clean-installation'
     $installation = Find-DDInstallation $GameRoot
     $session = (Get-Process -Id $PID).SessionId
+    if ($ExternalImport) {
+        $stage = 'external-isolation'
+        $importGate = Get-DDImportGate $installation
+        $importGate.Report | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $output 'import-preflight.json') -Encoding UTF8
+        if ($importGate.Report.Issues.Count) { throw 'external-isolation-blocked' }
+        $data = $importGate.Data; $prefs = $importGate.Prefs
+    }
     if ($RecoverPreviousTrial) {
         $stage = 'previous-rollback'
         Repair-DDPreviousTrial
@@ -269,7 +283,7 @@ try {
         (Test-Path -LiteralPath (Get-DDSafePath $installation.Root $script:DDJournal))) {
         throw 'The trial needs a closed editor and an installation free of other mods.'
     }
-    if ($Full -and ($originalLoader -ne 'Absent' -or (Test-Path -LiteralPath (Get-DDSafePath $installation.Root 'BepInEx')))) {
+    if (($Full -or $ExternalImport) -and ($originalLoader -ne 'Absent' -or (Test-Path -LiteralPath (Get-DDSafePath $installation.Root 'BepInEx')))) {
         throw 'The full trial needs a clean isolated installation.'
     }
     $stage = 'steam-session'
@@ -316,12 +330,12 @@ try {
     $adapter = Join-Path $package 'tools/benchmark/DDScenario.dll'
     $proof = Get-Content -LiteralPath (Join-Path $package 'tools/benchmark/scenario.json') -Raw | ConvertFrom-Json
     if ((Get-DDHash $adapter) -cne $proof.ScenarioSHA256) { throw 'Scenario hash mismatch.' }
-    if ($Full) {
-        foreach ($name in @('alpha.png','alpha.webm','video.mp4')) {
+    if ($Full -or $ExternalImport) {
+        foreach ($name in $(if ($ExternalImport) { @('alpha.png','alpha.webm') } else { @('alpha.png','alpha.webm','video.mp4') })) {
             if ((Get-DDHash (Join-Path $fixtures $name)) -cne $proof.Media.$name) { throw 'Fixture hash mismatch.' }
         }
     }
-    if (-not $Full -and -not $PrepareReference) {
+    if (-not $Full -and -not $PrepareReference -and -not $ExternalImport) {
         $stage = 'reference-preflight'
         . (Join-Path $package 'tools/benchmark/ReferencePlan.ps1')
         $reference = Read-DDReferencePlan $package $installation
@@ -360,6 +374,7 @@ try {
     }
 
     $stage = 'installation'
+    if ($ExternalImport) { Assert-DDImportFresh $importGate }
     $adapterPath = Get-DDSafePath $installation.Root 'BepInEx/plugins/DDScenario.dll'
     $build = Get-Content -LiteralPath (Join-Path $package 'build/build.json') -Raw | ConvertFrom-Json
     try {
@@ -441,7 +456,20 @@ try {
         [void][IO.Directory]::CreateDirectory($arm)
         $params = @{ GameRoot = $installation.Root; Run = 1; Scenario = $scenarioName; Profile = 'Thumbnail'; VSync = 1; TargetFPS = -1
             OutputDirectory = $output; AutomationDirectory = $arm; ScenarioHash = $proof.ScenarioSHA256; SameWorkloadConfirmed = $true }
-        if ($Full) {
+        if ($ExternalImport) {
+            Assert-DDImportFresh $importGate
+            $folder1 = -join [char[]]@(1042,1083,1086,1078,1077,1085,1085,1072,1103,32,1087,1072,1087,1082,1072)
+            $folder2 = -join [char[]]@(1058,1077,1089,1090,32,1080,1084,1087,1086,1088,1090,1072)
+            $nested = Join-Path (Join-Path (Join-Path $arm 'media') $folder1) $folder2
+            [void][IO.Directory]::CreateDirectory($nested)
+            foreach ($pair in @(@('alpha.png','png.png'),@('alpha.webm','webm.webm'))) {
+                [IO.File]::Copy((Join-Path $fixtures $pair[0]),(Join-Path $nested $pair[1]),$false)
+                if ((Get-DDHash (Join-Path $nested $pair[1])) -cne $proof.Media.($pair[0])) { throw 'external-fixture-copy' }
+            }
+            [IO.File]::WriteAllLines((Join-Path $arm 'import-roots'), [string[]]@($importGate.Data,$importGate.Cache), [Text.UTF8Encoding]::new($false))
+            [IO.File]::WriteAllText((Join-Path $arm 'manifest-key'), $manifestKey)
+            [IO.File]::WriteAllText((Join-Path $arm 'permit'), 'external-import')
+        } elseif ($Full) {
             $media = New-DDTrialMedia (Join-Path $arm 'media')
             $manifest = $media | ConvertTo-Json -Depth 3 -Compress
             $manifestFile = Join-Path $output 'manifest.json'
@@ -476,12 +504,14 @@ try {
                 }
             }
         }
-        if ($ReferenceSmoke) {
+        if ($ReferenceSmoke -or $ExternalImport) {
             . (Join-Path $package 'tools/benchmark/Protocol.ps1')
-            [IO.File]::WriteAllText((Join-Path $arm 'smoke'), '')
-            [IO.File]::WriteAllText((Join-Path $arm 'catalog'), '')
-            if ($ImportProbe) { [IO.File]::WriteAllText((Join-Path $arm 'import-probe'), '') }
-            $readySignal = if ($ImportProbe) { 'probe-ready' } else { 'steady-ready' }
+            if (-not $ExternalImport) {
+                [IO.File]::WriteAllText((Join-Path $arm 'smoke'), '')
+                [IO.File]::WriteAllText((Join-Path $arm 'catalog'), '')
+                if ($ImportProbe) { [IO.File]::WriteAllText((Join-Path $arm 'import-probe'), '') }
+            }
+            $readySignal = if ($ExternalImport) { 'import-ready' } elseif ($ImportProbe) { 'probe-ready' } else { 'steady-ready' }
             $stage = 'smoke-launch-' + $phase
             $idle = Wait-DDSteamIdle $installation.Root
             $observation = New-DDLaunchObservation $arm $installation.Root $steam
@@ -491,7 +521,7 @@ try {
             try {
                 if ($idle.Status -ne 'ready') { throw 'steam-previous-session-active' }
                 Assert-DDEditorClosed $installation.Root
-                $stage = 'smoke-' + $phase
+                $stage = $(if ($ExternalImport) { 'external-import-' } else { 'smoke-' }) + $phase
                 $owned = @{ Directory = $arm; Token = $token; After = $launch }
                 [IO.File]::WriteAllText((Join-Path $arm 'launch'), $launch.ToString('O'))
                 $mode = if ($phase -eq 'A1') { '-ddoptimizer-control' } else { '-ddoptimizer-trial' }
@@ -500,7 +530,7 @@ try {
                     '-logFile', ('"' + (Join-Path $arm 'unity.log') + '"')) -PassThru
                 try { $request.Returned = $true } finally { $launcher.Dispose() }
                 Trace-DD $stage 'started'
-                $deadline = $launch.AddSeconds(240)
+                $deadline = $launch.AddSeconds($(if ($ExternalImport) { 360 } else { 240 }))
                 $processDeadline = $launch.AddSeconds(60)
                 $settleDeadline = $null
                 while ([DateTime]::UtcNow -lt $deadline) {
@@ -509,16 +539,16 @@ try {
                     if (-not $observation.CandidateObserved -and [DateTime]::UtcNow -ge $processDeadline) { break }
                     if (Test-Path -LiteralPath (Join-Path $arm 'error') -PathType Leaf) { break }
                     if (Test-Path -LiteralPath (Join-Path $arm $readySignal) -PathType Leaf) {
-                        $report = Get-DDReferenceSmokeEvidence $arm $phase $launch
+                        $report = if ($ExternalImport) { Get-DDExternalImportEvidence $arm $phase $launch } else { Get-DDReferenceSmokeEvidence $arm $phase $launch }
                         if ($report.Status -eq 'valid') { break }
                         if ($null -eq $settleDeadline) { $settleDeadline = [DateTime]::UtcNow.AddSeconds(15) }
                         if ([DateTime]::UtcNow -ge $settleDeadline) { break }
                     }
                     Start-Sleep -Milliseconds 500
                 }
-                $report = Get-DDReferenceSmokeEvidence $arm $phase $launch
+                $report = if ($ExternalImport) { Get-DDExternalImportEvidence $arm $phase $launch } else { Get-DDReferenceSmokeEvidence $arm $phase $launch }
                 $smokeReports += $report
-                $report | ConvertTo-Json -Depth 14 | Set-Content -LiteralPath (Join-Path $output ('smoke-' + $phase + '.json')) -Encoding UTF8
+                $report | ConvertTo-Json -Depth 14 | Set-Content -LiteralPath (Join-Path $output ($(if ($ExternalImport) { 'import-' } else { 'smoke-' }) + $phase + '.json')) -Encoding UTF8
                 Trace-DD $stage $report.Status
                 if ($report.Status -ne 'valid') { throw 'functional-smoke-invalid' }
             } finally {
@@ -534,6 +564,13 @@ try {
                     $rollbackStage = 'phase-shutdown'
                     Stop-DDTrial @owned
                     $owned = $null
+                    $rollbackStage = $null
+                }
+                if ($ExternalImport) {
+                    $rollbackStage = 'external-profile'
+                    Reset-DDTrialState
+                    Remove-DDOwnedTree (Get-DDSafePath $installation.Root 'BepInEx/cache')
+                    Trace-DD ('profile-' + $phase) 'verified'
                     $rollbackStage = $null
                 }
                 Remove-DDOwnedTree $arm
@@ -611,7 +648,15 @@ try {
         }
     }
 
-    if ($ImportProbe) {
+    if ($ExternalImport) {
+        $stage = 'external-comparison'
+        $pair = Compare-DDExternalImport $smokeReports[0] $smokeReports[1]
+        $status = if ($pair.Passed) { 'external-import-passed' } else { 'invalid' }
+        [ordered]@{ Status = $status; Issues = $pair.Issues; Focus = $pair.Focus; PerformanceMeasured = $false; FunctionalAcceptance = $false
+            PluginSHA256 = $build.PluginSHA256; ScenarioSHA256 = $proof.ScenarioSHA256; Media = $proof.Media } |
+            ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $output 'comparison.json') -Encoding UTF8
+        Trace-DD $stage $status
+    } elseif ($ImportProbe) {
         # This is diagnostic evidence, not acceptance of either the optimizer
         # or performance. Do not waive differing genuine failures.
         $stage = 'import-probe-comparison'
@@ -676,7 +721,7 @@ try {
         & (Join-Path $package 'tools/benchmark/Compare.ps1') -Pair -Report $reports -Output $comparison
         $status = (Get-Content -LiteralPath $comparison -Raw | ConvertFrom-Json).Status
     }
-    if (-not $Full -and ((Get-DDHash $sourceStory) -cne $storyHash -or (Get-DDHash $reference.ManifestPath) -cne $reference.ManifestSHA256)) {
+    if (-not $Full -and -not $ExternalImport -and ((Get-DDHash $sourceStory) -cne $storyHash -or (Get-DDHash $reference.ManifestPath) -cne $reference.ManifestSHA256)) {
         throw 'reference-changed-during-trial'
     }
     }
@@ -702,7 +747,7 @@ try {
             }
             $rollbackStage = 'uninstall'
             & (Join-Path $PSScriptRoot 'Uninstall.ps1') -GameRoot $installation.Root
-            if ($Full) {
+            if ($Full -or $ExternalImport) {
                 Reset-DDTrialState
                 if (Test-DDOtherExtensions $installation.Root) { throw 'Unexpected test installation contents.' }
                 Remove-DDOwnedTree (Get-DDSafePath $installation.Root 'BepInEx')
@@ -743,6 +788,12 @@ try {
     }
     if ($referenceStage -and (Test-Path -LiteralPath $referenceStage)) { Remove-DDOwnedTree $referenceStage }
     if ($failure -and $status -ne 'blocked') { $status = 'invalid' }
+    if ($ExternalImport -and (Test-Path -LiteralPath (Join-Path $output 'comparison.json'))) {
+        $result = Get-Content -LiteralPath (Join-Path $output 'comparison.json') -Raw | ConvertFrom-Json
+        $result.Status = $status
+        $result | Add-Member -NotePropertyName RollbackVerified -NotePropertyValue ($failure -ne 'rollback' -and @($journal | Where-Object { $_.Step -eq 'rollback' -and $_.Result -eq 'verified' }).Count -eq 1) -Force
+        $result | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $output 'comparison.json') -Encoding UTF8
+    }
     if (-not (Test-Path -LiteralPath (Join-Path $output 'comparison.json'))) {
         [ordered]@{ Status = $status; FailureStage = $failure } |
             ConvertTo-Json | Set-Content -LiteralPath (Join-Path $output 'comparison.json') -Encoding UTF8
@@ -756,4 +807,4 @@ try {
     Write-Host ('Result: ' + $status + ' - ' + $zip)
 }
 if ($status -eq 'blocked') { throw ('Automatic scenario blocked at ' + $failure + '. See execution.json in the result ZIP.') }
-if ($status -notin @('provisional','reference-prepared','reference-verified','smoke-passed','import-probe-complete') -and ($Full -or $status -ne 'partial' -or $failure)) { throw ('Automatic scenario ' + $status + '. See the result ZIP.') }
+if ($status -notin @('provisional','reference-prepared','reference-verified','smoke-passed','import-probe-complete','external-import-passed') -and ($Full -or $status -ne 'partial' -or $failure)) { throw ('Automatic scenario ' + $status + '. See the result ZIP.') }

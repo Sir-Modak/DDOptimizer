@@ -71,6 +71,7 @@ jobs:
           DD_REPLAY_TOKEN: ${{ contains(github.event.head_commit.message, '[offline-compare]') && github.token || '' }}
           DD_QA_IMPORT_PROBE: ${{ contains(github.event.head_commit.message, '[import-probe]') }}
           DD_QA_REFERENCE_SMOKE: ${{ contains(github.event.head_commit.message, '[reference-smoke]') }}
+          DD_QA_EXTERNAL_IMPORT_PACKAGE: ${{ contains(github.event.head_commit.message, '[external-import-package]') }}
           DD_QA_RUNTIME_CHECK_ONLY: ${{ contains(github.event.head_commit.message, '[runtime-check]') }}
           DD_QA_OPTIMIZED_DIAGNOSTIC: ${{ contains(github.event.head_commit.message, '[diagnostic-b]') }}
         run: |
@@ -105,7 +106,7 @@ jobs:
         if: "!contains(github.event.head_commit.message, '[offline-compare]')"
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ${{ contains(github.event.head_commit.message, '[runtime-check]') && 'DDOptimizer-runtime-check' || 'DDOptimizer-0.2.0-test-win-x64' }}
+          name: ${{ contains(github.event.head_commit.message, '[external-import-package]') && 'DDOptimizer-external-import-package' || contains(github.event.head_commit.message, '[runtime-check]') && 'DDOptimizer-runtime-check' || 'DDOptimizer-0.2.0-test-win-x64' }}
           path: ${{ env.DD_QA_CHECKOUT }}-package
           if-no-files-found: error
           retention-days: 30
