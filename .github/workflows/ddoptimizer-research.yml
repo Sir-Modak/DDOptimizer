@@ -7,6 +7,7 @@ on:
       - 'tools/source-collector/Scene-Preflight.ps1'
       - 'tools/source-collector/Runner-State.ps1'
       - 'tools/source-collector/Load-Flow.ps1'
+      - 'tools/source-collector/Import-Preflight.ps1'
   workflow_dispatch:
     inputs:
       reviewed_sha:
@@ -65,6 +66,7 @@ jobs:
         shell: powershell
         env:
           APPROVED_SHA: ${{ github.event_name == 'push' && github.sha || vars.DDOPTIMIZER_RESEARCH_SHA }}
+          IMPORT_PREFLIGHT: ${{ contains(github.event.head_commit.message, '[import-preflight]') }}
           LOAD_FLOW: ${{ contains(github.event.head_commit.message, '[load-flow]') }}
           P0_CHECK: ${{ contains(github.event.head_commit.message, '[p0-check]') }}
         run: |
@@ -76,7 +78,9 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $changes.Count) { throw 'Research checkout is not clean.' }
           try {
             $report = Join-Path $env:GITHUB_WORKSPACE ($env:DD_RESEARCH_CHECKOUT + '-evidence')
-            if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:LOAD_FLOW -eq 'true') {
+            if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:IMPORT_PREFLIGHT -eq 'true') {
+              & (Join-Path $checkout 'tools/source-collector/Import-Preflight.ps1') -OutputDirectory $report
+            } elseif ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:LOAD_FLOW -eq 'true') {
               & (Join-Path $checkout 'tools/source-collector/Load-Flow.ps1') -OutputDirectory $report
             } elseif ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:P0_CHECK -eq 'true') {
               & (Join-Path $checkout 'tools/source-collector/Runner-State.ps1') -OutputDirectory $report
