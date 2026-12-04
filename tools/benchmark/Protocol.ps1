@@ -188,3 +188,62 @@ function Get-DDActivityDelta($Records, $From, $To) {
     } else { 'unknown' }
     $delta
 }
+
+
+# Compare actual cache and bounded native outcome ledger. Request counts are
+# diagnostic, not a substitute for resource identity or real failures.
+function Compare-DDReferenceSmoke($A, $B) {
+    $issues = [Collections.Generic.List[string]]::new()
+    $conditions = [Collections.Generic.List[string]]::new()
+    if ($A.Status -cne 'valid' -or $B.Status -cne 'valid') { $issues.Add('arm-invalid') }
+    foreach ($name in @('catalog-manifest','catalog-viewport','smoke-manifest')) {
+        $pattern = if ($name -eq 'catalog-viewport') { '^[A-F0-9]{64} 3$' } else { '^[A-F0-9]{64} \d+ \d+ \d+$' }
+        if ($A.Signals[$name] -cnotmatch $pattern -or $B.Signals[$name] -cnotmatch $pattern -or
+            $A.Signals[$name] -cne $B.Signals[$name]) { $issues.Add($name + '-mismatch') }
+    }
+    $successA = @($A.ImportOutcomes | Where-Object Outcome -eq 'completed' | ForEach-Object Identity | Sort-Object -Unique)
+    $successB = @($B.ImportOutcomes | Where-Object Outcome -eq 'completed' | ForEach-Object Identity | Sort-Object -Unique)
+    $failA = @($A.ImportOutcomes | Where-Object Outcome -notin @('completed','sprite-duplicate-current') |
+        ForEach-Object { $_.Identity + ' ' + $_.Outcome } | Sort-Object)
+    $failB = @($B.ImportOutcomes | Where-Object Outcome -notin @('completed','sprite-duplicate-current') |
+        ForEach-Object { $_.Identity + ' ' + $_.Outcome } | Sort-Object)
+    $duplicateA = @($A.ImportOutcomes | Where-Object Outcome -eq 'sprite-duplicate-current')
+    $duplicateB = @($B.ImportOutcomes | Where-Object Outcome -eq 'sprite-duplicate-current')
+    if (-not $successA.Count -or -not $successB.Count -or ($successA -join "\n") -cne ($successB -join "\n")) { $issues.Add('native-success-identity-mismatch') }
+    if (($failA -join "\n") -cne ($failB -join "\n")) { $issues.Add('native-genuine-failure-mismatch') }
+    if (@($duplicateA | Where-Object { $_.Identity -notin $successA }).Count -or
+        @($duplicateB | Where-Object { $_.Identity -notin $successB }).Count) { $issues.Add('native-unverified-duplicate') }
+    if ($null -eq $A.Features.Imports.NonMedia -or $null -eq $B.Features.Imports.NonMedia -or
+        $A.Features.Imports.NonMedia -ne $B.Features.Imports.NonMedia) { $issues.Add('native-nonmedia-mismatch') }
+
+    $focus = [ordered]@{}
+    $gate = $A.Signals['focus-gate']
+    foreach ($name in @('focus-gate','catalog-focus','smoke-render-catalog','smoke-render-static','smoke-render-animated','smoke-render-recovery')) {
+        $left = $A.Signals[$name]; $right = $B.Signals[$name]
+        $state = if ($left -cnotmatch '^1 [01]$' -or $right -cnotmatch '^1 [01]$') { 'unstable-or-unknown' }
+            elseif ($left -cne $right) { 'mismatch' }
+            elseif ($left -cne $gate) { 'mode-changed' } else { 'matched' }
+        $focus[$name] = [ordered]@{ A1 = $left; B = $right; State = $state }
+        if ($state -ne 'matched') { $conditions.Add($name + '-' + $state) }
+    }
+    $display = $A.Signals['display']
+    if ($display -cnotmatch '^[1-9]\d* [1-9]\d* [1-9]\d*$' -or $display -cne $B.Signals['display']) { $conditions.Add('display-mismatch') }
+    $settings = @()
+    foreach ($arm in @($A,$B)) {
+        if ($arm.Signals['settings'] -cmatch '^(\d+) (-?\d+) [01]$') { $settings += ($Matches[1] + ' ' + $Matches[2]) }
+    }
+    if ($settings.Count -ne 2 -or $settings[0] -cne $settings[1] -or $settings[0] -cne '1 -1') { $conditions.Add('frame-settings-mismatch') }
+    foreach ($name in @('catalog','static','animated','recovery')) {
+        $key = 'smoke-view-' + $name
+        $counts = if ($name -eq 'animated') { '11 8' } else { '3 0' }
+        $expectedTail = ' ' + $counts + ' ' + $display + ' 1 -1'
+        $left = $A.Signals[$key]; $right = $B.Signals[$key]
+        if ($left -cnotmatch ('^1 [A-F0-9]{64}' + [regex]::Escape($expectedTail) + '$') -or
+            $right -cnotmatch ('^1 [A-F0-9]{64}' + [regex]::Escape($expectedTail) + '$') -or
+            $left -cne $right) { $conditions.Add($key + '-unverified-or-mismatch') }
+    }
+    [pscustomobject]@{ Issues = $issues.ToArray(); ConditionIssues = $conditions.ToArray(); FocusWindows = $focus
+        ImportComparison = [ordered]@{ UniqueSuccessA1 = $successA.Count; UniqueSuccessB = $successB.Count
+            GenuineFailuresA1 = $failA; GenuineFailuresB = $failB; VerifiedDuplicateCandidatesA1 = $duplicateA
+            VerifiedDuplicateCandidatesB = $duplicateB; RequestsA1 = @($A.ImportOutcomes).Count; RequestsB = @($B.ImportOutcomes).Count } }
+}

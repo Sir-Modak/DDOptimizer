@@ -517,8 +517,83 @@ internal sealed partial class EditorScenario
         Step(name + "-end");
     }
 
+    private IEnumerable ReferenceFocusGate()
+    {
+        string requestedPath = Path.Combine(root, "requested-focus");
+        string requested = File.Exists(requestedPath) ? File.ReadAllText(requestedPath) : null;
+        if (requested != null && requested != "0" && requested != "1")
+            throw new InvalidDataException("reference-focus-request");
+        stage = "reference-focus-gate";
+        float deadline = Time.realtimeSinceStartup + 8f;
+        float since = -1f;
+        int epoch = focusEpoch;
+        while (Time.realtimeSinceStartup < deadline)
+        {
+            bool focused = Application.isFocused;
+            if (epoch != focusEpoch || !NativeFocusAgrees() ||
+                (requested != null && requested != (focused ? "1" : "0")))
+            {
+                since = -1f;
+                epoch = focusEpoch;
+            }
+            else
+            {
+                if (since < 0f) since = Time.realtimeSinceStartup;
+                if (Time.realtimeSinceStartup - since >= 1f)
+                {
+                    Write("focus-gate", "1 " + (focused ? "1" : "0"));
+                    yield break;
+                }
+            }
+            yield return null;
+        }
+        // Preserve functional evidence even if comparable conditions are absent.
+        Write("focus-gate", "0 " + (Application.isFocused ? "1" : "0"));
+    }
+
+    private Prop[] SmokeProps(string name)
+    {
+        string key = name == "animated" ? "background" : "static-background";
+        var snapshot = referenceSnapshots[key];
+        var map = Find<StoryBackgroundManager>().Single().BackgroundProp;
+        return snapshot.PropIds.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair =>
+            pair.Key == key ? map : Find<Prop>().Single(prop => prop != map && prop.PropId == pair.Value)).ToArray();
+    }
+
+    private string SmokeView(Camera camera, Prop[] props)
+    {
+        if (camera == null || Camera.main != camera || !camera.isActiveAndEnabled ||
+            Screen.width <= 0 || Screen.height <= 0 || Display.displays.Length <= 0) return null;
+        var planes = GeometryUtility.CalculateFrustumPlanes(camera);
+        var values = new StringBuilder();
+        values.Append(FormattableString.Invariant($"{Screen.width} {Screen.height} {Display.displays.Length} {QualitySettings.vSyncCount} {Application.targetFrameRate} "));
+        Matrix4x4 view = camera.worldToCameraMatrix, projection = camera.projectionMatrix;
+        for (int i = 0; i < 16; i++)
+            values.Append(FormattableString.Invariant($"{view[i]:F4} {projection[i]:F4} "));
+        values.Append(FormattableString.Invariant($"{camera.rect.x:F4} {camera.rect.y:F4} {camera.rect.width:F4} {camera.rect.height:F4} {camera.cullingMask} "));
+        foreach (var prop in props)
+        {
+            if (prop == null || !prop.gameObject.activeInHierarchy ||
+                !prop.GetComponentsInChildren<Renderer>(false).Any(renderer =>
+                    renderer.enabled && renderer.isVisible &&
+                    (camera.cullingMask & (1 << renderer.gameObject.layer)) != 0 &&
+                    GeometryUtility.TestPlanesAABB(planes, renderer.bounds))) return null;
+            var pos = prop.Position.Value;
+            var size = prop.WorldSize.Value;
+            values.Append(FormattableString.Invariant($"{prop.PropId} {pos.x:F4} {pos.y:F4} {pos.z:F4} {size.x:F4} {size.y:F4} {size.z:F4} "));
+        }
+        using (var sha = SHA256.Create())
+            return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(values.ToString()))).Replace("-", "");
+    }
+
     private IEnumerable VerifySmokeRender(string name)
     {
+        // Preserve the completed startup probe contract unchanged.
+        if (name != "probe")
+        {
+            foreach (var frame in VerifyReferenceSmokeWindow(name)) yield return frame;
+            yield break;
+        }
         int before = Time.renderedFrameCount;
         int epoch = focusEpoch;
         bool focused = Application.isFocused;
@@ -526,6 +601,58 @@ internal sealed partial class EditorScenario
             yield return frame;
         Write("smoke-render-" + name, (epoch == focusEpoch && focused == Application.isFocused ? "1" : "0") +
             " " + (focused ? "1" : "0"));
+    }
+
+    private IEnumerable VerifyReferenceSmokeWindow(string name)
+    {
+        var camera = Camera.main;
+        var props = SmokeProps(name);
+        if (props.Length != (name == "animated" ? 11 : 3))
+            throw new InvalidOperationException("reference-smoke-prop-count");
+        var videos = props.Where(prop => prop.MainAsset is LoadedVideoUrl).ToDictionary(prop => prop, Playback);
+        if (videos.Count != (name == "animated" ? 8 : 0))
+            throw new InvalidOperationException("reference-smoke-video-count");
+        var advanced = new HashSet<Prop>();
+        var frames = new HashSet<int>();
+        int epoch = focusEpoch;
+        bool focused = Application.isFocused;
+        bool nativeAgreement = NativeFocusAgrees();
+        string initial = null, last = null;
+        bool changed = false;
+        Camera.CameraCallback rendered = observed =>
+        {
+            if (observed == camera) frames.Add(Time.frameCount);
+        };
+        Action<UnityEngine.Rendering.ScriptableRenderContext, Camera> srpRendered = (context, observed) => rendered(observed);
+        Camera.onPostRender += rendered;
+        UnityEngine.Rendering.RenderPipelineManager.endCameraRendering += srpRendered;
+        try
+        {
+            foreach (var frame in Wait(name + "-camera-render-playback", () =>
+            {
+                nativeAgreement &= NativeFocusAgrees();
+                if (frames.Count == 0) return false;
+                last = SmokeView(camera, props);
+                if (last == null)
+                {
+                    if (initial != null) changed = true;
+                    return false;
+                }
+                if (initial == null) initial = last;
+                else if (initial != last) changed = true;
+                foreach (var pair in videos)
+                    if (Math.Abs(Playback(pair.Key) - pair.Value) > .02) advanced.Add(pair.Key);
+                return frames.Count >= 3 && advanced.Count == videos.Count;
+            }, 10f)) yield return frame;
+        }
+        finally
+        {
+            Camera.onPostRender -= rendered;
+            UnityEngine.Rendering.RenderPipelineManager.endCameraRendering -= srpRendered;
+        }
+        Write("smoke-render-" + name, (nativeAgreement && epoch == focusEpoch && focused == Application.isFocused ? "1" : "0") +
+            " " + (focused ? "1" : "0"));
+        Write("smoke-view-" + name, FormattableString.Invariant($"{(!changed && initial == last ? 1 : 0)} {last} {props.Length} {videos.Count} {Screen.width} {Screen.height} {Display.displays.Length} {QualitySettings.vSyncCount} {Application.targetFrameRate}"));
     }
 
     private IEnumerator RunReferenceBenchmark()
@@ -544,7 +671,7 @@ internal sealed partial class EditorScenario
             storage.OpenSaveFile(CampaignPath, null, null);
             foreach (var frame in ObserveReferenceScene(storage, 1, still)) yield return frame;
 
-            expectedFocus = Application.isFocused;
+            if (expectedFocus != Application.isFocused) RecordFocus(Application.isFocused);
             Write("display", FormattableString.Invariant($"{Screen.width} {Screen.height} {Display.displays.Length}"));
             Write("settings", FormattableString.Invariant($"{QualitySettings.vSyncCount} {Application.targetFrameRate} {(expectedFocus ? 1 : 0)}"));
             Step("startup-end");
@@ -570,8 +697,10 @@ internal sealed partial class EditorScenario
                 Step("probe-ready");
                 while (true) yield return null;
             }
+            foreach (var frame in ReferenceFocusGate()) yield return frame;
             int catalogFocusEpoch = focusEpoch;
             bool catalogFocused = Application.isFocused;
+            bool catalogNativeAgreement = NativeFocusAgrees();
             Step("catalog-start");
             var ui = Find<StoryMainUI>().Single();
             ui.OpenLibrary();
@@ -628,7 +757,10 @@ internal sealed partial class EditorScenario
                 }
             }
 
-            Write("catalog-focus", (focusEpoch == catalogFocusEpoch && catalogFocused == Application.isFocused ? "1" : "0") +
+            if (File.Exists(Path.Combine(root, "smoke")))
+                foreach (var frame in VerifySmokeRender("catalog")) yield return frame;
+            Write("catalog-focus", (catalogNativeAgreement && NativeFocusAgrees() &&
+                focusEpoch == catalogFocusEpoch && catalogFocused == Application.isFocused ? "1" : "0") +
                 " " + (catalogFocused ? "1" : "0"));
             foreach (var frame in MeasureReferenceWindow("static")) yield return frame;
             for (int i = 1; i <= 2; i++)
@@ -645,7 +777,19 @@ internal sealed partial class EditorScenario
                 Step("static-verified-" + i);
             }
             if (File.Exists(Path.Combine(root, "smoke")))
+            {
                 foreach (var frame in VerifySmokeRender("recovery")) yield return frame;
+                var optimizer = AppDomain.CurrentDomain.GetAssemblies().Single(a => a.GetName().Name == "DDOptimizer");
+                var evidenceMethod = optimizer.GetType("CatalogTexturePatch").GetMethod("ImportOutcomeEvidence", BindingFlags.Static | BindingFlags.NonPublic);
+                string evidence = null;
+                foreach (var frame in Wait("smoke-import-outcomes", () =>
+                {
+                    evidence = (string)evidenceMethod.Invoke(null, null);
+                    return evidence != "unavailable" && !string.IsNullOrEmpty(evidence);
+                }, 12f)) yield return frame;
+                Write("import-outcomes", evidence);
+                Write("smoke-manifest", Manifest(storage));
+            }
             Step("steady-ready");
             while (true) yield return null;
         }

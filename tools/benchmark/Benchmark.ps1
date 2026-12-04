@@ -43,6 +43,7 @@ $catalogFocused = $null
 $sceneFocusByWindow = @{}
 $focusEpoch = 0
 $focusValue = $null
+$referenceFocusMode = $null
 if ($automated) { $ConfirmationFile = Join-Path $AutomationDirectory 'steady-ready' }
 if (-not $ImportComplete -and -not $ConfirmationFile) { throw 'Confirm completed import or supply the trial confirmation file.' }
 $installation = Find-DDInstallation $GameRoot
@@ -188,6 +189,10 @@ try {
             }
             $focusChanged = $false
             if ($referenceRun) {
+                if ($null -eq $referenceFocusMode -and (Test-Path -LiteralPath ($gatePath = Join-Path $AutomationDirectory 'focus-gate'))) {
+                    $gateValue = [IO.File]::ReadAllText($gatePath)
+                    if ($gateValue -cmatch '^1 ([01])$') { $referenceFocusMode = $Matches[1] }
+                }
                 while (Test-Path -LiteralPath ($focusPath = Join-Path $AutomationDirectory ('focus-' + ($focusEpoch + 1)))) {
                     $focusValue = [IO.File]::ReadAllText($focusPath)
                     if ($focusValue -notin @('0','1')) { throw 'Invalid reference focus record.' }
@@ -197,8 +202,8 @@ try {
                 foreach ($window in @('static','animated')) {
                     if ($sceneFocusByWindow.ContainsKey($window)) { continue }
                     $windowStart = Read-DDTime ($window + '-ready')
-                    if ($focusChanged) { $sceneSamples[$window].Clear() }
-                    if ($windowStart -and $focusValue -in @('0','1') -and -not $focusChanged -and $utc.AddSeconds(-$interval) -ge $windowStart) {
+                    if ($focusChanged -or $focusValue -cne $referenceFocusMode) { $sceneSamples[$window].Clear() }
+                    if ($windowStart -and $referenceFocusMode -in @('0','1') -and $focusValue -ceq $referenceFocusMode -and -not $focusChanged -and $utc.AddSeconds(-$interval) -ge $windowStart) {
                         $sceneSamples[$window].Add($sample)
                         if ($sceneSamples[$window].Count -eq 12) {
                             $sceneFocusByWindow[$window] = $focusValue
@@ -240,7 +245,7 @@ try {
                     $ready = $ram.Minimum -gt 0 -and ($ram.Maximum - $ram.Minimum) -le [math]::Max(64, 0.05 * $ram.Maximum) -and
                         ($load.Maximum - $load.Minimum) -le [math]::Max(3, 0.5 * $load.Maximum)
                 }
-                if ($ready -and (-not $referenceRun -or $focusValue -in @('0','1'))) {
+                if ($ready -and (-not $referenceRun -or ($referenceFocusMode -in @('0','1') -and $focusValue -ceq $referenceFocusMode))) {
                     $begin = $utc
                     if ($referenceRun) { $steadyFocus = $focusValue -eq '1' }
                 }
@@ -405,6 +410,8 @@ try {
                 $catalogFocused = $false
             } else { $catalogFocusStable = $false }
         }
+        if ($referenceFocusMode -notin @('0','1') -or $catalogFocusStable -ne $true -or
+            $null -eq $catalogFocused -or $catalogFocused -ne ($referenceFocusMode -eq '1')) { $issues.Add('reference-focus-gate-unverified') }
         if ($sceneFocusByWindow.Count -eq 2) {
             $sceneFocus = "$($sceneFocusByWindow.static) $($sceneFocusByWindow.animated)"
         } else { $issues.Add('reference-window-focus-unknown') }

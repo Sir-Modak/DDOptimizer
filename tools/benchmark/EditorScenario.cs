@@ -3,6 +3,7 @@ using System.Collections;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using BepInEx;
@@ -50,6 +51,8 @@ internal sealed partial class EditorScenario : BaseUnityPlugin
     private void Update()
     {
         if (root == null) return;
+        if (referenceMeasurement && !quitRequested && Application.isFocused != expectedFocus)
+            RecordFocus(Application.isFocused);
         if (!quitRequested && File.Exists(Path.Combine(root, "quit")))
         {
             quitRequested = true;
@@ -104,6 +107,20 @@ internal sealed partial class EditorScenario : BaseUnityPlugin
         watchFocus = false;
         if (!File.Exists(Path.Combine(root, "error"))) Write("error", "catalog-focus-changed");
         FinishScenario();
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+
+    // Read-only: never activate, disable or move any window.
+    private bool NativeFocusAgrees()
+    {
+        IntPtr window = GetForegroundWindow();
+        if (window == IntPtr.Zero || GetWindowThreadProcessId(window, out uint pid) == 0) return false;
+        using (var process = System.Diagnostics.Process.GetCurrentProcess())
+            return Application.isFocused == (pid == (uint)process.Id);
     }
 
     private void RecordFocus(bool focused)

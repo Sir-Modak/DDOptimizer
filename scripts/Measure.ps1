@@ -164,7 +164,8 @@ function Get-DDReferenceSmokeEvidence([string]$Directory, [string]$Phase, [datet
         'animated-verified-1','animated-ready','animated-end','static-transition-1','static-verified-1',
         'animated-transition-2','animated-verified-2','static-transition-2','static-verified-2','steady-ready',
         'smoke-render-static','smoke-render-animated','smoke-render-recovery','catalog-manifest','catalog-viewport',
-        'catalog-focus','cycle-1','cycle-2','display','settings')
+        'catalog-focus','cycle-1','cycle-2','display','settings','focus-gate','smoke-render-catalog',
+        'smoke-view-catalog','smoke-view-static','smoke-view-animated','smoke-view-recovery','smoke-manifest')
     if ($ImportProbe) { $required = @('startup-end','probe-ready','probe-manifest','smoke-render-probe','display','settings') }
     $signals = [ordered]@{}
     foreach ($name in ($required + @('error','error-stack'))) {
@@ -191,7 +192,7 @@ function Get-DDReferenceSmokeEvidence([string]$Directory, [string]$Phase, [datet
     } else {
         if ($signals['catalog-manifest'] -cnotmatch '^[A-F0-9]{64} \d+ \d+ \d+$' -or
             $signals['catalog-viewport'] -cnotmatch '^[A-F0-9]{64} 3$') { $issues.Add('catalog-identity-unverified') }
-        foreach ($name in @('smoke-render-static','smoke-render-animated','smoke-render-recovery')) {
+        foreach ($name in @('smoke-render-catalog','smoke-render-static','smoke-render-animated','smoke-render-recovery')) {
             if ($signals[$name] -cnotmatch '^[01] [01]$') { $issues.Add('render-unverified-' + $name) }
         }
         $cycle = if ($Phase -eq 'B') { '1 1 1' } else { '1 0 1' }
@@ -217,7 +218,7 @@ function Get-DDReferenceSmokeEvidence([string]$Directory, [string]$Phase, [datet
         }
     }
     $outcomes = @()
-    if ($ImportProbe) {
+    if ($ReferenceSmoke) {
         $path = Join-Path $Directory 'import-outcomes'
         if ((Test-Path -LiteralPath $path -PathType Leaf) -and (Get-Item -LiteralPath $path).Length -le 400000) {
             $lines = @([IO.File]::ReadAllLines($path))
@@ -232,7 +233,7 @@ function Get-DDReferenceSmokeEvidence([string]$Directory, [string]$Phase, [datet
         if (-not $f -or $outcomes.Count -ne $f.Imports.Started -or
             @($outcomes | Where-Object Outcome -eq 'completed').Count -ne $f.Imports.Completed -or
             @($outcomes | Where-Object Outcome -ne 'completed').Count -ne $f.Imports.Failed) {
-            $issues.Add('probe-outcome-ledger-incomplete')
+            $issues.Add('native-outcome-ledger-incomplete')
         }
     }
     [pscustomobject]@{ Phase = $Phase; Status = if ($issues.Count) { 'invalid' } else { 'valid' }; Issues = $issues.ToArray()
@@ -245,7 +246,8 @@ try {
     if ($ImportProbe -and -not $ReferenceSmoke) { throw 'probe-requires-smoke-mode' }
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     if (-not [Environment]::UserInteractive) { throw 'No interactive Windows session.' }
-    if ($Full -and $env:DDOPTIMIZER_ISOLATED_SID -cne $identity.User.Value) {
+    if (($Full -or ($ReferenceSmoke -and -not $ImportProbe -and $env:GITHUB_ACTIONS -ne 'true')) -and
+        $env:DDOPTIMIZER_ISOLATED_SID -cne $identity.User.Value) {
         $stage = 'isolated-profile'
         throw 'No explicitly provisioned isolated interactive Windows profile.'
     }
@@ -465,6 +467,17 @@ try {
             [IO.File]::WriteAllLines((Join-Path $arm 'reference-plan'), [string[]]$reference.Lines, [Text.UTF8Encoding]::new($false))
             [IO.File]::WriteAllText((Join-Path $arm 'manifest-key'), $manifestKey)
             [IO.File]::WriteAllText((Join-Path $arm 'permit'), 'reference-benchmark')
+            if ($phase -eq 'B' -and -not $ImportProbe -and -not $OptimizedDiagnostic) {
+                if ($ReferenceSmoke) {
+                    $gate = $smokeReports[0].Signals['focus-gate']
+                    if ($gate -cmatch '^1 ([01])$') { [IO.File]::WriteAllText((Join-Path $arm 'requested-focus'), $Matches[1]) }
+                } else {
+                    $control = Get-Content -LiteralPath (Join-Path $output "$scenarioName-Thumbnail-1-A1.json") -Raw | ConvertFrom-Json
+                    if ($control.Workload.CatalogFocused -is [bool]) {
+                        [IO.File]::WriteAllText((Join-Path $arm 'requested-focus'), $(if ($control.Workload.CatalogFocused) { '1' } else { '0' }))
+                    }
+                }
+            }
         }
         if ($ReferenceSmoke) {
             . (Join-Path $package 'tools/benchmark/Protocol.ps1')
@@ -637,43 +650,17 @@ try {
         $b = $smokeReports[1]
         $ai = $a.Features.Imports
         $bi = $b.Features.Imports
-        $issues = @(
-            if ($a.Signals['catalog-manifest'] -cne $b.Signals['catalog-manifest'] -or
-                $a.Signals['catalog-viewport'] -cne $b.Signals['catalog-viewport']) { 'catalog-mismatch' }
-            if ($ai.Failed -ne $bi.Failed -or $ai.NonMedia -ne $bi.NonMedia -or
-                $ai.FailureFingerprint -cne $bi.FailureFingerprint -or $ai.FailureKinds -cne $bi.FailureKinds) { 'native-load-failures-mismatch' }
-            if ($ai.Started -ne $bi.Started -or $ai.Completed -ne $bi.Completed) { 'native-load-counts-mismatch' }
-        )
-        # Functional correctness and conditions for a subsequent performance
-        # comparison are independent. Never claim comparable performance from
-        # three rendered frames or from a catalog-only focus snapshot.
-        $focusWindows = [ordered]@{}
-        $conditions = [Collections.Generic.List[string]]::new()
-        foreach ($name in @('catalog-focus','smoke-render-static','smoke-render-animated','smoke-render-recovery')) {
-            $left = $a.Signals[$name]
-            $right = $b.Signals[$name]
-            $state = if ($left -cnotmatch '^1 [01]$' -or $right -cnotmatch '^1 [01]$') { 'unstable-or-unknown' }
-                elseif ($left -cne $right) { 'mismatch' } else { 'matched' }
-            $focusWindows[$name] = [ordered]@{ A1 = $left; B = $right; State = $state }
-            if ($state -ne 'matched') { $conditions.Add($name + '-' + $state) }
-        }
-        if ($a.Signals['display'] -cnotmatch '^\d+ \d+ \d+$' -or
-            $a.Signals['display'] -cne $b.Signals['display']) { $conditions.Add('display-mismatch') }
-        $frameSettings = @()
-        foreach ($armReport in @($a,$b)) {
-            if ($armReport.Signals['settings'] -cmatch '^(\d+) (-?\d+) [01]$') { $frameSettings += ($Matches[1] + ' ' + $Matches[2]) }
-        }
-        if ($frameSettings.Count -ne 2 -or $frameSettings[0] -cne $frameSettings[1] -or
-            $frameSettings[0] -cne '1 -1') { $conditions.Add('frame-settings-mismatch') }
-        $status = if ($issues.Count -eq 0) { 'smoke-passed' } else { 'invalid' }
-        [ordered]@{ Status = $status; WorkloadMode = 'fixed-reference-smoke'; Issues = $issues
+        $pair = Compare-DDReferenceSmoke $a $b
+        $status = if ($pair.Issues.Count -eq 0 -and $pair.ConditionIssues.Count -eq 0) { 'smoke-passed' } else { 'invalid' }
+        [ordered]@{ Status = $status; WorkloadMode = 'fixed-reference-smoke'; Issues = $pair.Issues
             PluginSHA256 = $build.PluginSHA256; ScenarioSHA256 = $proof.ScenarioSHA256
             ReferenceSHA256 = $storyHash; WorkloadSHA256 = $reference.ManifestSHA256
             ImportsA1 = $ai; ImportsB = $bi; PerformanceMeasured = $false
-            FocusA1 = $a.Signals['catalog-focus']; FocusB = $b.Signals['catalog-focus']
-            FocusWindows = $focusWindows; ShortConditionsStatus = if ($conditions.Count) { 'not-matched' } else { 'matched' }
-            ConditionIssues = $conditions.ToArray() } |
-            ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $output 'comparison.json') -Encoding UTF8
+            FunctionalSmokeStatus = if ($pair.Issues.Count) { 'invalid' } else { 'passed' }
+            FunctionalAcceptance = $false; NewImportStatus = 'not-tested-isolation-unverified'
+            FocusWindows = $pair.FocusWindows; ShortConditionsStatus = if ($pair.ConditionIssues.Count) { 'not-matched' } else { 'matched' }
+            ConditionIssues = $pair.ConditionIssues; ImportComparison = $pair.ImportComparison } |
+            ConvertTo-Json -Depth 9 | Set-Content -LiteralPath (Join-Path $output 'comparison.json') -Encoding UTF8
         Trace-DD $stage $status
     } elseif ($OptimizedDiagnostic) {
         $stage = 'optimized-diagnostic'

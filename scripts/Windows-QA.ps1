@@ -60,7 +60,7 @@ try {
     if (Test-Path -LiteralPath $PackageDirectory) { throw 'Package directory already exists.' }
     $repo = Split-Path -Parent $PSScriptRoot
     $packageFiles = @(
-        'Install-DDOptimizer.cmd', 'Uninstall-DDOptimizer.cmd', 'Measure-DDOptimizer.cmd',
+        'Install-DDOptimizer.cmd', 'Uninstall-DDOptimizer.cmd', 'Measure-DDOptimizer.cmd', 'Smoke-DDOptimizer.cmd',
         'scripts/Setup.ps1', 'scripts/Install.ps1', 'scripts/Uninstall.ps1', 'scripts/Measure.ps1',
         'scripts/Common.ps1', 'scripts/Deployment.ps1', 'scripts/Dependencies.psd1', 'scripts/LoaderFiles.json',
         'tools/benchmark/Benchmark.ps1', 'tools/benchmark/Protocol.ps1', 'tools/benchmark/Compare.ps1', 'tools/benchmark/GPU.ps1',
@@ -125,9 +125,13 @@ try {
     [IO.File]::Copy($result[0].FullName, (Join-Path $PackageDirectory 'windows-trial-results.zip'))
     if ($execution.FailureStage -in @('rollback','previous-rollback')) { throw 'Automatic trial rollback failed.' }
     if ($probe -and $execution.Status -ne 'import-probe-complete') { throw 'Import probe did not complete.' }
-    if ($smoke -and -not $probe -and $execution.Status -ne 'smoke-passed') { throw 'Functional smoke did not pass.' }
+    if ($smoke -and -not $probe -and ($execution.Status -ne 'smoke-passed' -or
+        $comparison.ShortConditionsStatus -ne 'matched' -or $comparison.FunctionalSmokeStatus -ne 'passed')) {
+        throw 'Functional smoke or short conditions did not pass.'
+    }
 
     $message = if ($probe) { 'QA Windows: startup probe completed; diagnostic data only, no functional or performance acceptance.' }
+        elseif ($smoke) { 'QA Windows: short reference smoke and conditions passed; new import and performance not accepted.' }
         else { 'QA Windows passed: original hook boundaries, synthetic lifecycle, diagnostics, compiled package install/remove, and verified package files.' }
     Write-Output $message
     if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $message -Encoding UTF8 }

@@ -36,6 +36,44 @@ foreach ($directory in @('scripts', 'tools', 'tests')) {
 
 $work = New-DDWorkDirectory
 try {
+    # P3: exercise the exact short-pair validator without launching Unity.
+    function New-SmokeFixture {
+        $hash = 'A' * 64
+        $signals = [ordered]@{ 'catalog-manifest' = "$hash 3 2 1"; 'catalog-viewport' = "$hash 3";
+            'smoke-manifest' = "$hash 3 2 1"; display = '1920 1129 1'; settings = '1 -1 0' }
+        foreach ($name in @('focus-gate','catalog-focus','smoke-render-catalog','smoke-render-static','smoke-render-animated','smoke-render-recovery')) { $signals[$name] = '1 0' }
+        foreach ($name in @('catalog','static','animated','recovery')) {
+            $counts = if ($name -eq 'animated') { '11 8' } else { '3 0' }
+            $signals['smoke-view-' + $name] = "1 $hash $counts 1920 1129 1 1 -1"
+        }
+        [pscustomobject]@{ Status = 'valid'; Signals = $signals; Features = @{ Imports = @{ NonMedia = 0 } }
+            ImportOutcomes = @([pscustomobject]@{ Identity = $hash; Outcome = 'completed' },
+                [pscustomobject]@{ Identity = ('B' * 64); Outcome = 'sprite-request-protocol' }) }
+    }
+    $left = New-SmokeFixture; $right = New-SmokeFixture
+    $pair = Compare-DDReferenceSmoke $left $right
+    Assert-True ($pair.Issues.Count -eq 0 -and $pair.ConditionIssues.Count -eq 0) 'P3 valid background pair rejected.'
+    foreach ($signal in @('focus-gate','catalog-focus','smoke-render-catalog','smoke-render-static','smoke-render-animated','smoke-render-recovery')) {
+        $right = New-SmokeFixture; $right.Signals[$signal] = '1 1'
+        Assert-True ((Compare-DDReferenceSmoke $left $right).ConditionIssues.Count -gt 0) 'P3 focus mismatch accepted.'
+        $right.Signals[$signal] = '0 0'
+        Assert-True ((Compare-DDReferenceSmoke $left $right).ConditionIssues.Count -gt 0) 'P3 unstable focus accepted.'
+    }
+    $right = New-SmokeFixture; $right.Signals.Remove('smoke-view-animated')
+    Assert-True ((Compare-DDReferenceSmoke $left $right).ConditionIssues.Count -gt 0) 'P3 missing render evidence accepted.'
+    $right = New-SmokeFixture; $right.Signals['smoke-view-static'] = "1 $('C' * 64) 3 0 1920 1129 1 1 -1"
+    Assert-True ((Compare-DDReferenceSmoke $left $right).ConditionIssues.Count -gt 0) 'P3 changed camera accepted.'
+    $right = New-SmokeFixture; $right.Signals['settings'] = '0 60 0'
+    Assert-True ((Compare-DDReferenceSmoke $left $right).ConditionIssues.Count -gt 0) 'P3 changed frame settings accepted.'
+    $right = New-SmokeFixture; $right.ImportOutcomes += [pscustomobject]@{ Identity = ('A' * 64); Outcome = 'sprite-duplicate-current' }
+    Assert-True ((Compare-DDReferenceSmoke $left $right).Issues.Count -eq 0) 'P3 verified repeat request rejected.'
+    $right.ImportOutcomes += [pscustomobject]@{ Identity = ('C' * 64); Outcome = 'sprite-duplicate-current' }
+    Assert-True ((Compare-DDReferenceSmoke $left $right).Issues -contains 'native-unverified-duplicate') 'P3 unverified duplicate accepted.'
+    $right = New-SmokeFixture; $right.ImportOutcomes += [pscustomobject]@{ Identity = ('C' * 64); Outcome = 'sprite-request-decode' }
+    Assert-True ((Compare-DDReferenceSmoke $left $right).Issues -contains 'native-genuine-failure-mismatch') 'P3 genuine extra failure accepted.'
+    $right = New-SmokeFixture; $right.Signals['smoke-manifest'] = "$('C' * 64) 3 2 1"
+    Assert-True ((Compare-DDReferenceSmoke $left $right).Issues -contains 'smoke-manifest-mismatch') 'P3 changed final catalog accepted.'
+    Write-Host 'PASS P3 short smoke pair validator.'
     # Never export arbitrary log text, personal paths, arguments or other app IDs.
     $codes = @(Get-DDLaunchLineCodes '[2026] AppID 1694430 already running' 'steam')
     Assert-True ($codes.Count -eq 1 -and $codes[0] -eq 'steam-already-running') 'Steam rejection was not classified.'
