@@ -2,7 +2,7 @@
 
 ## Актуальное решение куратора — 05.12.2026
 
-Владелец утвердил переход к пересмотренному плану [аудита](CURATOR_AUDIT_P5_RU.md). **Единственное активное задание: [P5.1](CHAT_DEVELOPER_TASK_P5_1_RU.md)**. Оно заменяет прежнюю очередность P4/P5. Исторические записи ниже сохраняются как история.
+Владелец утвердил переход к пересмотренному плану [аудита](CURATOR_AUDIT_P5_RU.md). **Единственное активное задание: [P5.2](CHAT_DEVELOPER_TASK_P5_2_RU.md)**. Оно заменяет прежнюю очередность P4/P5. Исторические записи ниже сохраняются как история.
 
 | Этап | Текущий статус |
 | --- | --- |
@@ -11,8 +11,9 @@
 | P3 | Функциональный smoke на эталоне принят |
 | P4 | Частично принят: 2/4 сопоставимых окон; измеренный runtime C3DF8F3B0C2EFA65D7F8C91FDD75717D661AE5F223BC122E775B056275B87206 |
 | P5.0 | Принят: контрольная база закреплена, обычная активация проверена |
-| P5.1 | Активен: адресная диагностика остаточного расхода |
-| P5.2–P7 | Ожидают отдельных заданий |
+| P5.1 | Принят: 8 фактических снимков, выбран узкий RGB24 кандидат |
+| P5.2 | Активен: доказательство безопасности и условная реализация одного кандидата |
+| P5.3–P7 | Ожидают отдельных заданий |
 
 Результат [P4 run 47439747930](https://github.com/Sir-Modak/DDOptimizer/actions/runs/47439747930), artifact 15897816440, revision 5c7a43f83cd0333e4062da8c25cb8f9c078a7020: обе фазы valid, execution complete, overall invalid/partially-matched, 2/4 valid windows, rollback/source verified, profile rollback not verified. Статика Private −48.91%, Dedicated −39.23%; динамика Private −42.30%, Dedicated −39.17%, main-camera FPS +24.97%, CPU +1.59% относительных. Детали, исходные хеши и ограничения — в аудите. Пройденные тесты не повторять.
 
@@ -246,3 +247,8 @@ Run 47556609975 / artifact 15947724321: second offline attempt failed ParseExcep
 ### P5.1 — фактическое наблюдение завершено; передача куратору
 
 [Полный отчёт P5.1](P5_1_RESIDUAL_REPORT_RU.md). [Windows run 47556727099](https://github.com/Sir-Modak/DDOptimizer/actions/runs/47556727099) success, artifact 15948491149; outer 127620A5977BBDA1E8695A59A7F620AF21C80D5492E1D7608539ACD9AEB1322D, inner 94DB61C10B29C607093A7D975538FF18C61A169372153AAF91779DB2BEA5C849. 8/8 settled snapshots, runtime C3DF8F3B… unchanged, accepted user ZIP 65A3A2F3… unchanged, QA adapter 454DAEBC… only. 5 active/no cap, 886/886 native requests, 104/104 thumbnail generations, 74 evictions, zero pending/waiting/failed/refresh errors, both 1/1/1 cycles and eight moving streams; owned shutdown, preset/install/source verified. Static terminal Private 6254.16, Dedicated 4049.51, Shared 533.19 MiB; 794 live unique T2/RT (776/18), Runtime estimate 1142.100 MiB, 462 zero Runtime; 314 readable/950.690 MiB theoretical CPU payload. 126 static source IDs/readable constant across all 8, 869.260 MiB (110 ARGB32 220.103; 16 RGB24 649.157). Unknown 516/244.128 MiB Runtime, 176 readable/78.717 theoretical CPU. AVPro штатно CloseMedia/Dispose; 6 Unity RT retained per returned cohort 105.478 MiB estimate, first group gone before second animated; not proven leak. Two escaped current/owned/visible preview IDs, 0 offscreen escaped, no retained retired/lease in settled snapshots. Recommended one conditional P5.2 proposal: large opaque RGB24 >=1024 PNG/JPEG source CPU-copy release at verified successful CreateOrUpdateLoadedSprite after Sprite.Create; 16/649.157 MiB theoretical ceiling before extension and downstream consumers proof; actual eligible unknown, no guaranteed savings. Do not patch generic LoadTexture or alpha-bearing textures in first candidate. Exact callsites and regression/verification prerequisites in report. P5.2 not implemented; P2 external import/pixel proof and full profile rollback remain unverified. No new performance claim, no merge/release/Codex.
+
+
+### P5.1 — приёмка куратора и P5.2
+
+Куратор независимо скачал и проверил CRC/SHA256 архива 15948491149, inner ZIP, receipt, comparison/execution и восемь TSV. Во всех снимках уникальные texture IDs; пересечением подтверждены 126 одинаковых static-source IDs, 869.259635 MiB theoretical CPU payload, из них 16 readable RGB24 >=1024, 649.156875 MiB. P5.1 принят; это доказательство наблюдаемого логического резерва, не реальной экономии или безопасности Apply. AVPro штатно closes/disposes, RT delayed lifetime не доказанная утечка, pinned preview/CPU/UI дополнительных доказанных резервов нет. Активирован [P5.2](CHAT_DEVELOPER_TASK_P5_2_RU.md): один условный opt-in RGB24 кандидат только после доказательства consumers/ownership и безопасных native functional tests. При no-go сохранить рабочий baseline. P5.3 не начинать. P2 external import/pixel proof remains open; P4 partial; P5.0 accepted experimental candidate. No merge/release.
