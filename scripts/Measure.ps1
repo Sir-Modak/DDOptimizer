@@ -612,7 +612,13 @@ try {
                     if (Test-Path -LiteralPath (Join-Path $arm $readySignal) -PathType Leaf) {
                         $report = if ($ExternalImport) { Get-DDExternalImportEvidence $arm $phase $launch } else { Get-DDReferenceSmokeEvidence $arm $phase $launch }
                         if ($report.Status -eq 'valid') { break }
-                        if ($null -eq $settleDeadline) { $settleDeadline = [DateTime]::UtcNow.AddSeconds($(if($UserPresetSmoke){4}else{15})) }
+                        if ($null -eq $settleDeadline) {
+                            # Ordinary recovery can enqueue visible previews after steady-ready.
+                            # Allow the existing 30-second decoder deadline plus observation
+                            # margin; never accept outstanding leases, failures or missing views.
+                            $settleDeadline = [DateTime]::UtcNow.AddSeconds($(if($UserPresetSmoke){40}else{15}))
+                            if ($UserPresetSmoke -and $deadline -lt $settleDeadline) { $deadline = $settleDeadline }
+                        }
                         if ([DateTime]::UtcNow -ge $settleDeadline) { break }
                     }
                     Start-Sleep -Milliseconds 500
