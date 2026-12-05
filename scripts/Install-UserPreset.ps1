@@ -1,8 +1,13 @@
 [CmdletBinding()]
-param([string]$GameRoot,[string]$BepInExZip,[string]$BuildDirectory=(Join-Path $PSScriptRoot '../build'),[ValidateSet('Ask','Apply','Keep','Cancel')][string]$Choice='Ask')
+param([string]$GameRoot,[string]$BepInExZip,[string]$BuildDirectory,[ValidateSet('Ask','Apply','Keep','Cancel')][string]$Choice='Ask')
 $ErrorActionPreference='Stop'
-. (Join-Path $PSScriptRoot 'Deployment.ps1')
-. (Join-Path $PSScriptRoot 'UserPreset.ps1')
+# Resolve the default after parameter binding (Windows PowerShell -File).
+$scriptDirectory = $PSScriptRoot
+if ([string]::IsNullOrWhiteSpace($scriptDirectory)) { $scriptDirectory = Split-Path -Parent $MyInvocation.MyCommand.Path }
+if ([string]::IsNullOrWhiteSpace($scriptDirectory)) { throw 'preset-script-directory-unavailable' }
+if ([string]::IsNullOrWhiteSpace($BuildDirectory)) { $BuildDirectory = Join-Path $scriptDirectory '../build' }
+. (Join-Path $scriptDirectory 'Deployment.ps1')
+. (Join-Path $scriptDirectory 'UserPreset.ps1')
 $installation=Find-DDInstallation $GameRoot
 Assert-DDPresetClosed $installation.Root
 $build=Get-Content -LiteralPath (Join-Path $BuildDirectory 'build.json') -Raw|ConvertFrom-Json
