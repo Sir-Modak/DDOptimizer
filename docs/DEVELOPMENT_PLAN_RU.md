@@ -2,7 +2,7 @@
 
 ## Актуальное решение куратора — 05.12.2026
 
-Владелец утвердил переход к пересмотренному плану [аудита](CURATOR_AUDIT_P5_RU.md). **Единственное активное задание: [P5.0](CHAT_DEVELOPER_TASK_P5_0_RU.md)**. Оно заменяет прежнюю очередность P4/P5. Исторические записи ниже сохраняются как история.
+Владелец утвердил переход к пересмотренному плану [аудита](CURATOR_AUDIT_P5_RU.md). **Единственное активное задание: [P5.1](CHAT_DEVELOPER_TASK_P5_1_RU.md)**. Оно заменяет прежнюю очередность P4/P5. Исторические записи ниже сохраняются как история.
 
 | Этап | Текущий статус |
 | --- | --- |
@@ -10,8 +10,9 @@
 | P2 | Частично принят; внешний импорт, drag/reimport/save/reopen, пиксельная проверка отложены |
 | P3 | Функциональный smoke на эталоне принят |
 | P4 | Частично принят: 2/4 сопоставимых окон; измеренный runtime C3DF8F3B0C2EFA65D7F8C91FDD75717D661AE5F223BC122E775B056275B87206 |
-| P5.0 | Активен: закрепление baseline и обычный пользовательский preset |
-| P5.1–P7 | Ожидают отдельных заданий |
+| P5.0 | Принят: контрольная база закреплена, обычная активация проверена |
+| P5.1 | Активен: адресная диагностика остаточного расхода |
+| P5.2–P7 | Ожидают отдельных заданий |
 
 Результат [P4 run 47439747930](https://github.com/Sir-Modak/DDOptimizer/actions/runs/47439747930), artifact 15897816440, revision 5c7a43f83cd0333e4062da8c25cb8f9c078a7020: обе фазы valid, execution complete, overall invalid/partially-matched, 2/4 valid windows, rollback/source verified, profile rollback not verified. Статика Private −48.91%, Dedicated −39.23%; динамика Private −42.30%, Dedicated −39.17%, main-camera FPS +24.97%, CPU +1.59% относительных. Детали, исходные хеши и ограничения — в аудите. Пройденные тесты не повторять.
 
@@ -226,3 +227,8 @@ Run 47548241565, artifact 15944507681, source e5750e6: offline fixtures passed (
 ### P5.0 — ordinary viewport retry (4206ef9)
 
 Run 47549052931, artifact 15945165799, SHA256 outer 9C8E45CBDCAAFcf8BD4E8256A8578E58F71BD3AF47FB9DB65CD688C83E95D392, results 1820C550F696699FE7CA8912644B18618DCCF14C0DB480DD2741C459131D700D. Offline reused; exact user ZIP 65A3A2F30A80F5B06E0F010BE3B39729CC2AAE1830C457ED453F422A19975FFC. QA-only adapter 6126E7C85AF6D4EE5517A7747B28B3F640D073733641EC2229D48124331A3930 compiled; runtime and original P4 archive unchanged. Both cycles 1/1/1, fixed target rows actually separated at first attempt (positions .7008→.1156 and .7008→.0022); no alternate target used. All 4 view/render signals valid; static 3 props/0 videos, animated 11 props/8 playing videos, 2 round trips and recovery; identical within-arm catalog manifests 855/683/126. Ordinary args verified; five active, cap false; imports 886 completed / 886 started, 0 failed/pending; 79 evicted, 88 completed thumbnail generations, 89 started, one pending at final sample; no waiting/fail/cancel/refresh errors. Actual earlier pending decoders resolved within subsequent samples. Sole issue optimized-lifecycle-unverified: 4-second post-ready sample ended before existing 30-second decoder deadline. Not proof of a leak; not a pass. Owned shutdown, preset, installation and source all verified. Change ONLY ordinary settlement deadline to 40 seconds (native 30 sec deadline plus sample margin); rerun same short ordinary sequence as necessary to reproduce terminal transition/queue state, not P4, external import or passed offline fixtures. No runtime, user ZIP, hook, geometry or thresholds changed. Do not waive pending/fail criteria. No further speculative adjustment if genuine runtime failure appears.
+
+
+### P5.0 — приёмка куратора и переход к P5.1
+
+Run 47549528825 success, artifact 15944957087; revision 189215bc061dfd9246bfe6ba5090be7f41568a00. Куратор повторно проверил CRC outer/inner ZIP, SHA256 outer D43BA3DD7F9B7E1D065F57E4950D0A0F96B5BA2D43A684B15CF8F370C510D73E, user ZIP 65A3A2F30A80F5B06E0F010BE3B39729CC2AAE1830C457ED453F422A19975FFC, ordinary evidence 1D21AC8F05DB1B63C411CA461B4576C52BA6DD585B6D160614958156D43915CE и receipt. candidate-verified, user-preset-passed, offline passed-reused, Issues=[], preset/installation/source verified. Runtime не пересобирался. P5.0 принят в установленном объёме. Diagnostics=true в практическом запуске, ExternalImport not-tested, ProfileRollback not-verified, FunctionalAcceptance=false, PerformanceMeasured=false. Не повторять принятые проверки. Единственное новое задание — [P5.1](CHAT_DEVELOPER_TASK_P5_1_RU.md): один адресный observational run, атрибуция ресурсов и решение о кандидате; P5.2 не начинать.
