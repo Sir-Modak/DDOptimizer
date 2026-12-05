@@ -35,6 +35,8 @@ foreach($line in @('# user comment','UserKey = literal','# unknown comment','[Cu
 Assert-Preset ($changed[0] -eq 239 -and $changed[1] -eq 187 -and $changed[2] -eq 191) 'bom-lost'
 $txn=Invoke-DDPresetApply $root $Core $Managed $false
 Assert-Preset ($txn.Record.BeforeHash -ceq $oldHash) 'backup-hash'
+$nativeText=[Text.Encoding]::UTF8.GetString($txn.Native.Bytes)
+Assert-Preset ($nativeText.Contains('UserKey = literal') -and $nativeText.Contains('Unknown = 42')) 'native-orphan-values-lost'
 # Emulate exactly the native parser save, then verify byte-exact rollback.
 [IO.File]::WriteAllBytes($cfg,$txn.Native.Bytes)
 Assert-Preset (Restore-DDPreset $root) 'normalized-restore'
@@ -85,13 +87,20 @@ $target=Get-DDSafePath $fixture $script:DDPresetRelative
 # Explicit cancellation and keep semantics at wrapper level, no setup if Cancel.
 & (Join-Path $PSScriptRoot '../scripts/Install-UserPreset.ps1') -GameRoot $fixture -BuildDirectory (Join-Path $Baseline 'build') -Choice Cancel
 Assert-Preset (-not (Test-Path -LiteralPath (Get-DDSafePath $fixture $script:DDPlugin))) 'cancel-installed'
-# Direct use of existing journal primitives exercises exact install/uninstall ownership.
-Invoke-DDInstall $fixture $plugin $loaderRoot $script:DDPresetPlugin
-$t=Invoke-DDPresetApply $fixture $Core $Managed $false
+$loaderArchive=Join-Path (Split-Path -Parent $loaderRoot) $script:DDDependencies.BepInExName
+[void][IO.Directory]::CreateDirectory((Split-Path -Parent $target))
+Write-DDPresetNew $target $old
+& (Join-Path $PSScriptRoot '../scripts/Install-UserPreset.ps1') -GameRoot $fixture -BuildDirectory (Join-Path $Baseline 'build') -BepInExZip $loaderArchive -Choice Keep
+Assert-Preset ((Get-DDHash $target) -ceq $oldHash -and (Get-DDHash (Get-DDSafePath $fixture $script:DDPlugin)) -ceq $script:DDPresetPlugin) 'keep-config-or-install-failed'
+& (Join-Path $PSScriptRoot '../scripts/Install-UserPreset.ps1') -GameRoot $fixture -BuildDirectory (Join-Path $Baseline 'build') -BepInExZip $loaderArchive -Choice Apply
+$t=Get-DDPresetRecord $fixture
 $applied=Get-DDHash $target
+Assert-Preset ($t.Record.BeforeHash -ceq $oldHash -and $applied -ceq $t.Record.AfterHash) 'wrapper-apply-failed'
+& (Join-Path $PSScriptRoot '../scripts/Install-UserPreset.ps1') -GameRoot $fixture -BuildDirectory (Join-Path $Baseline 'build') -BepInExZip $loaderArchive -Choice Apply
+Assert-Preset ((Get-DDHash $target) -ceq $applied) 'wrapper-repeat-changed'
 & (Join-Path $PSScriptRoot '../scripts/Uninstall.ps1') -GameRoot $fixture
 Assert-Preset ((Get-DDHash $target) -ceq $applied -and (Get-DDLoaderState $fixture) -eq 'Absent') 'uninstall-did-not-preserve-config'
 Assert-Preset (Restore-DDPreset $fixture) 'explicit-restore-after-uninstall'
-Assert-Preset (-not (Test-Path -LiteralPath $target)) 'explicit-restore-not-absent'
+Assert-Preset ((Get-DDHash $target) -ceq $oldHash) 'explicit-restore-not-original'
 Assert-Preset ((Get-DDHash (Join-Path $managedFixture 'Assembly-CSharp.dll')) -ceq $installation.GameHash) 'fixture-game-changed'
 Write-Output 'PASS P5.0 native parser, no cap, clean/existing config, cancellation, repeat, normalized rollback, interrupted write, conflict, locked write, install/uninstall preservation.'

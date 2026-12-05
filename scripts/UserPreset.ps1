@@ -110,6 +110,7 @@ function Get-DDPresetRecord([string]$Root) {
     $after=Read-DDPresetBytes (Join-Path $dir 'after.cfg')
     $native=Read-DDPresetBytes (Join-Path $dir 'native.cfg')
     if ($before.Exists -ne $record.BeforeExists -or $before.Hash -cne $record.BeforeHash -or $after.Hash -cne $record.AfterHash -or $native.Hash -cne $record.NativeHash) { throw 'preset-journal-hash' }
+    if ((Get-DDPresetHash (Convert-DDPresetBytes $before.Bytes $record.Diagnostic)) -cne $record.AfterHash) { throw 'preset-journal-not-derived-from-original' }
     $pending=Read-DDPresetBytes (Join-Path $dir 'pending.cfg')
     $displaced=Read-DDPresetBytes (Join-Path $dir 'displaced.cfg')
     if ($pending.Exists -or $displaced.Exists) {
