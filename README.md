@@ -4,7 +4,7 @@
 
 ## Измеренная база P4
 
-Коммит [5c7a43f](https://github.com/Sir-Modak/DDOptimizer/commit/5c7a43f83cd0333e4062da8c25cb8f9c078a7020), [исходный архив и отчёт](https://github.com/Sir-Modak/DDOptimizer/actions/runs/47439747930/artifacts/15897816440) (Actions artifact с ограниченным сроком хранения). SHA256 runtime C3DF8F3B0C2EFA65D7F8C91FDD75717D661AE5F223BC122E775B056275B87206. [Аудит и фактические цифры](docs/CURATOR_AUDIT_P5_RU.md). P4 принят частично: 2/4 окна, статическая сцена Private −48.91%, Dedicated −39.23%; динамическая Private −42.30%, Dedicated −39.17%, main-camera FPS +24.97%, CPU +1.59% относительных. Одна последовательная пара, не универсальная гарантия. Каталог/recovery, внешний импорт/drag/reimport/save/reopen, пиксельное качество и полный rollback профиля не приняты.
+Коммит [5c7a43f](https://github.com/Sir-Modak/DDOptimizer/commit/5c7a43f83cd0333e4062da8c25cb8f9c078a7020), [неизменяемый tag](https://github.com/Sir-Modak/DDOptimizer/tree/p4-measured-2026-12-05), [долговечный исходный архив и отчёт](https://github.com/Sir-Modak/DDOptimizer/blob/757c3dd2d3348d3df8f29401c7bca66258a4c835/baseline/P4-measured.zip) (SHA256 outer 2AE31C5AFB1BFE6E4BE36B9C984B61B4A0FDE98109B347688C742AF2A9C3BAE1). SHA256 runtime C3DF8F3B0C2EFA65D7F8C91FDD75717D661AE5F223BC122E775B056275B87206. [Аудит и фактические цифры](docs/CURATOR_AUDIT_P5_RU.md). P4 принят частично: 2/4 окна, статическая сцена Private −48.91%, Dedicated −39.23%; динамическая Private −42.30%, Dedicated −39.17%, main-camera FPS +24.97%, CPU +1.59% относительных. Одна последовательная пара, не универсальная гарантия. Каталог/recovery, внешний импорт/drag/reimport/save/reopen, пиксельное качество и полный rollback профиля не приняты.
 
 ## P5.0 — пользовательский кандидат
 

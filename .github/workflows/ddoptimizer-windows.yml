@@ -151,7 +151,7 @@ jobs:
 
   p5:
     permissions:
-      contents: write
+      contents: read
       actions: read
     if: github.repository == 'Sir-Modak/DDOptimizer' && github.event_name == 'push' && github.ref == 'refs/heads/codex/ddoptimizer-0.2.0' && contains(github.event.head_commit.message, '[p5.0]')
     runs-on: [self-hosted, Windows, X64, ddoptimizer]
@@ -193,7 +193,7 @@ jobs:
           clean: false
           fetch-depth: 1
 
-      - name: Archive measured baseline and validate ordinary preset
+      - name: Reuse archived baseline and validate ordinary preset
         shell: powershell
         env:
           DD_P5_TOKEN: ${{ github.token }}

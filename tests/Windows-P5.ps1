@@ -22,7 +22,6 @@ $api='https://api.github.com/repos/Sir-Modak/DDOptimizer'
 $ProgressPreference='SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
 function Get-P5Api([string]$Path) {Invoke-RestMethod -Uri ($api+$Path) -Headers $headers -Method Get -TimeoutSec 30}
-function Post-P5Api([string]$Path,$Body) {Invoke-RestMethod -Uri ($api+$Path) -Headers $headers -Method Post -ContentType 'application/json' -Body ($Body|ConvertTo-Json -Depth 10 -Compress) -TimeoutSec 45}
 function Get-P5Ref([string]$Path) {
     try {Get-P5Api $Path} catch {
         if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 404) {return $null}
@@ -32,7 +31,13 @@ function Get-P5Ref([string]$Path) {
 try {
     if ((Get-P5Api '').private -ne $true) {throw 'p5-private-repository-required'}
     $zip=Join-Path $RunDirectory 'measured-p4.zip'
-    Invoke-WebRequest -UseBasicParsing -Uri ($api+'/actions/artifacts/15897816440/zip') -Headers $headers -OutFile $zip -TimeoutSec 60
+    # Reuse the completed immutable archive, never repeat the archival operation.
+    $archiveCommit='757c3dd2d3348d3df8f29401c7bca66258a4c835'
+    $sourceRef=Get-P5Ref ('/git/ref/tags/'+$tag)
+    if (-not $sourceRef -or $sourceRef.object.sha -cne $measured -or $sourceRef.object.type -cne 'commit') {throw 'p5-baseline-tag-conflict'}
+    $stored=Get-P5Api ('/contents/baseline/P4-measured.zip?ref='+$archiveCommit)
+    if ($stored.encoding -ne 'base64') {throw 'p5-baseline-archive-blob'}
+    [IO.File]::WriteAllBytes($zip,[Convert]::FromBase64String($stored.content))
     if ((Get-DDHash $zip) -cne $outer) {throw 'p5-baseline-outer-hash'}
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $baseline=Join-Path $RunDirectory 'baseline'
@@ -50,30 +55,10 @@ try {
         try {$comparison=$reader.ReadToEnd()|ConvertFrom-Json}finally{$reader.Dispose()}
         if ($comparison.ValidWindows -ne 2 -or $comparison.RollbackAndSourceVerified -ne $true -or $comparison.ComparabilityStatus -ne 'partially-matched') {throw 'p5-baseline-comparison-receipt'}
     }finally{$nested.Dispose()}
-    # Separate immutable source tag and archival branch; never force/update existing refs.
-    $report.Stage='archive'
-    $sourceRef=Get-P5Ref ('/git/ref/tags/'+$tag)
-    if (-not $sourceRef) {$sourceRef=Post-P5Api '/git/refs' @{ref='refs/tags/'+$tag;sha=$measured}}
-    if ($sourceRef.object.sha -cne $measured -or $sourceRef.object.type -cne 'commit') {throw 'p5-baseline-tag-conflict'}
-    $archiveRef=Get-P5Ref ('/git/ref/heads/'+$archiveBranch)
-    $blob=Post-P5Api '/git/blobs' @{encoding='base64';content=[Convert]::ToBase64String([IO.File]::ReadAllBytes($zip))}
-    if (-not $archiveRef) {
-        $source=Get-P5Api ('/git/commits/'+$measured)
-        $tree=Post-P5Api '/git/trees' @{base_tree=$source.tree.sha;tree=@(@{path='baseline/P4-measured.zip';mode='100644';type='blob';sha=$blob.sha})}
-        $commit=Post-P5Api '/git/commits' @{message='Archive exact measured P4 package and raw evidence';tree=$tree.sha;parents=@($measured)}
-        $archiveRef=Post-P5Api '/git/refs' @{ref='refs/heads/'+$archiveBranch;sha=$commit.sha}
-    }
-    $archiveCommit=Get-P5Api ('/git/commits/'+$archiveRef.object.sha)
-    if (@($archiveCommit.parents).Count -ne 1 -or $archiveCommit.parents[0].sha -cne $measured) {throw 'p5-baseline-archive-parent'}
-    $stored=Get-P5Api ('/contents/baseline/P4-measured.zip?ref='+$archiveRef.object.sha)
-    if ($stored.sha -cne $blob.sha -or $stored.encoding -ne 'base64') {throw 'p5-baseline-archive-blob'}
-    $verified=Join-Path $RunDirectory 'archived-verified.zip'
-    [IO.File]::WriteAllBytes($verified,[Convert]::FromBase64String($stored.content))
-    if ((Get-DDHash $verified) -cne $outer) {throw 'p5-baseline-archive-verification'}
     $report.BaselineArchived=$true
     $report.Tag=$tag
-    $report.ArchiveCommit=$archiveRef.object.sha
-    Write-Output ('PASS P4 archive: '+$report.ArchiveCommit)
+    $report.ArchiveCommit=$archiveCommit
+    Write-Output ('PASS reused P4 archive: '+$archiveCommit)
     # Token no longer needed; never pass it to the editor or candidate installer.
     $env:DD_P5_TOKEN=$null;$token=$null;$headers=$null
     $report.Stage='offline'

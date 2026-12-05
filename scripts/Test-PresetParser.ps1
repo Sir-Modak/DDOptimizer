@@ -13,6 +13,7 @@ function Read-NativePreset([byte[]]$Bytes,[string]$Core,[string]$Managed,[bool]$
     $file=Join-Path $Core 'BepInEx.dll'
     if ((Get-DDHash $file) -cne 'A64AC503266928D4A939821FBA912B0510BA4AF50A9649072F0C408146ABAD63') { throw 'preset-native-parser-hash' }
     $assembly=[Reflection.Assembly]::LoadFrom($file)
+    $script:parserStage='metadata'
     $type=$assembly.GetType('BepInEx.Configuration.ConfigFile',$true)
     $metaType=$assembly.GetType('BepInEx.BepInPlugin',$true)
     $metadata=[Activator]::CreateInstance($metaType,[object[]]@('org.ddoptimizer.core','DD Optimizer','0.2.0'))
@@ -21,6 +22,12 @@ function Read-NativePreset([byte[]]$Bytes,[string]$Core,[string]$Managed,[bool]$
     if (-not $ctor -or $bind.Count -ne 1) { throw 'preset-native-parser-binding' }
     $work=New-DDWorkDirectory
     try {
+        $script:parserStage='paths'
+        $pathsType=$assembly.GetType('BepInEx.Paths',$true)
+        $setPaths=$pathsType.GetMethod('SetExecutablePath',[Reflection.BindingFlags]'Static,NonPublic')
+        if (-not $setPaths -or $setPaths.GetParameters().Length -ne 4) { throw 'preset-native-paths-binding' }
+        [void]$setPaths.Invoke($null,[object[]]@((Join-Path $work 'ParserFixture.exe'),(Join-Path $work 'BepInEx'),(Join-Path $work 'Managed'),[string[]]@()))
+        $script:parserStage='constructor'
         $path=Join-Path $work 'test.cfg'
         Write-DDPresetNew $path $Bytes
         $cfg=$ctor.Invoke([object[]]@($path,$false,$metadata))
@@ -38,16 +45,19 @@ function Read-NativePreset([byte[]]$Bytes,[string]$Core,[string]$Managed,[bool]$
             @('Diagnostics','Enabled',$false,'Write structured local benchmark markers.')
         )
         foreach($row in $spec) {
+            $script:parserStage='bind-'+$row[1]
             $method=$bind[0].MakeGenericMethod([type[]]@($row[2].GetType()))
             $entry=$method.Invoke($cfg,[object[]]$row)
             $actual=([string]$entry.Value).ToLowerInvariant()
             if ($actual -cne $values[$row[0]][$row[1]]) { throw 'preset-native-parser-value' }
         }
+        $script:parserStage='save'
         $cfg.Save()
         return ,([IO.File]::ReadAllBytes($path))
     } finally { Remove-Item -LiteralPath $work -Recurse -Force }
 }
 
+$script:parserStage='load'
 try {
     $bytes=Read-NativePreset ([IO.File]::ReadAllBytes($InputFile)) $Core $Managed ($Mode -eq 'Diagnostic')
     Write-DDPresetNew $OutputFile $bytes
@@ -55,6 +65,11 @@ try {
 } catch {
     $msg=$_.Exception.Message
     if ($msg -cmatch '^preset-native-[a-zA-Z0-9-]+$') { Write-Output $msg }
-    else { Write-Output ('preset-native-'+$_.Exception.GetType().Name) }
+    else {
+        $types=@();$ex=$_.Exception
+        while($ex -and $types.Count -lt 6){$types+=$ex.GetType().Name;$ex=$ex.InnerException}
+        $code='preset-native-'+$script:parserStage+'-'+($types -join '-')
+        Write-Output $code.Substring(0,[math]::Min(98,$code.Length))
+    }
     exit 1
 }
