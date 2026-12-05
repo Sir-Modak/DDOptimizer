@@ -197,6 +197,7 @@ jobs:
         shell: powershell
         env:
           DD_P5_TOKEN: ${{ github.token }}
+          DD_P5_ORDINARY_RETRY: ${{ contains(github.event.head_commit.message, '[ordinary-scroll-retry]') }}
         run: |
           $ErrorActionPreference = 'Stop'
           $checkout = Join-Path $env:GITHUB_WORKSPACE $env:DD_QA_CHECKOUT

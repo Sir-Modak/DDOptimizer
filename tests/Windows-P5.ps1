@@ -59,6 +59,17 @@ try {
     $report.Tag=$tag
     $report.ArchiveCommit=$archiveCommit
     Write-Output ('PASS reused P4 archive: '+$archiveCommit)
+    $retry = $env:DD_P5_ORDINARY_RETRY -eq 'true'
+    if ($retry) {
+        $previousZip=Join-Path $RunDirectory 'p5-prior.zip'
+        Invoke-WebRequest -UseBasicParsing -Uri ($api+'/actions/artifacts/15944507681/zip') -Headers $headers -OutFile $previousZip -TimeoutSec 60
+        if ((Get-DDHash $previousZip) -cne '11FFFE091BA6191175091FFBBE1FA2CC5F74062BE5A19D3178DB76A68425904F') { throw 'p5-retry-artifact-hash' }
+        $previous=Join-Path $RunDirectory 'previous'
+        [IO.Compression.ZipFile]::ExtractToDirectory($previousZip,$previous)
+        $prior=Get-Content -LiteralPath (Join-Path $previous 'p5-receipt.json') -Raw|ConvertFrom-Json
+        $priorUser=Join-Path $previous 'DDOptimizer-0.2.0-P5.0-user.zip'
+        if ($prior.Offline -ne 'passed' -or $prior.PluginSHA256 -cne $script:DDPresetPlugin -or $prior.UserZipSHA256 -cne '65A3A2F30A80F5B06E0F010BE3B39729CC2AAE1830C457ED453F422A19975FFC' -or (Get-DDHash $priorUser) -cne $prior.UserZipSHA256) { throw 'p5-retry-offline-receipt' }
+    }
     # Token no longer needed; never pass it to the editor or candidate installer.
     $env:DD_P5_TOKEN=$null;$token=$null;$headers=$null
     $report.Stage='offline'
@@ -68,6 +79,13 @@ try {
     $loader=Expand-DDLoader $loaderArea
     $core=Join-Path $loader 'BepInEx/core'
     $managed=Join-Path $installation.Root $script:DDManaged
+    if ($retry) {
+        $report.Offline='passed-reused'
+        $report.UserPresetSHA256=$prior.UserPresetSHA256
+        $report.UserZipSHA256=$prior.UserZipSHA256
+        [IO.File]::Copy($priorUser,(Join-Path $PackageDirectory 'DDOptimizer-0.2.0-P5.0-user.zip'),$false)
+        $report.UserCandidate='built'
+    } else {
     & (Join-Path $PSScriptRoot 'Test-UserPreset.ps1') -Work $RunDirectory -Core $core -Managed $managed -Baseline $baseline
     $report.Offline='passed'
     $report.Stage='package'
@@ -91,11 +109,24 @@ try {
     [IO.Compression.ZipFile]::CreateFromDirectory($user,$userZip)
     $report.UserZipSHA256=Get-DDHash $userZip
     $report.UserCandidate='built'
-    # Existing QA package with exact archived adapter and runtime; update only orchestration.
+    }
+    # Existing QA package with measured runtime; retry rebuilds only the test adapter.
     $qa=Join-Path $RunDirectory 'qa'
     [IO.Compression.ZipFile]::ExtractToDirectory($zip,$qa)
     foreach($rel in @('scripts/Measure.ps1','scripts/UserPreset.ps1','scripts/Test-PresetParser.ps1')){
         [IO.File]::Copy((Join-Path $repo $rel),(Join-Path $qa $rel),$true)
+    }
+    if ($retry) {
+        $report.Stage='adapter-only'
+        $candidate=Join-Path $RunDirectory 'DDScenario.dll'
+        & (Join-Path $repo 'scripts/Build.ps1') -GameRoot $installation.Root -BepInExZip (Join-Path $loaderArea $script:DDDependencies.BepInExName) -ScenarioOutput $candidate -ScenarioOnly
+        $report.MeasuredAdapterSHA256=$adapterHash
+        $report.AdapterSHA256=Get-DDHash $candidate
+        $report.AdapterRebuilt=$true
+        [IO.File]::Copy($candidate,(Join-Path $qa 'tools/benchmark/DDScenario.dll'),$true)
+        $scenario.ScenarioSHA256=$report.AdapterSHA256
+        $scenario|ConvertTo-Json -Depth 6|Set-Content -LiteralPath (Join-Path $qa 'tools/benchmark/scenario.json') -Encoding UTF8
+        if ((Get-DDHash (Join-Path $qa 'build/DDOptimizer.dll')) -cne $script:DDPresetPlugin) { throw 'p5-retry-runtime-hash' }
     }
     $report.Stage='ordinary'
     $results=Join-Path $RunDirectory 'trial'

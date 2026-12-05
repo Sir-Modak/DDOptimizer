@@ -6,9 +6,11 @@ param(
     [string]$OutputDirectory = (Join-Path $PSScriptRoot '../artifacts/build'),
     [switch]$VerifyReproducible,
     [string]$ExtractSdkTo,
-    [string]$ScenarioOutput
+    [string]$ScenarioOutput,
+    [switch]$ScenarioOnly
 )
 $ErrorActionPreference = 'Stop'
+if ($ScenarioOnly -and (-not $ScenarioOutput -or $VerifyReproducible)) { throw 'scenario-only-output-required' }
 . (Join-Path $PSScriptRoot 'Common.ps1')
 $installation = Find-DDInstallation $GameRoot
 $work = New-DDWorkDirectory
@@ -42,7 +44,7 @@ try {
     $options = @('/nologo', '/noconfig', '/nostdlib+', '/target:library', '/platform:anycpu', '/langversion:7.3',
         '/optimize+', '/deterministic+', '/debug-', '/warnaserror+')
     $options += $refs | ForEach-Object { '/reference:' + $_ }
-    $numberOfBuilds = if ($VerifyReproducible) { 2 } else { 1 }
+    $numberOfBuilds = if ($ScenarioOnly) { 0 } elseif ($VerifyReproducible) { 2 } else { 1 }
     $buildHashes = @()
     $output = $null
     for ($i = 0; $i -lt $numberOfBuilds; $i++) {
@@ -59,11 +61,18 @@ try {
     }
     if ($ScenarioOutput) {
         $scenario = @('EditorScenario.cs','ReferenceStory.cs','ExternalImport.cs') | ForEach-Object { Join-Path $PSScriptRoot ('../tools/benchmark/' + $_) }
+        $scenarioHashes = @($scenario | ForEach-Object { Get-DDHash $_ })
         $diagnostics = @(& $dotnet $compiler @options "/reference:$($installation.Assembly)" "/out:$ScenarioOutput" @scenario 2>&1)
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $ScenarioOutput -PathType Leaf)) {
             $codes = @([regex]::Matches(($diagnostics -join "`n"), '\bCS\d{4}\b') | ForEach-Object Value | Select-Object -Unique)
             throw ('Compilation failed. Compiler diagnostics: ' + ($codes -join ', '))
         }
+    }
+    if ($ScenarioOnly) {
+        for ($i=0; $i -lt $scenario.Count; $i++) { if ((Get-DDHash $scenario[$i]) -cne $scenarioHashes[$i]) { throw 'scenario-input-changed' } }
+        foreach ($ref in $refs) { if ((Get-DDHash $ref) -cne $referenceHashes[[IO.Path]::GetFileName($ref)]) { throw 'scenario-reference-changed' } }
+        if ((Get-DDHash $installation.Assembly) -cne $installation.GameHash) { throw 'scenario-game-changed' }
+        return
     }
     if ($buildHashes[0] -ne $buildHashes[-1]) { throw 'Deterministic rebuild produced different bytes.' }
     foreach ($ref in $refs) {

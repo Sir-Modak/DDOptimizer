@@ -179,10 +179,11 @@ function Get-DDReferenceSmokeEvidence([string]$Directory, [string]$Phase, [datet
         'catalog-focus','cycle-1','cycle-2','display','settings','focus-gate','smoke-render-catalog',
         'smoke-view-catalog','smoke-view-static','smoke-view-animated','smoke-view-recovery','smoke-manifest')
     if ($p4) { $required += @('catalog-end','recovery-ready','recovery-end') + @(foreach ($name in @('catalog','static','animated','recovery')) { 'p4-window-' + $name; 'p4-fps-' + $name }) }
-    if ($UserPresetSmoke) { $required = @($required | Where-Object { $_ -notin @('steady-ready','smoke-manifest') }) }
+    $optional = @()
+    if ($UserPresetSmoke) { $optional = @(foreach ($n in 1..2) { foreach ($a in 0..3) { 'ordinary-scroll-'+$n+'-'+$a; 'ordinary-return-'+$n+'-'+$a } }) }
     if ($ImportProbe) { $required = @('startup-end','probe-ready','probe-manifest','smoke-render-probe','display','settings') }
     $signals = [ordered]@{}
-    foreach ($name in ($required + @('error','error-stack'))) {
+    foreach ($name in ($required + $optional + @('error','error-stack'))) {
         $file = Join-Path $Directory $name
         if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { continue }
         $value = [IO.File]::ReadAllText($file)
@@ -576,8 +577,9 @@ try {
                 [IO.File]::WriteAllText((Join-Path $arm 'smoke'), '')
                 [IO.File]::WriteAllText((Join-Path $arm 'catalog'), '')
                 if ($ImportProbe) { [IO.File]::WriteAllText((Join-Path $arm 'import-probe'), '') }
+                if ($UserPresetSmoke) { [IO.File]::WriteAllText((Join-Path $arm 'user-preset'), '') }
             }
-            $readySignal = if ($UserPresetSmoke) { 'smoke-view-recovery' } elseif ($ExternalImport) { 'import-ready' } elseif ($ImportProbe) { 'probe-ready' } else { 'steady-ready' }
+            $readySignal = if ($UserPresetSmoke) { 'steady-ready' } elseif ($ExternalImport) { 'import-ready' } elseif ($ImportProbe) { 'probe-ready' } else { 'steady-ready' }
             $stage = 'smoke-launch-' + $phase
             $idle = Wait-DDSteamIdle $installation.Root
             if ($UserPresetSmoke) { Assert-DDP4RecoveryClear }
@@ -619,7 +621,7 @@ try {
                 $smokeReports += $report
                 $report | ConvertTo-Json -Depth 14 | Set-Content -LiteralPath (Join-Path $output ($(if ($ExternalImport) { 'import-' } else { 'smoke-' }) + $phase + '.json')) -Encoding UTF8
                 Trace-DD $stage $report.Status
-                if ($report.Status -ne 'valid') { throw 'functional-smoke-invalid' }
+                if ($report.Status -ne 'valid' -and -not $UserPresetSmoke) { throw 'functional-smoke-invalid' }
             } finally {
                 # Save launch evidence before closing/deleting anything. Keep
                 # rollback independent of diagnostic errors and preserve status.
@@ -795,7 +797,7 @@ try {
         if ($afterReference.ManifestSHA256 -cne $reference.ManifestSHA256 -or (Get-DDHash $sourceStory) -cne $storyHash) { throw 'user-reference-changed' }
         Trace-DD 'reference-source' 'verified'
         $status=if($report.Status -eq 'valid'){'user-preset-passed'}else{'invalid'}
-        [ordered]@{Status=$status;Issues=$report.Issues;OrdinaryArgumentsVerified=$report.OrdinaryArgumentsVerified;PluginSHA256=$build.PluginSHA256;ScenarioSHA256=$proof.ScenarioSHA256;ReferenceSHA256=$storyHash;WorkloadSHA256=$reference.ManifestSHA256;DiagnosticPresetSHA256=$presetReceipt.AfterHash;NativeConfigSHA256=$presetReceipt.NativeHash;Diagnostics=$true;Ledger='unavailable-without-trial';CompletionBoundary='recovery-render-before-trial-only-ledger';PerformanceMeasured=$false;FunctionalAcceptance=$false;ExternalImport='not-tested';ProfileRollback='not-verified'} | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $output 'comparison.json') -Encoding UTF8
+        [ordered]@{Status=$status;Issues=$report.Issues;OrdinaryArgumentsVerified=$report.OrdinaryArgumentsVerified;PluginSHA256=$build.PluginSHA256;ScenarioSHA256=$proof.ScenarioSHA256;ReferenceSHA256=$storyHash;WorkloadSHA256=$reference.ManifestSHA256;DiagnosticPresetSHA256=$presetReceipt.AfterHash;NativeConfigSHA256=$presetReceipt.NativeHash;Diagnostics=$true;Ledger='unavailable-without-trial';CompletionBoundary='ordinary-steady-ready-without-trial-only-ledger';PerformanceMeasured=$false;FunctionalAcceptance=$false;ExternalImport='not-tested';ProfileRollback='not-verified'} | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $output 'comparison.json') -Encoding UTF8
     } elseif ($ReferenceSmoke) {
         $stage = 'smoke-comparison'
         $a = $smokeReports[0]

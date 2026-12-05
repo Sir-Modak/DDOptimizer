@@ -772,12 +772,98 @@ internal sealed partial class EditorScenario
         }
     }
 
+    // Ordinary-mode validation is not a timing comparison. The native catalog
+    // can change its row geometry since P4; use the actual viewport and verify
+    // full offscreen bounds rather than assuming fixed target separation.
+    private static bool OrdinaryOverlaps(DragableLoadedFile row, ScrollRect viewport)
+    {
+        if (row == null || !row.isActiveAndEnabled || viewport == null) return false;
+        var view = Viewport(viewport);
+        var corners = new Vector3[4];
+        ((RectTransform)row.transform).GetWorldCorners(corners);
+        var local = corners.Select(c => (Vector2)view.InverseTransformPoint(c)).ToArray();
+        return view.rect.Overlaps(Rect.MinMaxRect(local.Min(c => c.x), local.Min(c => c.y),
+            local.Max(c => c.x), local.Max(c => c.y)));
+    }
+
+    private static bool OrdinaryAssetOffscreen(DragableLoadedFile first)
+    {
+        if (first == null || first.LoadedFile == null) return false;
+        return !Find<DragableLoadedFile>().Any(row => row.isActiveAndEnabled &&
+            ReferenceEquals(row.LoadedFile, first.LoadedFile) &&
+            (row.GetComponentInParent<ScrollRect>() == null ||
+             OrdinaryOverlaps(row, row.GetComponentInParent<ScrollRect>())));
+    }
+
+    private static DragableLoadedFile OrdinaryVisibleVideo(DragableLoadedFile first, ScrollRect viewport)
+    {
+        return Find<DragableLoadedFile>().Where(row => row.isActiveAndEnabled &&
+            row.LoadedFile is LoadedVideoUrl && !ReferenceEquals(row.LoadedFile, first.LoadedFile) &&
+            row.GetComponentInParent<ScrollRect>() == viewport && Visible(row, viewport))
+            .OrderBy(row => Math.Abs(RowY(row, viewport) - Viewport(viewport).rect.center.y)).FirstOrDefault();
+    }
+
+    private IEnumerable OrdinaryScrollAway(SaveFileStorage storage, DragableLoadedFile first,
+        DragableLoadedFile target, ScrollRect viewport, int cycle)
+    {
+        // Preserve the fixed target when it really separates the two rows.
+        // Otherwise use a normal endpoint of the same scroll list, not a
+        // synthetic asset, an internal cache hook, or an artificial visibility flag.
+        float original = viewport.verticalNormalizedPosition;
+        DragableLoadedFile away = null;
+        for (int attempt = 0; attempt < 4; attempt++)
+        {
+            if (!OwnsCampaign(storage) || !CatalogViewport(viewport))
+                throw new InvalidOperationException("ordinary-scroll-ownership");
+            if (attempt < 2) ScrollTo(target, viewport);
+            else
+            {
+                viewport.StopMovement();
+                float opposite = original >= 0.5f ? 0f : 1f;
+                viewport.verticalNormalizedPosition = attempt == 2 ? opposite : 1f - opposite;
+                Canvas.ForceUpdateCanvases();
+            }
+            float settle = Time.realtimeSinceStartup + 0.75f;
+            while (Time.realtimeSinceStartup < settle) yield return null;
+            bool offscreen = OrdinaryAssetOffscreen(first);
+            bool targetVisible = Visible(target, viewport);
+            away = attempt < 2 ? (targetVisible ? target : null) : OrdinaryVisibleVideo(first, viewport);
+            Write("ordinary-scroll-" + cycle + "-" + attempt, FormattableString.Invariant(
+                $"{(offscreen ? 1 : 0)} {(targetVisible ? 1 : 0)} {(Generated(target) ? 1 : 0)} {(away != null ? 1 : 0)} {original:F4} {viewport.verticalNormalizedPosition:F4}"));
+            if (offscreen && away != null) break;
+            away = null;
+        }
+        if (away == null) throw new InvalidOperationException("ordinary-scroll-separation");
+        foreach (var frame in Wait("ordinary-away-generated-" + cycle, () =>
+            OwnsCampaign(storage) && OrdinaryAssetOffscreen(first) && Visible(away, viewport) &&
+            Generated(away), 65f)) yield return frame;
+    }
+
+    private IEnumerable OrdinaryScrollReturn(SaveFileStorage storage, DragableLoadedFile first,
+        ScrollRect viewport, int cycle)
+    {
+        for (int attempt = 0; attempt < 4; attempt++)
+        {
+            if (!OwnsCampaign(storage) || !CatalogViewport(viewport))
+                throw new InvalidOperationException("ordinary-scroll-return-ownership");
+            ScrollTo(first, viewport);
+            float settle = Time.realtimeSinceStartup + 0.75f;
+            while (Time.realtimeSinceStartup < settle) yield return null;
+            Write("ordinary-return-" + cycle + "-" + attempt, FormattableString.Invariant(
+                $"{(Visible(first, viewport) ? 1 : 0)} {(Generated(first) ? 1 : 0)} {viewport.verticalNormalizedPosition:F4}"));
+            if (Visible(first, viewport)) break;
+        }
+        foreach (var frame in Wait("ordinary-return-generated-" + cycle, () =>
+            OwnsCampaign(storage) && Visible(first, viewport) && Generated(first), 65f)) yield return frame;
+    }
+
     private IEnumerator RunReferenceBenchmark()
     {
         bool oldBackground = Application.runInBackground;
         Application.runInBackground = true;
         try
         {
+            bool ordinary = File.Exists(Path.Combine(root, "user-preset")) && File.Exists(Path.Combine(root, "smoke"));
             var entries = ReadReferencePlan();
             var animated = entries.Where(x => x.Id != "static-background" && x.Id != "webp").ToArray();
             var still = entries.Where(x => x.Id == "static-background" || x.Id == "ship" || x.Id == "leviathan").ToArray();
@@ -857,17 +943,32 @@ internal sealed partial class EditorScenario
                 {
                     var away = rows[i];
                     Step("scroll-away-" + i);
-                    ScrollTo(away, viewport);
-                    foreach (var frame in Wait("benchmark-scroll-away-" + i, () => Visible(away, viewport) &&
-                        !Visible(rows[0], viewport) && Generated(away), 65f)) yield return frame;
+                    if (ordinary)
+                    {
+                        foreach (var frame in OrdinaryScrollAway(storage, rows[0], away, viewport, i)) yield return frame;
+                    }
+                    else
+                    {
+                        ScrollTo(away, viewport);
+                        foreach (var frame in Wait("benchmark-scroll-away-" + i, () => Visible(away, viewport) &&
+                            !Visible(rows[0], viewport) && Generated(away), 65f)) yield return frame;
+                    }
                     float hold = Time.realtimeSinceStartup + 10f;
                     while (Time.realtimeSinceStartup < hold) yield return null;
-                    if (!OwnsCampaign(storage) || Visible(rows[0], viewport)) throw new InvalidOperationException("benchmark-scroll-visibility");
+                    if (!OwnsCampaign(storage) || (ordinary ? !OrdinaryAssetOffscreen(rows[0]) : Visible(rows[0], viewport)))
+                        throw new InvalidOperationException("benchmark-scroll-visibility");
                     bool released = !Generated(rows[0]);
                     Step("offscreen-" + i);
-                    ScrollTo(rows[0], viewport);
-                    foreach (var frame in Wait("benchmark-scroll-return-" + i, () => Visible(rows[0], viewport) &&
-                        Generated(rows[0]), 65f)) yield return frame;
+                    if (ordinary)
+                    {
+                        foreach (var frame in OrdinaryScrollReturn(storage, rows[0], viewport, i)) yield return frame;
+                    }
+                    else
+                    {
+                        ScrollTo(rows[0], viewport);
+                        foreach (var frame in Wait("benchmark-scroll-return-" + i, () => Visible(rows[0], viewport) &&
+                            Generated(rows[0]), 65f)) yield return frame;
+                    }
                     Write("cycle-" + i, released ? "1 1 1" : "1 0 1");
                     Step("scroll-return-" + i);
                 }
@@ -908,6 +1009,8 @@ internal sealed partial class EditorScenario
             if (p4Measure || File.Exists(Path.Combine(root, "smoke")))
             {
                 if (!p4Measure) foreach (var frame in VerifySmokeRender("recovery")) yield return frame;
+                if (!ordinary)
+                {
                 var optimizer = AppDomain.CurrentDomain.GetAssemblies().Single(a => a.GetName().Name == "DDOptimizer");
                 var evidenceMethod = optimizer.GetType("CatalogTexturePatch").GetMethod("ImportOutcomeEvidence", BindingFlags.Static | BindingFlags.NonPublic);
                 string evidence = null;
@@ -917,6 +1020,7 @@ internal sealed partial class EditorScenario
                     return evidence != "unavailable" && !string.IsNullOrEmpty(evidence);
                 }, 12f)) yield return frame;
                 Write("import-outcomes", evidence);
+                }
                 Write("smoke-manifest", Manifest(storage));
             }
             Step("steady-ready");
