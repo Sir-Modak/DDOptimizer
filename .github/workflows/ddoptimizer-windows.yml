@@ -198,6 +198,7 @@ jobs:
         env:
           DD_P5_TOKEN: ${{ github.token }}
           DD_P5_ORDINARY_RETRY: ${{ contains(github.event.head_commit.message, '[ordinary-scroll-retry]') }}
+          DD_P5_RESIDUAL: ${{ contains(github.event.head_commit.message, '[p5.1]') }}
         run: |
           $ErrorActionPreference = 'Stop'
           $checkout = Join-Path $env:GITHUB_WORKSPACE $env:DD_QA_CHECKOUT
@@ -212,7 +213,7 @@ jobs:
         if: always() && env.DD_QA_CHECKOUT != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: DDOptimizer-P5.0-user-candidate
+          name: ${{ contains(github.event.head_commit.message, '[p5.1]') && 'DDOptimizer-P5.1-residual-evidence' || 'DDOptimizer-P5.0-user-candidate' }}
           path: ${{ env.DD_QA_CHECKOUT }}-package
           if-no-files-found: warn
           retention-days: 30

@@ -864,6 +864,7 @@ internal sealed partial class EditorScenario
         try
         {
             bool ordinary = File.Exists(Path.Combine(root, "user-preset")) && File.Exists(Path.Combine(root, "smoke"));
+            if (ResidualEnabled) { if (!ordinary) throw new InvalidOperationException("residual-requires-ordinary"); ResidualBegin(); }
             var entries = ReadReferencePlan();
             var animated = entries.Where(x => x.Id != "static-background" && x.Id != "webp").ToArray();
             var still = entries.Where(x => x.Id == "static-background" || x.Id == "ship" || x.Id == "leviathan").ToArray();
@@ -939,6 +940,7 @@ internal sealed partial class EditorScenario
                     Write("catalog-viewport", FormattableString.Invariant($"{id} {rows.Length}"));
                 }
                 Step("catalog-ready");
+                foreach(var frame in ResidualSnapshot(storage,"catalog-before","static"))yield return frame;
                 for (int i = 1; i < rows.Length; i++)
                 {
                     var away = rows[i];
@@ -972,6 +974,7 @@ internal sealed partial class EditorScenario
                     Write("cycle-" + i, released ? "1 1 1" : "1 0 1");
                     Step("scroll-return-" + i);
                 }
+                foreach(var frame in ResidualSnapshot(storage,"catalog-after","static"))yield return frame;
                 if (manifest != Manifest(storage)) throw new InvalidOperationException("benchmark-catalog-changed");
             }
             finally
@@ -991,6 +994,7 @@ internal sealed partial class EditorScenario
             if (p4Measure) { catalogWatch.Complete(); Step("catalog-end"); }
             }
             foreach (var frame in MeasureReferenceWindow("static")) yield return frame;
+            foreach(var frame in ResidualSnapshot(storage,"static-initial","static"))yield return frame;
             for (int i = 1; i <= 2; i++)
             {
                 Step("animated-transition-" + i);
@@ -999,16 +1003,19 @@ internal sealed partial class EditorScenario
                 Step("animated-verified-" + i);
                 if (i == 1)
                     foreach (var frame in MeasureReferenceWindow("animated")) yield return frame;
+                foreach(var frame in ResidualSnapshot(storage,"animated-"+i,"animated"))yield return frame;
                 Step("static-transition-" + i);
                 foreach (var frame in ReturnReference(storage)) yield return frame;
                 foreach (var frame in ObserveReferenceScene(storage, 1, still)) yield return frame;
                 Step("static-verified-" + i);
+                foreach(var frame in ResidualSnapshot(storage,"static-return-"+i,"static"))yield return frame;
             }
             if (p4Measure)
                 foreach (var frame in MeasureReferenceWindow("recovery")) yield return frame;
             if (p4Measure || File.Exists(Path.Combine(root, "smoke")))
             {
                 if (!p4Measure) foreach (var frame in VerifySmokeRender("recovery")) yield return frame;
+                foreach(var frame in ResidualSnapshot(storage,"static-terminal","static"))yield return frame;
                 if (!ordinary)
                 {
                 var optimizer = AppDomain.CurrentDomain.GetAssemblies().Single(a => a.GetName().Name == "DDOptimizer");
@@ -1026,7 +1033,7 @@ internal sealed partial class EditorScenario
             Step("steady-ready");
             while (true) yield return null;
         }
-        finally { Application.runInBackground = oldBackground; }
+        finally { ResidualEnd(); Application.runInBackground = oldBackground; }
     }
 
     private IEnumerator RunReference()

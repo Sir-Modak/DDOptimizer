@@ -60,7 +60,7 @@ try {
         $buildHashes += Get-DDHash $output
     }
     if ($ScenarioOutput) {
-        $scenario = @('EditorScenario.cs','ReferenceStory.cs','ExternalImport.cs') | ForEach-Object { Join-Path $PSScriptRoot ('../tools/benchmark/' + $_) }
+        $scenario = @('EditorScenario.cs','ReferenceStory.cs','ExternalImport.cs','Residual.cs') | ForEach-Object { Join-Path $PSScriptRoot ('../tools/benchmark/' + $_) }
         $scenarioHashes = @($scenario | ForEach-Object { Get-DDHash $_ })
         $diagnostics = @(& $dotnet $compiler @options "/reference:$($installation.Assembly)" "/out:$ScenarioOutput" @scenario 2>&1)
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $ScenarioOutput -PathType Leaf)) {

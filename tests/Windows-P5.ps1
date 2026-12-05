@@ -59,16 +59,19 @@ try {
     $report.Tag=$tag
     $report.ArchiveCommit=$archiveCommit
     Write-Output ('PASS reused P4 archive: '+$archiveCommit)
-    $retry = $env:DD_P5_ORDINARY_RETRY -eq 'true'
+    $residual=$env:DD_P5_RESIDUAL -eq 'true'
+    $retry = $residual -or $env:DD_P5_ORDINARY_RETRY -eq 'true'
     if ($retry) {
         $previousZip=Join-Path $RunDirectory 'p5-prior.zip'
-        Invoke-WebRequest -UseBasicParsing -Uri ($api+'/actions/artifacts/15944507681/zip') -Headers $headers -OutFile $previousZip -TimeoutSec 60
-        if ((Get-DDHash $previousZip) -cne '11FFFE091BA6191175091FFBBE1FA2CC5F74062BE5A19D3178DB76A68425904F') { throw 'p5-retry-artifact-hash' }
+        $priorId=if($residual){15944957087}else{15944507681}
+        $priorHash=if($residual){'D43BA3DD7F9B7E1D065F57E4950D0A0F96B5BA2D43A684B15CF8F370C510D73E'}else{'11FFFE091BA6191175091FFBBE1FA2CC5F74062BE5A19D3178DB76A68425904F'}
+        Invoke-WebRequest -UseBasicParsing -Uri ($api+'/actions/artifacts/'+$priorId+'/zip') -Headers $headers -OutFile $previousZip -TimeoutSec 60
+        if ((Get-DDHash $previousZip) -cne $priorHash) { throw 'p5-retry-artifact-hash' }
         $previous=Join-Path $RunDirectory 'previous'
         [IO.Compression.ZipFile]::ExtractToDirectory($previousZip,$previous)
         $prior=Get-Content -LiteralPath (Join-Path $previous 'p5-receipt.json') -Raw|ConvertFrom-Json
         $priorUser=Join-Path $previous 'DDOptimizer-0.2.0-P5.0-user.zip'
-        if ($prior.Offline -ne 'passed' -or $prior.PluginSHA256 -cne $script:DDPresetPlugin -or $prior.UserZipSHA256 -cne '65A3A2F30A80F5B06E0F010BE3B39729CC2AAE1830C457ED453F422A19975FFC' -or (Get-DDHash $priorUser) -cne $prior.UserZipSHA256) { throw 'p5-retry-offline-receipt' }
+        if (($prior.Offline -notin @('passed','passed-reused')) -or ($residual -and ($prior.Status -ne 'candidate-verified' -or $prior.Ordinary -ne 'user-preset-passed')) -or $prior.PluginSHA256 -cne $script:DDPresetPlugin -or $prior.UserZipSHA256 -cne '65A3A2F30A80F5B06E0F010BE3B39729CC2AAE1830C457ED453F422A19975FFC' -or (Get-DDHash $priorUser) -cne $prior.UserZipSHA256) { throw 'p5-retry-offline-receipt' }
     }
     # Token no longer needed; never pass it to the editor or candidate installer.
     $env:DD_P5_TOKEN=$null;$token=$null;$headers=$null
@@ -83,8 +86,8 @@ try {
         $report.Offline='passed-reused'
         $report.UserPresetSHA256=$prior.UserPresetSHA256
         $report.UserZipSHA256=$prior.UserZipSHA256
-        [IO.File]::Copy($priorUser,(Join-Path $PackageDirectory 'DDOptimizer-0.2.0-P5.0-user.zip'),$false)
-        $report.UserCandidate='built'
+        if(-not $residual){[IO.File]::Copy($priorUser,(Join-Path $PackageDirectory 'DDOptimizer-0.2.0-P5.0-user.zip'),$false)}
+        $report.UserCandidate=if($residual){'accepted-unchanged'}else{'built'}
     } else {
     & (Join-Path $PSScriptRoot 'Test-UserPreset.ps1') -Work $RunDirectory -Core $core -Managed $managed -Baseline $baseline
     $report.Offline='passed'
@@ -116,6 +119,12 @@ try {
     foreach($rel in @('scripts/Measure.ps1','scripts/UserPreset.ps1','scripts/Test-PresetParser.ps1')){
         [IO.File]::Copy((Join-Path $repo $rel),(Join-Path $qa $rel),$true)
     }
+    if($residual){
+        [IO.File]::Copy((Join-Path $repo 'tools/benchmark/ResidualProtocol.ps1'),(Join-Path $qa 'tools/benchmark/ResidualProtocol.ps1'),$false)
+        & (Join-Path $repo 'tests/Test-ResidualProtocol.ps1')
+        & (Join-Path $repo 'tests/Get-ResidualBindings.ps1') -Installation $installation -Core $core -Output (Join-Path $PackageDirectory 'residual-bindings.json')
+        $report.ResidualOffline='passed'
+    }
     if ($retry) {
         $report.Stage='adapter-only'
         $candidate=Join-Path $RunDirectory 'DDScenario.dll'
@@ -131,7 +140,7 @@ try {
     $report.Stage='ordinary'
     $results=Join-Path $RunDirectory 'trial'
     $ordinaryFailed=$false
-    try { & (Join-Path $qa 'scripts/Measure.ps1') -ResultsDirectory $results -BepInExZip (Join-Path $loaderArea $script:DDDependencies.BepInExName) -UserPresetSmoke *> $null }
+    try { & (Join-Path $qa 'scripts/Measure.ps1') -ResultsDirectory $results -BepInExZip (Join-Path $loaderArea $script:DDDependencies.BepInExName) -UserPresetSmoke -Residual:$residual *> $null }
     catch {$ordinaryFailed=$true}
     $artifacts=@(Get-ChildItem -LiteralPath $results -File -Filter 'results-*.zip' -ErrorAction SilentlyContinue)
     if ($artifacts.Count -ne 1) {throw 'p5-ordinary-evidence-missing'}
@@ -152,9 +161,10 @@ try {
     $report.SourceVerified=$c.SourceVerified
     $report.OrdinaryIssues=$c.Issues
     if ($ordinaryFailed -or $c.Status -ne 'user-preset-passed' -or -not $c.OrdinaryArgumentsVerified -or -not $c.PresetRollbackVerified -or -not $c.InstallationRollbackVerified -or -not $c.SourceVerified) {throw 'p5-ordinary-not-passed'}
-    $report.Status='candidate-verified'
+    $report.Status=if($residual){'residual-observed'}else{'candidate-verified'}
+    if($residual){$report.Residual=$c.Residual}
     $report.Stage='complete'
-    Write-Output 'PASS P5.0 ordinary config activation and rollback; performance not remeasured.'
+    Write-Output $(if($residual){'PASS P5.1 residual observations and rollback.'}else{'PASS P5.0 ordinary config activation and rollback; performance not remeasured.'})
 } catch {
     $report.Reason=if($_.Exception.Message -cmatch '^[-A-Za-z0-9]{3,150}$'){$_.Exception.Message}else{$_.Exception.GetType().Name}
     if ($report.UserCandidate -eq 'built') {
