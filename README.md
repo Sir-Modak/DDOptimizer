@@ -1,24 +1,17 @@
 # DDOptimizer
 
-Мод для Dynamic Dungeons Editor на Windows x64, Steam AppID 1694430, BuildID 26266074, Unity Mono. Контрольная версия 0.1.0-alpha хранится в [prototype/0.1.0-alpha](prototype/0.1.0-alpha). Кандидат bfa1228 для BuildID 26266074 **отклонён** реальным тестом 03.12.2026: Lazy rejected; экономия не подтверждена. [Результаты и блокирующие исправления](docs/TEST_2026-12-03_RU.md). Исправленный тестовый пакет прошёл Windows QA. [Скачать ZIP](https://github.com/Sir-Modak/DDOptimizer/actions/runs/47008355281/artifacts/15672093685).
+Мод для Dynamic Dungeons Editor Windows x64, Steam AppID 1694430, BuildID 26266074 (Unity Mono). Публичный релиз 0.2.0 не принят. Контрольная альфа: [prototype/0.1.0-alpha](prototype/0.1.0-alpha).
 
-Результаты исследования локальной сборки и границы оптимизации приведены в [карте R1](docs/research/R1_ARCHITECTURE_RU.md).
+## Измеренная база P4
 
-Для установки или удаления используйте `Install-DDOptimizer.cmd` и `Uninstall-DDOptimizer.cmd`. Для раздельной сборки и отладки откройте 64-битный Windows PowerShell и перейдите в корень репозитория. Скрипты находят редактор по манифесту Steam, проверяют сборку и не требуют прав администратора. Закройте редактор перед установкой и удалением.
+Коммит [5c7a43f](https://github.com/Sir-Modak/DDOptimizer/commit/5c7a43f83cd0333e4062da8c25cb8f9c078a7020), [исходный архив и отчёт](https://github.com/Sir-Modak/DDOptimizer/actions/runs/47439747930/artifacts/15897816440) (Actions artifact с ограниченным сроком хранения). SHA256 runtime C3DF8F3B0C2EFA65D7F8C91FDD75717D661AE5F223BC122E775B056275B87206. [Аудит и фактические цифры](docs/CURATOR_AUDIT_P5_RU.md). P4 принят частично: 2/4 окна, статическая сцена Private −48.91%, Dedicated −39.23%; динамическая Private −42.30%, Dedicated −39.17%, main-camera FPS +24.97%, CPU +1.59% относительных. Одна последовательная пара, не универсальная гарантия. Каталог/recovery, внешний импорт/drag/reimport/save/reopen, пиксельное качество и полный rollback профиля не приняты.
 
-```powershell
-.\scripts\Build.ps1 -VerifyReproducible
-.\scripts\Install.ps1
-.\scripts\Uninstall.ps1
-```
+## P5.0 — пользовательский кандидат
 
-По умолчанию сборка сохраняется в `artifacts/build`. Для офлайн-сборки передайте `-BepInExZip` и `-SdkZip` с архивами из [списка зависимостей](scripts/Dependencies.psd1). Установщику также можно передать `-BepInExZip`. При нескольких библиотеках Steam укажите `-GameRoot` с путём из Steam → «Управление» → «Просмотреть локальные файлы».
+[Действующее задание](docs/CHAT_DEVELOPER_TASK_P5_0_RU.md). Предпочтительный явный preset существующей DLL, без trial/control и FPS cap. Не изменяет runtime. [Инструкция пользователя](docs/USER_PRESET_RU.md). Пользовательский ZIP отделён от QA. До фактического подтверждения P5.0 не считать обычный режим принятым. Установщик сохраняет старую конфигурацию при явном выборе, отдельное восстановление не затирает неизвестные изменения. Удаление сохраняет конфиг и логи.
 
-При обнаружении альфы установщик останавливается. Используйте её собственную процедуру удаления после проверки манифеста. Уже установленный BepInEx принимается при совпадении закреплённых файлов. Изменённый или частично установленный загрузчик требует отдельной проверки. Если установка 0.2.0 прервалась, запустите `Uninstall.ps1` до следующей попытки. Конфигурация и журналы сохраняются.
+## Разработка
 
-По умолчанию ограничение FPS действует только при выключенном VSync. Тестовый запуск `-ddoptimizer-trial` включает освобождение CPU-копии видеоминиатюр и ресурсов пула Unity VideoPlayer, создание миниатюр с исходным размером RenderTexture, ленивую генерацию и освобождение миниатюр невидимых строк каталога, отложенное обновление layout. Автономный `Measure-DDOptimizer.cmd` запускает A1/B с одинаковой синтетической нагрузкой в выделенном профиле. Нужны работающий Steam и подготовленный тестовый профиль, чей SID задан в `DDOPTIMIZER_ISOLATED_SID`. При отсутствии изоляции CMD сохраняет диагностический ZIP до установки и запуска редактора. Настройки находятся в `BepInEx/config/org.ddoptimizer.core.cfg`.
+[План и checkpoints](docs/DEVELOPMENT_PLAN_RU.md), [карта R1](docs/research/R1_ARCHITECTURE_RU.md), [протокол эталона](docs/REFERENCE_BENCHMARK_RU.md), [аудит](docs/AUDIT_0.2.0_RU.md). Старые тестовые пакеты не являются пользовательским релизом. Не запускать isolated import на обычном профиле и не повторять P4 без нового задания.
 
-- [Аудит и фактически выполненные проверки](docs/AUDIT_0.2.0_RU.md)
-- [Приёмка на Windows и проверка отката](docs/VALIDATION_0.2.0_RU.md)
-- [Протокол измерения производительности](tools/benchmark/README_RU.txt)
-- [Локальная карта методов и зависимостей](tools/source-collector/README_RU.txt)
+Воспроизведение измеренного runtime: checkout точного измеренного коммита, на соответствующей Windows x64 Steam-установке выполнить scripts/Build.ps1 -VerifyReproducible с закреплёнными архивами зависимостей из scripts/Dependencies.psd1, сверить SHA256 DLL и все входные hashes с исходным build.json. Оригинальные DLL игры не входят в пакет.

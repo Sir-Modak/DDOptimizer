@@ -1,0 +1,153 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$RunDirectory,[Parameter(Mandatory)][string]$PackageDirectory)
+$ErrorActionPreference='Stop'
+. (Join-Path $PSScriptRoot '../scripts/Deployment.ps1')
+. (Join-Path $PSScriptRoot '../scripts/UserPreset.ps1')
+Assert-DDWindows
+$repo=Split-Path -Parent $PSScriptRoot
+$measured='5c7a43f83cd0333e4062da8c25cb8f9c078a7020'
+$outer='2AE31C5AFB1BFE6E4BE36B9C984B61B4A0FDE98109B347688C742AF2A9C3BAE1'
+$inner='D8939131F706BD6253C5AE0B32B590BCEC3F421376DCE94D2DFBF1458AFE7178'
+$adapterHash='7466C72C5AA4DCAD2DB9C598EBFECE81CA40E68A8B05E326BA9CC1F01E9C314E'
+$tag='p4-measured-2026-12-05'
+$archiveBranch='archive/p4-measured-5c7a43f'
+$token=$env:DD_P5_TOKEN
+if ([string]::IsNullOrWhiteSpace($token) -or $env:GITHUB_REPOSITORY -cne 'Sir-Modak/DDOptimizer') {throw 'p5-authorization'}
+if ((Test-Path -LiteralPath $RunDirectory) -or (Test-Path -LiteralPath $PackageDirectory)) {throw 'p5-output-exists'}
+[void][IO.Directory]::CreateDirectory($RunDirectory)
+[void][IO.Directory]::CreateDirectory($PackageDirectory)
+$report=[ordered]@{Schema=1;Stage='baseline';Status='failed';BaselineCommit=$measured;ArchiveSHA256=$outer;ResultSHA256=$inner;PluginSHA256=$script:DDPresetPlugin;AdapterSHA256=$adapterHash;BaselineArchived=$false;Offline='not-run';Ordinary='not-run';UserCandidate='not-built';RuntimeRebuilt=$false;AdapterRebuilt=$false}
+$headers=@{Authorization='Bearer '+$token;Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}
+$api='https://api.github.com/repos/Sir-Modak/DDOptimizer'
+$ProgressPreference='SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
+function Get-P5Api([string]$Path) {Invoke-RestMethod -Uri ($api+$Path) -Headers $headers -Method Get -TimeoutSec 30}
+function Post-P5Api([string]$Path,$Body) {Invoke-RestMethod -Uri ($api+$Path) -Headers $headers -Method Post -ContentType 'application/json' -Body ($Body|ConvertTo-Json -Depth 10 -Compress) -TimeoutSec 45}
+function Get-P5Ref([string]$Path) {
+    try {Get-P5Api $Path} catch {
+        if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 404) {return $null}
+        throw
+    }
+}
+try {
+    if ((Get-P5Api '').private -ne $true) {throw 'p5-private-repository-required'}
+    $zip=Join-Path $RunDirectory 'measured-p4.zip'
+    Invoke-WebRequest -UseBasicParsing -Uri ($api+'/actions/artifacts/15897816440/zip') -Headers $headers -OutFile $zip -TimeoutSec 60
+    if ((Get-DDHash $zip) -cne $outer) {throw 'p5-baseline-outer-hash'}
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $baseline=Join-Path $RunDirectory 'baseline'
+    # Exact artifact checksum already verified, only the previously audited package.
+    [IO.Compression.ZipFile]::ExtractToDirectory($zip,$baseline)
+    if ((Get-DDHash (Join-Path $baseline 'build/DDOptimizer.dll')) -cne $script:DDPresetPlugin -or
+        (Get-DDHash (Join-Path $baseline 'tools/benchmark/DDScenario.dll')) -cne $adapterHash -or
+        (Get-DDHash (Join-Path $baseline 'windows-trial-results.zip')) -cne $inner) {throw 'p5-baseline-payload-hash'}
+    $proof=Get-Content -LiteralPath (Join-Path $baseline 'build/build.json') -Raw|ConvertFrom-Json
+    $scenario=Get-Content -LiteralPath (Join-Path $baseline 'tools/benchmark/scenario.json') -Raw|ConvertFrom-Json
+    if ($proof.PluginSHA256 -cne $script:DDPresetPlugin -or $scenario.ScenarioSHA256 -cne $adapterHash -or $proof.GameSHA256 -cne $script:DDDependencies.GameHash -or $proof.SteamBuildId -ne $script:DDDependencies.BuildId) {throw 'p5-baseline-receipt'}
+    $nested=[IO.Compression.ZipFile]::OpenRead((Join-Path $baseline 'windows-trial-results.zip'))
+    try {
+        $reader=[IO.StreamReader]::new($nested.GetEntry('comparison.json').Open())
+        try {$comparison=$reader.ReadToEnd()|ConvertFrom-Json}finally{$reader.Dispose()}
+        if ($comparison.ValidWindows -ne 2 -or $comparison.RollbackAndSourceVerified -ne $true -or $comparison.ComparabilityStatus -ne 'partially-matched') {throw 'p5-baseline-comparison-receipt'}
+    }finally{$nested.Dispose()}
+    # Separate immutable source tag and archival branch; never force/update existing refs.
+    $report.Stage='archive'
+    $sourceRef=Get-P5Ref ('/git/ref/tags/'+$tag)
+    if (-not $sourceRef) {$sourceRef=Post-P5Api '/git/refs' @{ref='refs/tags/'+$tag;sha=$measured}}
+    if ($sourceRef.object.sha -cne $measured -or $sourceRef.object.type -cne 'commit') {throw 'p5-baseline-tag-conflict'}
+    $archiveRef=Get-P5Ref ('/git/ref/heads/'+$archiveBranch)
+    $blob=Post-P5Api '/git/blobs' @{encoding='base64';content=[Convert]::ToBase64String([IO.File]::ReadAllBytes($zip))}
+    if (-not $archiveRef) {
+        $source=Get-P5Api ('/git/commits/'+$measured)
+        $tree=Post-P5Api '/git/trees' @{base_tree=$source.tree.sha;tree=@(@{path='baseline/P4-measured.zip';mode='100644';type='blob';sha=$blob.sha})}
+        $commit=Post-P5Api '/git/commits' @{message='Archive exact measured P4 package and raw evidence';tree=$tree.sha;parents=@($measured)}
+        $archiveRef=Post-P5Api '/git/refs' @{ref='refs/heads/'+$archiveBranch;sha=$commit.sha}
+    }
+    $archiveCommit=Get-P5Api ('/git/commits/'+$archiveRef.object.sha)
+    if (@($archiveCommit.parents).Count -ne 1 -or $archiveCommit.parents[0].sha -cne $measured) {throw 'p5-baseline-archive-parent'}
+    $stored=Get-P5Api ('/contents/baseline/P4-measured.zip?ref='+$archiveRef.object.sha)
+    if ($stored.sha -cne $blob.sha -or $stored.encoding -ne 'base64') {throw 'p5-baseline-archive-blob'}
+    $verified=Join-Path $RunDirectory 'archived-verified.zip'
+    [IO.File]::WriteAllBytes($verified,[Convert]::FromBase64String($stored.content))
+    if ((Get-DDHash $verified) -cne $outer) {throw 'p5-baseline-archive-verification'}
+    $report.BaselineArchived=$true
+    $report.Tag=$tag
+    $report.ArchiveCommit=$archiveRef.object.sha
+    Write-Output ('PASS P4 archive: '+$report.ArchiveCommit)
+    # Token no longer needed; never pass it to the editor or candidate installer.
+    $env:DD_P5_TOKEN=$null;$token=$null;$headers=$null
+    $report.Stage='offline'
+    $installation=Find-DDInstallation
+    $loaderArea=Join-Path $RunDirectory 'loader-area'
+    [void][IO.Directory]::CreateDirectory($loaderArea)
+    $loader=Expand-DDLoader $loaderArea
+    $core=Join-Path $loader 'BepInEx/core'
+    $managed=Join-Path $installation.Root $script:DDManaged
+    & (Join-Path $PSScriptRoot 'Test-UserPreset.ps1') -Work $RunDirectory -Core $core -Managed $managed -Baseline $baseline
+    $report.Offline='passed'
+    $report.Stage='package'
+    $user=Join-Path $RunDirectory 'user'
+    [void][IO.Directory]::CreateDirectory($user)
+    $userFiles=@('Uninstall-DDOptimizer.cmd','Restore-Previous-Config.cmd','scripts/Common.ps1','scripts/Deployment.ps1','scripts/Dependencies.psd1','scripts/LoaderFiles.json','scripts/Uninstall.ps1','scripts/UserPreset.ps1','scripts/Test-PresetParser.ps1','scripts/Install-UserPreset.ps1','scripts/Restore-UserPreset.ps1')
+    foreach($rel in $userFiles){
+        $dest=Join-Path $user $rel
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $dest))
+        [IO.File]::Copy((Join-Path $repo $rel),$dest,$false)
+    }
+    [IO.File]::Copy((Join-Path $repo 'Install-UserPreset-DDOptimizer.cmd'),(Join-Path $user 'Install-DDOptimizer.cmd'),$false)
+    [void][IO.Directory]::CreateDirectory((Join-Path $user 'build'))
+    foreach($name in @('build.json','DDOptimizer.dll')){[IO.File]::Copy((Join-Path $baseline ('build/'+$name)),(Join-Path $user ('build/'+$name)),$false)}
+    [IO.File]::Copy((Join-Path $repo 'docs/USER_PRESET_RU.md'),(Join-Path $user 'README.txt'),$false)
+    $userPreset=Convert-DDPresetBytes ([byte[]]@()) $false
+    $report.UserPresetSHA256=Get-DDPresetHash $userPreset
+    $receipt=[ordered]@{Status='experimental-user-candidate';MeasuredBaseline=$measured;RuntimeSHA256=$script:DDPresetPlugin;PresetSHA256=$report.UserPresetSHA256;MinimumEdge=512;MeasuredEdge='unverified';Diagnostics=$false;MaxFPS=0;OverrideVSync=$false;ExternalImport='not-tested';FullAcceptance=$false}
+    $receipt|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $user 'preset.json') -Encoding UTF8
+    $userZip=Join-Path $PackageDirectory 'DDOptimizer-0.2.0-P5.0-user.zip'
+    [IO.Compression.ZipFile]::CreateFromDirectory($user,$userZip)
+    $report.UserZipSHA256=Get-DDHash $userZip
+    $report.UserCandidate='built'
+    # Existing QA package with exact archived adapter and runtime; update only orchestration.
+    $qa=Join-Path $RunDirectory 'qa'
+    [IO.Compression.ZipFile]::ExtractToDirectory($zip,$qa)
+    foreach($rel in @('scripts/Measure.ps1','scripts/UserPreset.ps1','scripts/Test-PresetParser.ps1')){
+        [IO.File]::Copy((Join-Path $repo $rel),(Join-Path $qa $rel),$true)
+    }
+    $report.Stage='ordinary'
+    $results=Join-Path $RunDirectory 'trial'
+    $ordinaryFailed=$false
+    try { & (Join-Path $qa 'scripts/Measure.ps1') -ResultsDirectory $results -BepInExZip (Join-Path $loaderArea $script:DDDependencies.BepInExName) -UserPresetSmoke *> $null }
+    catch {$ordinaryFailed=$true}
+    $artifacts=@(Get-ChildItem -LiteralPath $results -File -Filter 'results-*.zip' -ErrorAction SilentlyContinue)
+    if ($artifacts.Count -ne 1) {throw 'p5-ordinary-evidence-missing'}
+    $dest=Join-Path $PackageDirectory 'ordinary-mode-results.zip'
+    [IO.File]::Copy($artifacts[0].FullName,$dest,$false)
+    $report.OrdinaryZipSHA256=Get-DDHash $dest
+    $res=[IO.Compression.ZipFile]::OpenRead($dest)
+    try{
+        $reader=[IO.StreamReader]::new($res.GetEntry('comparison.json').Open())
+        try{$c=$reader.ReadToEnd()|ConvertFrom-Json}finally{$reader.Dispose()}
+        $reader=[IO.StreamReader]::new($res.GetEntry('execution.json').Open())
+        try{$e=$reader.ReadToEnd()|ConvertFrom-Json}finally{$reader.Dispose()}
+    }finally{$res.Dispose()}
+    $report.Ordinary=$e.Status
+    $report.FailureStage=$e.FailureStage
+    $report.PresetRollbackVerified=$c.PresetRollbackVerified
+    $report.InstallationRollbackVerified=$c.InstallationRollbackVerified
+    $report.SourceVerified=$c.SourceVerified
+    $report.OrdinaryIssues=$c.Issues
+    if ($ordinaryFailed -or $c.Status -ne 'user-preset-passed' -or -not $c.OrdinaryArgumentsVerified -or -not $c.PresetRollbackVerified -or -not $c.InstallationRollbackVerified -or -not $c.SourceVerified) {throw 'p5-ordinary-not-passed'}
+    $report.Status='candidate-verified'
+    $report.Stage='complete'
+    Write-Output 'PASS P5.0 ordinary config activation and rollback; performance not remeasured.'
+} catch {
+    $report.Reason=if($_.Exception.Message -cmatch '^[-A-Za-z0-9]{3,150}$'){$_.Exception.Message}else{$_.Exception.GetType().Name}
+    if ($report.UserCandidate -eq 'built') {
+        # A failed practical test is evidence, not a distributable verified candidate.
+        $report.UserCandidate='built-not-accepted'
+    }
+    Write-Output ('P5 failure stage: '+$report.Stage+'; '+$report.Reason)
+    throw 'p5-validation-failed'
+} finally {
+    $env:DD_P5_TOKEN=$null
+    $report|ConvertTo-Json -Depth 7|Set-Content -LiteralPath (Join-Path $PackageDirectory 'p5-receipt.json') -Encoding UTF8
+}
