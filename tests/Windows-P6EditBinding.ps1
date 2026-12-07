@@ -28,7 +28,7 @@ try{
             foreach($f in $t.Fields){$f.FullName}
         })
         foreach($t in $types){
-            $isProp=$t.FullName -match '^DynamicDungeons\.Props\.(?:PropSprite|Prop)(?:/|$)'
+            $isProp=$t.FullName -match '^DynamicDungeons\.Props\.(?:PropSprite|Prop(?:`1)?)(?:/|$)'
             $isLoaded=$t.FullName -match '^DynamicDungeons\.FileHandling\.LoadedFiles\.LoadedSprite(?:/|$)'
             $isStory=$t.FullName -match '^DynamicDungeons\.Stories\.Story(?:/|$)'
             $isLoader=$t.FullName -match '^DynamicDungeons\.FileHandling\.OpenFileHandler(?:/|$)'
@@ -36,12 +36,12 @@ try{
             foreach($m in $t.Methods){
                 if(-not $m.HasBody){continue}
                 $refs=@($m.Body.Instructions|Where-Object {$_.Operand -is [Mono.Cecil.MethodReference] -or $_.Operand -is [Mono.Cecil.FieldReference]}|ForEach-Object {$_.Operand.FullName})
-                $relevant=($isProp -and ($m.Name -match 'MainAsset|Sprite|LoadAsset|FromDataClass|ToDataClass|Initialize|Dispose|Destroy' -or @($refs|Where-Object {$_ -match 'LoadedSprite|::get_MainAsset|::set_Sprite'}).Count)) -or
+                $relevant=($isProp -and ($m.Name -match 'MainAsset|Sprite|LoadAsset|FromDataClass|ToDataClass|Initialize|Dispose|Destroy|Asset|Loaded' -or @($refs|Where-Object {$_ -match 'LoadedSprite|::get_MainAsset|::set_Sprite'}).Count)) -or
                     ($isStory -and ($m.Name -match 'FromDataClass|GetProps|LoadProp' -or @($refs|Where-Object {$_ -match 'Prop::LoadAsset|PropSprite::|Prop::FromDataClass'}).Count)) -or
                     ($isLoader -and ($m.Name -match '^(Load|HandleSpriteLoading|CreateOrUpdateLoadedSprite)$|<HandleSpriteLoading>|<Load>b__')) -or
                     ($isLoaded -and $m.Name -match 'ctor|CreateProp|Refresh|Content|Sprite')
                 if(-not $relevant){continue}
-                if($r.Methods.Count -ge 60 -or $m.Body.Instructions.Count -gt 1000){continue}
+                if($r.Methods.Count -ge 100 -or $m.Body.Instructions.Count -gt 1000){continue}
                 $flow=@(foreach($op in $m.Body.Instructions){
                     $value=$null
                     if($op.Operand -is [Mono.Cecil.MemberReference]){$value=$op.Operand.FullName}
@@ -55,7 +55,7 @@ try{
                 $r.Methods+=@(@{Method=$m.FullName;Flow=$flow})
             }
         }
-        if(-not @($r.Methods|Where-Object Method -match 'PropSprite::get_MainAsset').Count){throw 'binding-getter-unavailable'}
+        if(-not @($r.Methods|Where-Object Method -match 'Prop(?:`1)?::get_MainAsset').Count){throw 'binding-getter-unavailable'}
     }finally{$assembly.Dispose()}
     if((Get-DDHash $archive) -cne $r.ArchiveSHA256 -or (Get-DDHash $i.Assembly) -cne $r.GameSHA256){throw 'binding-input-changed'}
     $r.Status='native-binding-inspected'
