@@ -92,7 +92,7 @@ try{
             $receipt.OwnedPid=$ownedPid;$receipt.Exited=$observation.Exited
             $ev=if($ownedPid){Get-DDOwnedMonitor $ownedPid $launch $pluginHash}else{$null}
             $receipt.Monitor=Test-DDMonitorObservation $ev $true
-            if($receipt.Monitor.Status -eq 'valid' -and $receipt.Exited -and $observation.ExitCode -eq 0){$receipt.Status='startup-monitor-passed'}
+            if($receipt.Monitor.Status -eq 'valid' -and $receipt.Exited -and $observation.ExitCode -eq 0 -and -not $observation.ForeignObserved -and -not $observation.IdentityUnknown){$receipt.Status='startup-monitor-passed'}
         }catch{$receipt.FinalEvidence='unavailable'}finally{if($observation.Handle){$observation.Handle.Dispose()}}
     }
     $receipt|ConvertTo-Json -Depth 9|Set-Content -LiteralPath (Join-Path $PackageDirectory 'startup-receipt.json') -Encoding UTF8
@@ -100,4 +100,7 @@ try{
     & (Join-Path $PSScriptRoot 'Windows-MonitorObserve.ps1') -RunDirectory $RunDirectory -PackageDirectory $PackageDirectory
 }
 
-# Owner explicitly authorized this startup/observation/normal close test.
+# Owner consent received 2026-12-07 in developer chat: «Разрешаю сейчас и впредь.»
+# Scope: this installed-editor Steam startup, bounded observation, normal close
+# of the proven owned process only. No consent to imports, adapters or profile changes.
+# Retain the active-editor and ownership guards; this record is not a launch trigger.
