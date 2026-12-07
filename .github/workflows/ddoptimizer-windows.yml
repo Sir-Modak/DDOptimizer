@@ -218,6 +218,7 @@ jobs:
             if ('${{ contains(github.event.head_commit.message, '[p6-close-prepare]') }}' -eq 'true') { $testScript='tests/Windows-P6ClosePrepare.ps1' }
             if ('${{ contains(github.event.head_commit.message, '[p6-reference-authorized]') }}' -eq 'true') { $testScript='tests/Windows-P6Reference.ps1' }
             if ('${{ contains(github.event.head_commit.message, '[p6-edit-authorized]') }}' -eq 'true') { $testScript='tests/Windows-P6Edit.ps1' }
+            if ('${{ contains(github.event.head_commit.message, '[p6-binding-native]') }}' -eq 'true') { $testScript='tests/Windows-P6EditBinding.ps1' }
             & (Join-Path $checkout $testScript) -RunDirectory (Join-Path $env:RUNNER_TEMP $env:DD_QA_CHECKOUT) -PackageDirectory (Join-Path $env:GITHUB_WORKSPACE ($env:DD_QA_CHECKOUT + '-package'))
           } catch { throw 'P5 validation failed; see receipt.' }
       - name: Publish P5 user candidate and separate evidence
