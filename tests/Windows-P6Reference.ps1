@@ -242,7 +242,7 @@ try{
     $r.Status='observed'
 }catch{
     $msg=$_.Exception.Message
-    $r.Reason=if($msg -cmatch '^reference-[a-z0-9-]{2,100}$'){$msg}else{$_.Exception.GetType().Name}
+    $r.Reason=if($msg -cmatch '^reference-[a-z0-9-]{2,100}$'){$msg}elseif($msg -cmatch '^Compilation failed\. Compiler diagnostics: (?:CS\d{4}(?:, )?)*$'){$msg}else{$_.Exception.GetType().Name}
     $r.Issues+=@('scenario-exception')
 }finally{
     $env:DD_P5_TOKEN=$null

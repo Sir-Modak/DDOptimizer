@@ -1075,7 +1075,7 @@ internal sealed partial class EditorScenario
         if (!OwnsCampaign(storage)) throw new InvalidOperationException("edit-foreign");
         foreach (var state in states)
         {
-            foreach (var frame in Wait("edit-bound-prop", () => Find<Prop>().Any(p => p.PropId==state.Id && p.MainAsset!=null), 60f))
+            foreach (var frame in Wait("edit-bound-prop", () => Find<Prop>().Any(candidate => candidate.PropId==state.Id && candidate.MainAsset!=null), 60f))
                 yield return frame;
             var p=Find<Prop>().Single(x=>x.PropId==state.Id);
             VerifyReferenceContent(p,state.Asset,"edit");
