@@ -1100,8 +1100,11 @@ internal sealed partial class EditorScenario
             int bound=candidates.Count(x=>x.MainAsset!=null&&!string.IsNullOrEmpty(x.MainAsset.Path));
             int sprites=candidates.Count(x=>x is PropSprite sp&&sp.Sprite!=null&&sp.Sprite.texture!=null);
             int matching=candidates.Count(x=>SameAsset(x.MainAsset,st.Asset));
+            int missing=candidates.Count(x=>x is PropSprite sp&&sp.IsMissingAsset);
+            int dimensions=candidates.Count(x=>x is PropSprite sp&&sp.Sprite!=null&&
+                Mathf.Abs(sp.Sprite.rect.width-st.Asset.Width)<.1f&&Mathf.Abs(sp.Sprite.rect.height-st.Asset.Height)<.1f);
             Write("edit-live-"+phase+"-"+EditLabel(st),FormattableString.Invariant(
-                $"expected {st.Id} native {candidates.Length} active {active.Count(x=>x.PropId==st.Id)} all {all.Count(x=>x.PropId==st.Id)} bound {bound} sprite {sprites} original-path {matching} other-same-asset {native.Count(x=>x.PropId!=st.Id&&SameAsset(x.MainAsset,st.Asset))}"));
+                $"expected {st.Id} native {candidates.Length} active {active.Count(x=>x.PropId==st.Id)} all {all.Count(x=>x.PropId==st.Id)} bound {bound} sprite {sprites} missing {missing} source-dimensions {dimensions} original-path {matching} other-same-asset {native.Count(x=>x.PropId!=st.Id&&SameAsset(x.MainAsset,st.Asset))}"));
         }
         Write("edit-native-ids-"+phase,string.Join(" ",native.Select(x=>x.PropId).OrderBy(x=>x)));
     }
@@ -1210,7 +1213,7 @@ internal sealed partial class EditorScenario
         return result;
     }
 
-    private IEnumerable EditRender(SaveFileStorage storage, EditPropState[] states)
+    private IEnumerable EditRender(SaveFileStorage storage, EditPropState[] states,string phase="")
     {
         if(!OwnsCampaign(storage))throw new InvalidOperationException("edit-render-foreign");
         var cam=Camera.main;
@@ -1227,7 +1230,7 @@ internal sealed partial class EditorScenario
         try{
             foreach(var frame in Wait("edit-reopen-render",()=>frames.Count>=3&&(view=SmokeView(cam,props))!=null,12f))yield return frame;
         }finally{Camera.onPostRender-=callback;UnityEngine.Rendering.RenderPipelineManager.endCameraRendering-=srp;}
-        Write("edit-render",FormattableString.Invariant($"{frames.Count} {props.Length} {view}"));
+        Write("edit-render"+(phase==""?"":"-"+phase),FormattableString.Invariant($"{frames.Count} {props.Length} {view}"));
     }
 
     private static GridData EditReadGrid(object manager)
@@ -1283,6 +1286,114 @@ internal sealed partial class EditorScenario
                 Write("edit-grid-pixels",GridPixels(off,on,frames.Width,frames.Height,rect,Vector4.zero));
             }
         }finally{if(OwnsCampaign(storage))EditApplyGrid(manager,original);}
+    }
+
+
+    private EditPropState ProbeState(ReferenceAsset asset,int id,Vector3 position,Vector3 size)
+        =>new EditPropState{Id=id,Asset=asset,Position=position,Size=size};
+
+    private IEnumerator RunP6EditProbe()
+    {
+        bool old=Application.runInBackground;
+        Application.runInBackground=true;
+        try{
+            var plan=ReadReferencePlan();
+            var states=new[]{
+                ProbeState(plan.Single(x=>x.Id=="static-background"),11,new Vector3(0,0,0),new Vector3(142.22220f,80,1)),
+                ProbeState(plan.Single(x=>x.Id=="ship"),12,new Vector3(-54.04445f,0,-.001f),new Vector3(22.75556f,52.33778f,.4f)),
+                ProbeState(plan.Single(x=>x.Id=="leviathan"),13,new Vector3(54.04445f,0,-.002f),new Vector3(22.75556f,33.17110f,.4f)),
+                ProbeState(plan.Single(x=>x.Id=="leviathan"),17,new Vector3(0,-5.59985f,-.003f),new Vector3(19.04643f,27.76425f,.12f))
+            };
+            const string hash="8E0FA21C9DF35007811AA9458FA994202D83409E6101F19C7EBFAD06C5020A97";
+            var immutable=Path.Combine(root,"probe-source.ddstory");
+            if(HashFile(immutable)!=hash||HashFile(CampaignPath)!=hash)throw new InvalidOperationException("probe-archive-hash");
+            // Compare the exact existing control switch (observer still enabled),
+            // not a reinstalled or modified production DLL.
+            bool control=Environment.GetCommandLineArgs().Contains("-ddoptimizer-control");
+            var owners=HarmonyLib.Harmony.GetAllPatchedMethods().SelectMany(m=>HarmonyLib.Harmony.GetPatchInfo(m).Owners).Distinct().ToArray();
+            int hooks=owners.Count(x=>x=="org.ddoptimizer.core"||x=="org.ddoptimizer.core.lazy"||x=="org.ddoptimizer.core.layout");
+            bool observer=owners.Contains("org.ddoptimizer.core.imports");
+            Write("probe-mode",FormattableString.Invariant($"{(control?1:0)} {hooks} {(observer?1:0)}"));
+            if(control?hooks!=0:hooks!=3)throw new InvalidOperationException("probe-patch-identity");
+            foreach(var frame in Wait("probe-storage",()=>Find<SaveFileStorage>().Length==1,90f))yield return frame;
+            var storage=Find<SaveFileStorage>().Single();
+            if(storage.IsSaveFileOpen||Find<StoryMainUI>().Length!=0)throw new InvalidOperationException("probe-foreign");
+            Dictionary<int,EditSerializedState> serialized=null;
+            string expectedGrid="QuadThick 11.33716 0.00000 0.00000 1.000 1.000 1.000 1.000 0";
+            foreach(string phase in new[]{"cold","warm"}){
+                stage="probe-open-"+phase;
+                if(storage.IsSaveFileOpen||HashFile(CampaignPath)!=hash)throw new InvalidOperationException("probe-owned-source");
+                storage.OpenSaveFile(CampaignPath,null,null);
+                foreach(var frame in ReferenceHeader(storage,1))yield return frame;
+                if(!OwnsCampaign(storage))throw new InvalidOperationException("probe-foreign");
+                var story=Find<Story>().Single();
+                var saved=storage.LoadStoryData(story.UID);
+                if(saved==null||saved.UID!=story.UID)throw new InvalidOperationException("probe-uid");
+                serialized=EditStored(saved,states,phase,serialized);
+                // All four resources are checked even if one fails; preserve
+                // exact failure stage and the native missing-resource indicator.
+                bool bound=true;
+                var checks=EditCheckProps(storage,states,phase).GetEnumerator();
+                try{
+                    while(true){
+                        bool more;
+                        try{more=checks.MoveNext();}
+                        catch(Exception ex){Write("probe-"+phase+"-error",stage+"-"+ex.GetType().Name);bound=false;break;}
+                        if(!more)break;
+                        yield return checks.Current;
+                    }
+                }finally{(checks as IDisposable)?.Dispose();}
+                Write("probe-"+phase+"-binding",bound?"passed":"failed");
+                if(bound){
+                    var render=EditRender(storage,states,phase).GetEnumerator();
+                    bool rendered=true;
+                    try{
+                        while(true){
+                            bool more;
+                            try{more=render.MoveNext();}
+                            catch(Exception ex){Write("probe-"+phase+"-render-error",ex.GetType().Name);rendered=false;break;}
+                            if(!more)break;
+                            yield return render.Current;
+                        }
+                    }finally{(render as IDisposable)?.Dispose();}
+                    Write("probe-"+phase+"-render",rendered?"passed":"failed");
+                    if(phase=="warm"&&!control&&rendered){
+                        var manager=Find<DynamicDungeons.Grid.GridManager>().Single();
+                        var grid=EditReadGrid(manager);
+                        if(grid!=null){
+                            string stamp=EditGridStamp(grid);
+                            Write("probe-grid-stamp",stamp);
+                            if(stamp==expectedGrid){
+                                var added=EditNativeProps(story).Single(x=>x.PropId==17);
+                                var pixels=EditGridRender(storage,added).GetEnumerator();
+                                try{
+                                    while(true){
+                                        bool more;
+                                        try{more=pixels.MoveNext();}
+                                        catch(Exception ex){Write("edit-grid-error",ex.GetType().Name);break;}
+                                        if(!more)break;
+                                        yield return pixels.Current;
+                                    }
+                                }finally{(pixels as IDisposable)?.Dispose();}
+                            }
+                        }
+                    }
+                }
+                if(!OwnsCampaign(storage))throw new InvalidOperationException("probe-foreign");
+                foreach(var frame in ReturnReference(storage))yield return frame;
+                storage.CloseCurrentSaveFile(null,null);
+                if(storage.IsSaveFileOpen||!File.Exists(CampaignPath))throw new InvalidOperationException("probe-close");
+                if(phase=="cold"){
+                    // Native close can save the owned copy. Reset ONLY this
+                    // scratch file to the exact immutable archive, never profile.
+                    File.Copy(immutable,CampaignPath,true);
+                    if(HashFile(CampaignPath)!=hash)throw new InvalidOperationException("probe-reset-copy");
+                }
+            }
+            if(HashFile(immutable)!=hash)throw new InvalidOperationException("probe-source-changed");
+            Write("edit-ready","binding-comparison-complete");
+            while(true)yield return null;
+        }finally{Application.runInBackground=old;}
     }
 
     private IEnumerator RunP6Edit()

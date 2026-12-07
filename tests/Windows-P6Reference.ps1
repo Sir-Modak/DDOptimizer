@@ -1,5 +1,7 @@
 [CmdletBinding()]
-param([string]$RunDirectory,[string]$PackageDirectory,[switch]$Edit)
+param([string]$RunDirectory,[string]$PackageDirectory,[switch]$Edit,[switch]$BindingProbe,[switch]$Control,[string]$PreparedAdapter)
+if($Control -and -not $BindingProbe){throw 'reference-control-scope'}
+if($BindingProbe){$Edit=$true}
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '../scripts/Deployment.ps1')
 . (Join-Path $PSScriptRoot '../tools/benchmark/ReferencePlan.ps1')
@@ -15,6 +17,7 @@ $workloadHash='F0B0A8313DFD01DC29616C842C62F9175E4BC91470334CC28DA6A878A30DEE63'
 $r=[ordered]@{Schema=1;Status='blocked';Stage='preflight';Requested=$false;RuntimeSHA256=$pluginHash;AdapterSHA256=$adapterHash;RuntimeRebuilt=$false;AdapterRebuilt=$false;AdapterInstalled=$false;AdapterRemoved=$false;ProfileRollback='not-claimed';Scope='owned-reference-copy';ExternalImport='not-run';PixelAlpha='not-tested';Grid='not-tested';NewSaveReopen='not-tested';CloseOutcome='not-requested';Issues=@();Signals=[ordered]@{};ReferenceEvidence=@()}
 $arm=$null;$adapter=$null;$job=$null;$observation=$null;$launch=$null;$ownedPid=0;$adapterInstalled=$false;$root=$null;$dataRoot=$null;$idle=$null;$request=[ordered]@{Status='not-requested';Returned=$false}
 if($Edit){$r.Scope='owned-reference-edit';$r.ExternalImport='not-tested-shared-write-set';$r.RegisteredDrag='not-tested';$r.Transform='not-tested'}
+if($BindingProbe){$r.Scope='preserved-archive-binding';$r.Control=[bool]$Control;$r.RegisteredDrag='previously-accepted';$r.Transform='previously-accepted'}
 $cleanupSafe=$false;$scopeHealthy=$false;$cfgHash=$null;$sourceStory=$null
 function Assert-ReferenceRecoveryClear {
     Assert-DDDirectoryTree $dataRoot
@@ -41,20 +44,22 @@ function Test-OwnedCommand {
     $p=$observation.Handle
     try{
         $cmd=(Get-CimInstance Win32_Process -Filter ('ProcessId='+$p.Id) -OperationTimeoutSec 5 -ErrorAction Stop).CommandLine
-        return (-not $p.HasExited -and $p.Path -eq $installation.Exe -and $p.SessionId -eq $session -and
+        $hasControl=$cmd -match '(?i)-ddoptimizer-control(?=[\s"]|$)'
+        return ($hasControl -eq [bool]$Control -and -not $p.HasExited -and $p.Path -eq $installation.Exe -and $p.SessionId -eq $session -and
             $p.StartTime.ToUniversalTime() -ge $launch -and $cmd -match ('(?:^|\s)-ddoptimizer-scenario\s+["]?'+$token+'(?:["\s]|$)') -and
-            $cmd -notmatch '(?i)-ddoptimizer-(?:trial|control|no-[a-z-]+)(?=[\s"]|$)')
+            $cmd -notmatch '(?i)-ddoptimizer-(?:trial|no-[a-z-]+)(?=[\s"]|$)')
     }catch{return $false}
 }
 function Read-ReferenceSignals {
     $names=@('startup-end','catalog-start','catalog-ready','scroll-away-1','offscreen-1','scroll-return-1','scroll-away-2','offscreen-2','scroll-return-2','catalog-end','static-ready','static-end','animated-transition-1','animated-verified-1','animated-ready','animated-end','static-transition-1','static-verified-1','animated-transition-2','animated-verified-2','static-transition-2','static-verified-2','recovery-ready','recovery-end','steady-ready','catalog-manifest','catalog-viewport','catalog-focus','catalog-scope','cycle-1','cycle-2','display','settings','focus-gate','smoke-manifest','error','error-stack')
     $names+=@(foreach($n in @('catalog','static','animated','recovery')){'smoke-render-'+$n;'smoke-view-'+$n;'p4-window-'+$n;'p4-fps-'+$n})
     if($Edit){$names=@('startup-end','error','error-stack','edit-drag','edit-before','edit-after','edit-geometry-initial','edit-story-saved','edit-campaign-saved','edit-archive-sha256','edit-reopened','edit-geometry-reopened','edit-grid-types','edit-grid-initial','edit-grid-reopened','edit-grid-pixels','edit-grid-error','edit-grid-config-error','edit-grid-persistence-error','edit-persisted','edit-ready')}
+    if($BindingProbe){$names+=@('probe-mode','probe-cold-binding','probe-warm-binding','probe-cold-error','probe-warm-error','probe-cold-render','probe-warm-render','probe-cold-render-error','probe-warm-render-error','probe-grid-stamp','edit-render-cold','edit-render-warm')}
     if($Edit){
         # Allow only fixed labels and numeric prop IDs; do not export raw archive,
         # paths, arbitrary filenames or Unity logs.
         $names+=@(Get-ChildItem -LiteralPath $arm -File -ErrorAction Stop|Where-Object {
-            $_.Name -cmatch '^edit-(?:(?:serialized-(?:before|saved|reopened)|verified-(?:before|reopened))-(?:ship|leviathan|static-background)-\d+|live-(?:before|reopened)-(?:ok|failed)(?:-(?:ship|leviathan|static-background)-\d+)?|native-ids-(?:before|reopened)-(?:ok|failed)|render)$'
+            $_.Name -cmatch '^edit-(?:(?:serialized-(?:before|saved|reopened|cold|warm)|verified-(?:before|reopened|cold|warm))-(?:ship|leviathan|static-background)-\d+|live-(?:before|reopened|cold|warm)-(?:ok|failed)(?:-(?:ship|leviathan|static-background)-\d+)?|native-ids-(?:before|reopened|cold|warm)-(?:ok|failed)|render)$'
         }|Select-Object -ExpandProperty Name)
     }
     foreach($name in $names){
@@ -119,11 +124,16 @@ try{
     # a duplicate signal. Recompile only the existing test adapter with that
     # one-line fix; the installed runtime is never built or replaced.
     $env:DD_P5_TOKEN=$null
-    $sourceAdapter=Join-Path $RunDirectory 'DDScenario.dll'
-    & (Join-Path $repo 'scripts/Build.ps1') -GameRoot $root -ScenarioOnly -ScenarioOutput $sourceAdapter
+    if($PreparedAdapter){
+        if(-not $BindingProbe){throw 'reference-prepared-adapter-scope'}
+        $sourceAdapter=$PreparedAdapter
+    }else{
+        $sourceAdapter=Join-Path $RunDirectory 'DDScenario.dll'
+        & (Join-Path $repo 'scripts/Build.ps1') -GameRoot $root -ScenarioOnly -ScenarioOutput $sourceAdapter
+    }
     $adapterHash=Get-DDHash $sourceAdapter
     if($adapterHash -cnotmatch '^[A-F0-9]{64}$'){throw 'reference-adapter-hash'}
-    $r.AdapterSHA256=$adapterHash;$r.AdapterRebuilt=$true
+    $r.AdapterSHA256=$adapterHash;$r.AdapterRebuilt=(-not $PreparedAdapter)
     $session=(Get-Process -Id $PID).SessionId
     $clients=@(Get-Process -Name steam -ErrorAction SilentlyContinue|Where-Object SessionId -eq $session)
     try{
@@ -140,11 +150,22 @@ try{
     [void][IO.Directory]::CreateDirectory($arm)
     $r.LocalScratchId=Split-Path -Leaf $arm
     $copy=Join-Path $arm 'scenario.ddstory'
-    [IO.File]::Copy($sourceStory,$copy,$false)
-    if((Get-DDHash $copy) -cne $storyHash){throw 'reference-copy-hash'}
+    if($BindingProbe){
+        $preserved=Join-Path (Join-Path ([IO.Path]::GetTempPath()) 'ddoptimizer-ab-bab426d38e564e329f69b505b286ce64') 'saved-edit.ddstory'
+        $preservedHash='8E0FA21C9DF35007811AA9458FA994202D83409E6101F19C7EBFAD06C5020A97'
+        Assert-DDDirectoryTree (Split-Path -Parent $preserved)
+        if((Get-DDHash $preserved) -cne $preservedHash){throw 'reference-preserved-archive-hash'}
+        [IO.File]::Copy($preserved,$copy,$false)
+        [IO.File]::Copy($preserved,(Join-Path $arm 'probe-source.ddstory'),$false)
+        if((Get-DDHash $copy) -cne $preservedHash -or (Get-DDHash (Join-Path $arm 'probe-source.ddstory')) -cne $preservedHash){throw 'reference-copy-hash'}
+        $r.PreservedSourceSHA256=$preservedHash
+    }else{
+        [IO.File]::Copy($sourceStory,$copy,$false)
+        if((Get-DDHash $copy) -cne $storyHash){throw 'reference-copy-hash'}
+    }
     [IO.File]::WriteAllLines((Join-Path $arm 'reference-plan'),[string[]]$reference.Lines,[Text.UTF8Encoding]::new($false))
     [IO.File]::WriteAllText((Join-Path $arm 'manifest-key'),[guid]::NewGuid().ToString('N')+[guid]::NewGuid().ToString('N'))
-    [IO.File]::WriteAllText((Join-Path $arm 'permit'),$(if($Edit){'p6-edit'}else{'reference-benchmark'}))
+    [IO.File]::WriteAllText((Join-Path $arm 'permit'),$(if($BindingProbe){'p6-edit-probe'}elseif($Edit){'p6-edit'}else{'reference-benchmark'}))
     # No benchmark or repeated scene workload in edit mode.
     if(-not $Edit){foreach($name in @('user-preset','smoke','performance')){[IO.File]::Open((Join-Path $arm $name),[IO.FileMode]::CreateNew).Dispose()}}
     $adapter=Get-DDSafePath $root 'BepInEx/plugins/DDScenario.dll'
@@ -185,7 +206,9 @@ try{
     $launch=[datetime]::UtcNow
     [IO.File]::WriteAllText((Join-Path $arm 'launch'),$launch.ToString('O'))
     $request.Status='requested';$r.Requested=$true;$r.Stage=if($Edit){'edit-workload'}else{'reference-workload'}
-    $launcher=Start-Process -FilePath $steam -ArgumentList @('-applaunch','1694430','-ddoptimizer-scenario',$token,'-logFile',('"'+(Join-Path $arm 'unity.log')+'"')) -PassThru
+    $launchArgs=@('-applaunch','1694430','-ddoptimizer-scenario',$token,'-logFile',('"'+(Join-Path $arm 'unity.log')+'"'))
+    if($Control){$launchArgs+=@('-ddoptimizer-control')}
+    $launcher=Start-Process -FilePath $steam -ArgumentList $launchArgs -PassThru
     try{$request.Returned=$true}finally{$launcher.Dispose()}
     # A single bounded content run; three original 60-second windows, plus
     # native loading, catalog cycles and switching. No new focus requirement.
@@ -197,7 +220,7 @@ try{
         if($observation.Handle){
             if(-not $ordinaryVerified){
                 if(-not(Test-OwnedCommand)){throw 'reference-ordinary-identity'}
-                $ordinaryVerified=$true;$ownedPid=$observation.Handle.Id;$r.OwnedPid=$ownedPid;$r.OrdinaryArgumentsVerified=$true
+                $ordinaryVerified=$true;$ownedPid=$observation.Handle.Id;$r.OwnedPid=$ownedPid;$r.OrdinaryArgumentsVerified=(-not $Control);$r.OwnedArgumentsVerified=$true
             }
         }elseif(-not $observation.CandidateObserved -and [datetime]::UtcNow -ge $launch.AddSeconds(60)){break}
         if(Test-Path -LiteralPath (Join-Path $arm 'error') -PathType Leaf){break}
@@ -216,7 +239,20 @@ try{
     $r.Stage=if($Edit){'evaluate-edit'}else{'evaluate-reference'}
     if(-not $ordinaryVerified -or $observation.ForeignObserved -or $observation.IdentityUnknown){$r.Issues+=@('identity-unverified')}
     if(-not $r.ScenarioComplete -or $r.Signals.Contains('error')){$r.Issues+=@('native-scenario-incomplete')}
-    if($Edit){
+    if($BindingProbe){
+        $expectedMode=if($Control){'^1 0 [01]$'}else{'^0 3 0$'}
+        $r.ModeVerified=$r.Signals['probe-mode'] -cmatch $expectedMode
+        if(-not $r.ModeVerified){$r.Issues+=@('probe-mode-unverified')}
+        $r.BindingCold=$r.Signals['probe-cold-binding'];$r.BindingWarm=$r.Signals['probe-warm-binding']
+        $r.RenderCold=$r.Signals['probe-cold-render'];$r.RenderWarm=$r.Signals['probe-warm-render']
+        if($r.BindingCold -ne 'passed' -or $r.BindingWarm -ne 'passed' -or $r.RenderCold -ne 'passed' -or $r.RenderWarm -ne 'passed'){$r.Issues+=@('probe-binding-or-render-failed')}
+        $r.NewSaveReopen=if($r.BindingCold -eq 'passed' -and $r.BindingWarm -eq 'passed' -and $r.RenderCold -eq 'passed' -and $r.RenderWarm -eq 'passed'){'preserved-archive-load-passed'}else{'not-confirmed'}
+        if(-not $Control){
+            $grid=$r.Signals['probe-grid-stamp'] -ceq 'QuadThick 11.33716 0.00000 0.00000 1.000 1.000 1.000 1.000 0'
+            $r.Grid=if($grid -and $r.Signals['edit-grid-pixels'] -cmatch '^\d+\.\d+ \d+ \d+$'){'pixels-and-persistence-passed'}elseif($grid){'persistence-passed-pixels-unverified'}else{'not-confirmed'}
+            if($r.Grid -ne 'pixels-and-persistence-passed'){$r.Issues+=@('edit-grid-pixels-unverified')}
+        }
+    }elseif($Edit){
         $r.RegisteredDrag=if($r.Signals['edit-drag'] -ceq 'native-catalog-registered-resource'){'passed'}else{'not-confirmed'}
         $r.Transform=if($r.Signals.Contains('edit-before') -and $r.Signals.Contains('edit-after') -and $r.Signals['edit-before'] -cne $r.Signals['edit-after']){'passed'}else{'not-confirmed'}
         $r.NewSaveReopen=if($r.Signals['edit-persisted'] -ceq 'ids-content-geometry-verified' -and
@@ -300,6 +336,7 @@ try{
             if($sourceStory){
                 $after=Read-DDReferencePlan $repo $installation
                 $r.ReferenceUnchanged=(Get-DDHash $sourceStory) -ceq $storyHash -and $after.ManifestSHA256 -ceq $workloadHash
+                if($BindingProbe){$r.PreservedSourceUnchanged=(Get-DDHash $preserved) -ceq $preservedHash;if(-not $r.PreservedSourceUnchanged){$r.Issues+=@('probe-source-changed')}}
             }
         }catch{$r.Issues+=@('postcheck-incomplete')}
     }
@@ -321,13 +358,13 @@ try{
             try{
                 $permit=Join-Path $arm 'permit'
                 $pi=Get-Item -LiteralPath $permit -Force -ErrorAction Stop
-                if(-not $pi.PSIsContainer -and -not($pi.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $pi.Length -eq 7 -and [IO.File]::ReadAllText($permit) -ceq 'p6-edit'){[IO.File]::Delete($permit);$r.PermitRevoked=$true}
+                if(-not $pi.PSIsContainer -and -not($pi.Attributes -band [IO.FileAttributes]::ReparsePoint) -and [IO.File]::ReadAllText($permit) -cin @('p6-edit','p6-edit-probe')){[IO.File]::Delete($permit);$r.PermitRevoked=$true}
             }catch{}
         }
         $r.CleanupDeferred=$true
         if($cleanupSafe -and ($scopeHealthy -or -not $r.Requested) -and $r.AdapterRemoved){
             try{
-                if($Edit -and $r.Requested -and $r.NewSaveReopen -ne 'passed'){
+                if($Edit -and -not $BindingProbe -and $r.Requested -and $r.NewSaveReopen -ne 'passed'){
                     $keep=Join-Path $arm 'saved-edit.ddstory'
                     if(Test-Path -LiteralPath $keep -PathType Leaf){
                         Assert-DDDirectoryTree $arm
@@ -348,8 +385,8 @@ try{
     if($r.Requested -and (-not $r.ConfigUnchanged -or -not $r.RuntimeUnchanged -or -not $r.ReferenceUnchanged)){$r.Issues+=@('source-or-installation-unverified')}
     $passed=if($Edit){'edit-workload-passed'}else{'reference-workload-passed'}
     if($r.Status -eq 'observed' -and -not $r.Issues.Count){$r.Status=$passed}elseif($r.Requested){$r.Status=if($Edit){'edit-workload-incomplete'}else{'reference-workload-incomplete'}}
-    $r|ConvertTo-Json -Depth 14|Set-Content -LiteralPath (Join-Path $PackageDirectory $(if($Edit){'edit-receipt.json'}else{'reference-receipt.json'})) -Encoding UTF8
+    $r|ConvertTo-Json -Depth 14|Set-Content -LiteralPath (Join-Path $PackageDirectory $(if($BindingProbe){if($Control){'binding-control.json'}else{'binding-optimized.json'}}elseif($Edit){'edit-receipt.json'}else{'reference-receipt.json'})) -Encoding UTF8
     # Existing read-only, bounded, sanitized JSONL collection; no raw Unity log.
-    & (Join-Path $PSScriptRoot 'Windows-MonitorObserve.ps1') -RunDirectory $RunDirectory -PackageDirectory $PackageDirectory
+    if(-not $BindingProbe){& (Join-Path $PSScriptRoot 'Windows-MonitorObserve.ps1') -RunDirectory $RunDirectory -PackageDirectory $PackageDirectory}
 }
 if($r.Status -cne $passed){throw 'reference-workload-incomplete'}

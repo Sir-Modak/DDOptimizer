@@ -44,8 +44,8 @@ internal sealed partial class EditorScenario : BaseUnityPlugin
         string permit = Path.Combine(root, "permit");
         if (!File.Exists(permit)) { root = null; return; }
         string mode = File.ReadAllText(permit);
-        if (mode != "catalog" && mode != "synthetic" && mode != "reference" && mode != "reference-benchmark" && mode != "external-import" && mode != "p6-idle" && mode != "p6-edit") { root = null; return; }
-        p6Edit = mode == "p6-edit";
+        if (mode != "catalog" && mode != "synthetic" && mode != "reference" && mode != "reference-benchmark" && mode != "external-import" && mode != "p6-idle" && mode != "p6-edit" && mode != "p6-edit-probe") { root = null; return; }
+        p6Edit = mode == "p6-edit" || mode == "p6-edit-probe";
         p6Idle = mode == "p6-idle";
         referenceMeasurement = mode == "reference-benchmark";
         if (referenceMeasurement) RecordFocus(Application.isFocused);
@@ -53,7 +53,7 @@ internal sealed partial class EditorScenario : BaseUnityPlugin
         // No campaign, scene, library, focus or optimizer control operations in this mode.
         if (p6Idle) return;
         p4Measure = referenceMeasurement && File.Exists(Path.Combine(root, "performance"));
-        scenario = p6Edit ? RunP6Edit() : mode == "reference" ? RunReference() : mode == "reference-benchmark" ? RunReferenceBenchmark() :
+        scenario = mode == "p6-edit-probe" ? RunP6EditProbe() : p6Edit ? RunP6Edit() : mode == "reference" ? RunReference() : mode == "reference-benchmark" ? RunReferenceBenchmark() :
             mode == "external-import" ? RunExternalImport() : mode == "catalog" ? RunCatalog() : RunSynthetic();
     }
 
