@@ -17,6 +17,7 @@ $receipt.CollectorCmd='passed-reused'
 $receipt.OptOutKeep='passed-reused'
 $receipt.FailedInstallRollback='passed-reused'
 $observations=[Collections.Generic.List[object]]::new()
+$fixtureRoot=$null
 function Get-DDCleanOutput([string]$Raw) {
     # Never export arbitrary output. Exact bounded whitelist of our codes,
     # PowerShell error identifiers, exception type and fixture-specific status.
@@ -100,7 +101,11 @@ try{
     if(@(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue).Count){
         $receipt.InstallerFixture='blocked-editor-active'
     }else{
-        $steam=Join-Path $RunDirectory 'fixture-steam'
+        # CLR LoadFrom returned FileNotFound after successful Get-FileHash of
+        # the same DLL in the long runner fixture, even with 197 dependencies.
+        # Keep the actual CMD package path unchanged; shorten only fixture root.
+        $fixtureRoot=New-DDWorkDirectory
+        $steam=Join-Path $fixtureRoot 'fixture-steam'
         $apps=Join-Path $steam 'steamapps';$game=Join-Path $apps 'common/DDOptimizer Monitor Fixture'
         $managed=Join-Path $game $script:DDManaged;[void][IO.Directory]::CreateDirectory($managed)
         [IO.File]::WriteAllText((Join-Path $apps 'appmanifest_1694430.acf'),('"AppState"'+[Environment]::NewLine+'{'+[Environment]::NewLine+'"appid" "1694430"'+[Environment]::NewLine+'"installdir" "DDOptimizer Monitor Fixture"'+[Environment]::NewLine+'"buildid" "26266074"'+[Environment]::NewLine+'}'))
@@ -117,6 +122,8 @@ try{
             [IO.File]::Copy($dll.FullName,(Join-Path $managed $dll.Name),$false)
         }
         $receipt.ManagedFixtureDllCount=$managedDlls.Count
+        $receipt.FixtureAssemblyPathLength=(Join-Path $managed 'UnityEngine.CoreModule.dll').Length
+        $receipt.PreviousFixtureAssemblyPathLength=(Join-Path $RunDirectory 'fixture-steam/steamapps/common/DDOptimizer Monitor Fixture/Dynamic Dungeons Editor_Data/Managed/UnityEngine.CoreModule.dll').Length
         $cfg=Get-DDSafePath $game $script:DDPresetRelative
         [void][IO.Directory]::CreateDirectory((Split-Path -Parent $cfg))
         $old=[Text.UTF8Encoding]::new($false).GetBytes(('[General]','Enabled = false','[SessionMonitor]','Enabled = false','# prior setting')-join [Environment]::NewLine)
@@ -124,6 +131,7 @@ try{
         $probe=[ordered]@{Label='fixture-managed-parser-probe';Status='unknown'}
         try{[void](Get-DDPresetNativeBytes (Convert-DDPresetBytes $old $false) (Join-Path $loader 'BepInEx/core') $managed $false);$probe.Status='passed'}catch{$probe.Status='failed';$probe.Error=Get-DDCleanOutput $_.Exception.Message}
         $observations.Add([pscustomobject]$probe)
+        if($probe.Status -ne 'passed'){throw 'monitor-short-fixture-parser-failed'}
         Push-Location $RunDirectory
         try{
             $prefix='""'+(Join-Path $user 'Install-DDOptimizer.cmd')+'" -GameRoot "'+$game+'" -BepInExZip "'+$loaderZip+'" -Choice '
@@ -209,6 +217,7 @@ try{
     throw 'monitor-validation-failed'
 }finally{
     $env:DD_P5_TOKEN=$null
+    if($fixtureRoot){Assert-DDDirectoryTree $fixtureRoot;Remove-Item -LiteralPath $fixtureRoot -Recurse -Force}
     ConvertTo-Json -InputObject $observations.ToArray() -Depth 8|Set-Content -LiteralPath (Join-Path $PackageDirectory 'installer-observations.json') -Encoding UTF8
     $receipt|ConvertTo-Json -Depth 9|Set-Content -LiteralPath (Join-Path $PackageDirectory 'monitor-receipt.json') -Encoding UTF8
 }
