@@ -13,6 +13,36 @@ $pluginHash='66B51AC54E8ABB3C0D5BFDEC905731071C16149A472327FDD85871D03BB4D1B3'
 $receipt=[ordered]@{Schema=1;Status='blocked';Stage='preflight';Requested=$false;OwnerInstallationModifiedByTest=$false;AdapterInstalled=$false;SceneOperations='not-run';ProfileRollback='not-claimed'}
 $observation=$null;$launch=$null;$idle=$null;$request=@{Status='not-requested';Returned=$false}
 $ownedPid=0;$monitor=$null
+# Metadata only. SaveFile2.IsThereUnsavedOnDisk returns directories with .lock
+# and recursively deletes those without it (pinned IL artifact 15890926734).
+# Dispose removes .lock before saving ZIP: absence cannot prove saved data.
+# Do not read marker contents, directory contents, or disclose names/paths.
+function Assert-DDStartupRecoveryClear([string]$Data,[string]$ReceiptKey) {
+    $recovery=[ordered]@{Root='unverified';PrefixDirectories=0;WithLock=0;WithoutLock=0;Unverified=0;Complete=$false}
+    $receipt[$ReceiptKey]=$recovery
+    Assert-DDDirectoryTree $Data
+    try { $item=Get-Item -LiteralPath $Data -Force -ErrorAction Stop }
+    catch [System.Management.Automation.ItemNotFoundException] {
+        $recovery.Root='absent';$recovery.Complete=$true;return
+    }
+    if(-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){
+        throw 'startup-profile-root'
+    }
+    $recovery.Root='directory'
+    # Keep the original conservative Windows filter; never narrow the gate.
+    foreach($d in @(Get-ChildItem -LiteralPath $Data -Directory -Filter 'SaveFile_*' -Force -ErrorAction Stop)){
+        $recovery.PrefixDirectories++
+        if($d.Attributes -band [IO.FileAttributes]::ReparsePoint){$recovery.Unverified++;continue}
+        try{
+            $marker=Get-Item -LiteralPath (Join-Path $d.FullName '.lock') -Force -ErrorAction Stop
+            if($marker.PSIsContainer -or ($marker.Attributes -band [IO.FileAttributes]::ReparsePoint)){$recovery.Unverified++}
+            else{$recovery.WithLock++}
+        }catch [System.Management.Automation.ItemNotFoundException]{$recovery.WithoutLock++}
+        catch{$recovery.Unverified++}
+    }
+    $recovery.Complete=$true
+    if($recovery.PrefixDirectories -gt 0){throw 'startup-existing-recovery-directory'}
+}
 try{
     Assert-DDWindows
     if(-not [Environment]::UserInteractive){throw 'startup-interactive-required'}
@@ -34,8 +64,7 @@ try{
     $local=[Environment]::GetFolderPath('LocalApplicationData')
     if(-not [IO.Path]::IsPathRooted($local)){throw 'startup-profile-root'}
     $data=Join-Path (Join-Path (Join-Path (Split-Path -Parent $local) 'LocalLow') $metadata[0]) $metadata[1]
-    Assert-DDDirectoryTree $data
-    if((Test-Path -LiteralPath $data -PathType Container) -and @(Get-ChildItem -LiteralPath $data -Directory -Filter 'SaveFile_*' -Force).Count){throw 'startup-existing-recovery-directory'}
+    Assert-DDStartupRecoveryClear $data 'RecoveryPreflight'
     $section='';$values=@{}
     foreach($line in [IO.File]::ReadLines($cfg)){
         if($line -cmatch '^\s*\[([A-Za-z]+)\]\s*$'){$section=$Matches[1];continue}
@@ -56,6 +85,7 @@ try{
     $observation=New-DDLaunchObservation $RunDirectory $root $steam
     Assert-DDEditorClosed $root
     if(@(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue).Count){throw 'startup-editor-active'}
+    Assert-DDStartupRecoveryClear $data 'RecoveryBeforeLaunch'
     $launch=[datetime]::UtcNow
     $receipt.Stage='launch';$request.Status='requested';$receipt.Requested=$true
     # The unique token only establishes ownership; no adapter is installed.
