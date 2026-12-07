@@ -7,7 +7,6 @@ $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '../scripts/Deployment.ps1')
 . (Join-Path $PSScriptRoot '../tools/benchmark/LaunchEvidence.ps1')
 . (Join-Path $PSScriptRoot '../tools/benchmark/MonitorProtocol.ps1')
-$env:DD_P5_TOKEN=$null
 $pluginHash='00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36'
 [void][IO.Directory]::CreateDirectory($PackageDirectory)
 [void][IO.Directory]::CreateDirectory($RunDirectory)
@@ -67,9 +66,85 @@ function Get-DDMemoryComparison($Evidence,$Process) {
     }catch{}
     $v
 }
+# Entry used by the existing authorized workflow. Reuse exact tested artifacts.
+# Owner explicitly authorized runtime update + temporary close-only adapter + test.
+# Never build, download arbitrary binaries, or repeat a test on Actions rerun.
+if(-not $ScenarioDll -and -not $ScenarioSHA256){
+    $updateReceipt=[ordered]@{Schema=1;Status='blocked';Stage='preflight';Requested=$false;OwnerConsent='P6-runtime-upgrade-and-idle-adapter';OldSHA256='66B51AC54E8ABB3C0D5BFDEC905731071C16149A472327FDD85871D03BB4D1B3';NewSHA256=$pluginHash}
+    try{
+        Assert-DDWindows
+        if($env:GITHUB_REPOSITORY -cne 'Sir-Modak/DDOptimizer' -or $env:GITHUB_RUN_ATTEMPT -ne '1' -or -not $env:DD_P5_TOKEN -or -not [Environment]::UserInteractive){throw 'startup-authorized-run-required'}
+        $principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+        if($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'startup-non-elevated-required'}
+        $installation=Find-DDInstallation
+        $root=$installation.Root
+        Assert-DDEditorClosed $root
+        if(@(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue).Count){throw 'startup-editor-active'}
+        $installed=Get-DDSafePath $root $script:DDPlugin
+        $record=Read-DDJournal $root
+        $updateReceipt.BeforeSHA256=Get-DDHash $installed
+        if($record.PluginSHA256 -cne $updateReceipt.OldSHA256 -or $updateReceipt.BeforeSHA256 -cne $updateReceipt.OldSHA256 -or (Get-DDLoaderState $root) -ne 'Pinned' -or (Test-DDOtherExtensions $root)){throw 'startup-update-existing-conflict'}
+        $metadata=[IO.File]::ReadAllLines((Get-DDSafePath $root 'Dynamic Dungeons Editor_Data/app.info'))
+        if($metadata.Length -lt 2 -or @($metadata[0..1]|Where-Object {$_ -notmatch '^[A-Za-z0-9][A-Za-z0-9 ._-]{0,80}$' -or $_ -match '[ .]$'}).Count){throw 'startup-profile-identity'}
+        $local=[Environment]::GetFolderPath('LocalApplicationData')
+        if(-not [IO.Path]::IsPathRooted($local)){throw 'startup-profile-root'}
+        $data=Join-Path (Join-Path (Join-Path (Split-Path -Parent $local) 'LocalLow') $metadata[0]) $metadata[1]
+        Assert-DDStartupRecoveryClear $data 'RecoveryBeforeUpdate'
+        $updateReceipt.Recovery=$receipt.RecoveryBeforeUpdate
+        $updateReceipt.Stage='pinned-artifacts'
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
+        $ProgressPreference='SilentlyContinue'
+        $headers=@{Authorization='Bearer '+$env:DD_P5_TOKEN;Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}
+        $memoryZip=Join-Path $RunDirectory 'p6-memory.zip'
+        $closeZip=Join-Path $RunDirectory 'p6-close.zip'
+        foreach($item in @(@{Id=16103792381;Path=$memoryZip;Hash='6A6F9032A58384D590917624E0AF856D6EB11CDF014FC2EC04A392BBCDF79F3E'},@{Id=16103973974;Path=$closeZip;Hash='00AADA653B13997B710B3339518AE5B82021380A47226558D44F1713039721E4'})){
+            Invoke-WebRequest -UseBasicParsing -Uri ('https://api.github.com/repos/Sir-Modak/DDOptimizer/actions/artifacts/'+$item.Id+'/zip') -Headers $headers -OutFile $item.Path -TimeoutSec 60
+            if((Get-DDHash $item.Path) -cne $item.Hash){throw 'startup-artifact-hash'}
+        }
+        $env:DD_P5_TOKEN=$null;$headers=$null
+        $memDir=Join-Path $RunDirectory 'memory'
+        $closeDir=Join-Path $RunDirectory 'close'
+        [IO.Compression.ZipFile]::ExtractToDirectory($memoryZip,$memDir)
+        [IO.Compression.ZipFile]::ExtractToDirectory($closeZip,$closeDir)
+        $candidateZip=Join-Path $memDir 'DDOptimizer-0.2.0-P6-memory-candidate.zip'
+        if((Get-DDHash $candidateZip) -cne '23A82D34797F1875D4B9096B9D1C2340EB743BFD517329B623E70CFC7E991A3C'){throw 'startup-package-hash'}
+        $candidate=Join-Path $RunDirectory 'candidate'
+        [IO.Compression.ZipFile]::ExtractToDirectory($candidateZip,$candidate)
+        if((Get-DDHash (Join-Path $candidate 'build/DDOptimizer.dll')) -cne $pluginHash){throw 'startup-candidate-hash'}
+        $adapterFile=Join-Path $closeDir 'DDScenario.dll'
+        $adapterHash='633D00243A7B100E8323F50BC4CE8F4BDEEC701210B63C754C3504A69333A746'
+        if((Get-DDHash $adapterFile) -cne $adapterHash){throw 'startup-adapter-hash'}
+        $updateReceipt.AdapterSHA256=$adapterHash
+        $updateReceipt.Stage='runtime-update'
+        Assert-DDStartupRecoveryClear $data 'RecoveryBeforeUpdate'
+        $updateReceipt.Recovery=$receipt.RecoveryBeforeUpdate
+        Assert-DDEditorClosed $root
+        if(@(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue).Count){throw 'startup-editor-active'}
+        $cfg=Get-DDSafePath $root 'BepInEx/config/org.ddoptimizer.core.cfg'
+        $configHash=Get-DDHash $cfg
+        $updateReceipt.Requested=$true
+        & (Join-Path $candidate 'scripts/Update-UserPreset.ps1') -GameRoot $root -BuildDirectory (Join-Path $candidate 'build') -Choice Apply
+        $updateReceipt.AfterSHA256=Get-DDHash $installed
+        if($updateReceipt.AfterSHA256 -cne $pluginHash -or (Read-DDJournal $root).PluginSHA256 -cne $pluginHash -or (Get-DDHash $cfg) -cne $configHash -or (Get-DDLoaderState $root) -ne 'Pinned'){throw 'startup-update-postcheck'}
+        $updateReceipt.ConfigUnchanged=$true
+        $updateReceipt.Status='updated-verified'
+        $updateReceipt.Stage='complete'
+    }catch{
+        $msg=$_.Exception.Message
+        $updateReceipt.Reason=if($msg -cmatch '^(startup|upgrade)-[a-z-]+$'){$msg}else{$_.Exception.GetType().Name}
+        throw 'startup-update-not-complete'
+    }finally{
+        $env:DD_P5_TOKEN=$null
+        $updateReceipt|ConvertTo-Json -Depth 9|Set-Content -LiteralPath (Join-Path $PackageDirectory 'update-receipt.json') -Encoding UTF8
+    }
+    & $PSCommandPath -RunDirectory $RunDirectory -PackageDirectory $PackageDirectory -ScenarioDll $adapterFile -ScenarioSHA256 $adapterHash
+    return
+}
+$env:DD_P5_TOKEN=$null
 try{
     Assert-DDWindows
-    if($ScenarioSHA256 -cnotmatch '^[A-F0-9]{64}$' -or -not $ScenarioDll -or (Get-DDHash $ScenarioDll) -cne $ScenarioSHA256){throw 'startup-scenario-pin'}
+    if($ScenarioSHA256 -cne '633D00243A7B100E8323F50BC4CE8F4BDEEC701210B63C754C3504A69333A746' -or -not $ScenarioDll -or (Get-DDHash $ScenarioDll) -cne $ScenarioSHA256){throw 'startup-scenario-pin'}
     if(-not [Environment]::UserInteractive){throw 'startup-interactive-required'}
     $principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
     if($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'startup-non-elevated-required'}
@@ -118,7 +193,12 @@ try{
     try{
         Assert-DDEditorClosed $root
         if(@(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue).Count -or (Test-DDOtherExtensions $root) -or (Test-Path -LiteralPath $adapter)){throw 'startup-adapter-conflict'}
-        [IO.File]::Copy($ScenarioDll,$adapter,$false)
+        # Stage a complete verified file before publishing the loader-visible DLL.
+        $staged=Join-Path $scenarioRoot 'adapter-staged.dll'
+        [IO.File]::Copy($ScenarioDll,$staged,$false)
+        if((Get-DDHash $staged) -cne $ScenarioSHA256){throw 'startup-adapter-stage-hash'}
+        [IO.File]::WriteAllText((Join-Path $scenarioRoot 'adapter-owner.txt'),$ScenarioSHA256)
+        [IO.File]::Move($staged,$adapter)
         $adapterInstalled=$true
         $receipt.AdapterInstalled=$true;$receipt.OwnerInstallationModifiedByTest=$true;$receipt.AdapterSHA256=$ScenarioSHA256
         if((Get-DDHash $adapter) -cne $ScenarioSHA256){throw 'startup-adapter-hash'}
@@ -216,7 +296,7 @@ try{
         if($safeCleanup){
             try{
                 $items=@(Get-ChildItem -LiteralPath $scenarioRoot -Force)
-                if(-not @($items|Where-Object {$_.Name -cnotin @('pid','quit','quit-accepted','quit-refused') -or $_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)}).Count){
+                if(-not @($items|Where-Object {$_.Name -cnotin @('pid','quit','quit-accepted','quit-refused','adapter-owner.txt','adapter-staged.dll') -or $_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)}).Count){
                     foreach($item in $items){[IO.File]::Delete($item.FullName)}
                     [IO.Directory]::Delete($scenarioRoot)
                 }else{$receipt.ScenarioCleanupDeferred=$true}
@@ -258,7 +338,6 @@ try{
 if($receipt.Status -cne 'startup-monitor-passed'){throw 'startup-test-incomplete'}
 
 # Owner consent received 2026-12-07 in developer chat: «Разрешаю сейчас и впредь.»
-# Scope of earlier consent: installed-editor Steam startup, bounded observation
-# and normal close of the proven owned process. This revised scenario additionally
-# requires separate owner consent to runtime replacement and the temporary close-only
-# QA adapter. No imports, campaign operations, profile changes or input simulation.
+# Owner subsequently explicitly authorized the candidate update, temporary close-only
+# adapter, and one confirming startup/monitor/normal exit test. No imports, campaign
+# operations, profile changes, input simulation, or foreign-process actions.
