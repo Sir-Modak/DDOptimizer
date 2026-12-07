@@ -157,7 +157,8 @@ function Set-DDPresetExact([string]$Root,$Txn,[string]$Expected,[byte[]]$Bytes,[
     if ((Read-DDPresetBytes $path).Hash -cne $Expected) { throw 'preset-config-concurrent-change' }
     if ($Expected -eq 'absent') { [IO.File]::Move($temp,$path) }
     else {
-        [IO.File]::Replace($temp,$path,$displaced,$false)
+        try { [IO.File]::Replace($temp,$path,$displaced,$false) }
+        catch [IO.IOException] { throw 'preset-config-replace-io' }
         if ((Get-DDHash $displaced) -cne $Expected) { throw 'preset-config-displaced-conflict' }
         [IO.File]::Delete($displaced)
     }

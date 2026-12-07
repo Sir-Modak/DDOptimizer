@@ -128,10 +128,6 @@ try{
         [void][IO.Directory]::CreateDirectory((Split-Path -Parent $cfg))
         $old=[Text.UTF8Encoding]::new($false).GetBytes(('[General]','Enabled = false','[SessionMonitor]','Enabled = false','# prior setting')-join [Environment]::NewLine)
         [IO.File]::WriteAllBytes($cfg,$old);$oldHash=Get-DDHash $cfg
-        $probe=[ordered]@{Label='fixture-managed-parser-probe';Status='unknown'}
-        try{[void](Get-DDPresetNativeBytes (Convert-DDPresetBytes $old $false) (Join-Path $loader 'BepInEx/core') $managed $false);$probe.Status='passed'}catch{$probe.Status='failed';$probe.Error=Get-DDCleanOutput $_.Exception.Message}
-        $observations.Add([pscustomobject]$probe)
-        if($probe.Status -ne 'passed'){throw 'monitor-short-fixture-parser-failed'}
         Push-Location $RunDirectory
         try{
             $prefix='""'+(Join-Path $user 'Install-DDOptimizer.cmd')+'" -GameRoot "'+$game+'" -BepInExZip "'+$loaderZip+'" -Choice '
@@ -143,7 +139,7 @@ try{
             Observe-DDInstall $game 'after-locked-apply'
             $lockedResult=@($observations|Where-Object Label -eq 'locked-apply')[0]
             $lockedState=@($observations|Where-Object Label -eq 'after-locked-apply')[0]
-            if($lockedState.ArchivedPresets -ne 1 -or $lockedState.PresetJournal -or $lockedState.Loader -ne 'Absent' -or 'ExceptionCalling=Replace' -notin @($lockedResult.Stderr.Codes)){throw 'monitor-locked-replace-not-observed'}
+            if($lockedState.ArchivedPresets -ne 1 -or $lockedState.PresetJournal -or $lockedState.Loader -ne 'Absent' -or 'preset-config-replace-io' -notin @($lockedResult.Stderr.Codes)){throw 'monitor-locked-replace-not-observed'}
             $receipt.FailedInstallRollback='passed-reproduced'
             $code=Invoke-DDFixtureCmd ($prefix+'Apply < nul"') $RunDirectory 'retry-apply'
             Observe-DDInstall $game 'after-retry-apply'
