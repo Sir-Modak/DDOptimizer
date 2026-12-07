@@ -5,7 +5,7 @@ $ErrorActionPreference='Stop'
 Assert-DDWindows
 [void][IO.Directory]::CreateDirectory($PackageDirectory)
 $env:DD_P5_TOKEN=$null
-$report=[ordered]@{Schema=1;Utc=[datetime]::UtcNow.ToString('O');Status='no-new-evidence';Installation='unavailable';SessionRoot='unknown';Sessions=@();Rejected=0;Unchanged=0;Legacy=@();Checkpoint=@();ReadOnly=$true}
+$report=[ordered]@{Schema=1;Utc=[datetime]::UtcNow.ToString('O');Status='no-new-evidence';Installation='unavailable';SessionRoot='unknown';Sessions=@();Rejected=0;Unchanged=0;Legacy=@();Checkpoint=@();LegacyCheckpoint=@();ReadOnly=$true}
 function Read-Bounded([string]$Path,[int]$Limit,[bool]$Tail=$false) {
     $item=Get-Item -LiteralPath $Path -Force -ErrorAction Stop
     if($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'unsafe-file'}
@@ -66,17 +66,23 @@ function Stats($Rows,[string]$Key){
 function Is-Utc($v){$dt=[datetimeoffset]::MinValue;return $v -is [string] -and $v -cmatch '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,7})?(?:Z|\+00:00)$' -and [datetimeoffset]::TryParse($v,[ref]$dt)}
 $checkpointPath=Join-Path $PSScriptRoot 'monitor-observed-checkpoint.json'
 $previous=@{}
+$legacyPrevious=@{}
 if(Test-Path -LiteralPath $checkpointPath -PathType Leaf){
     foreach($c in @(Get-Content -LiteralPath $checkpointPath -Raw|ConvertFrom-Json)){
         if($c.Id -cmatch '^session-\d{8}T\d{9}Z-\d+-[a-f0-9]{12}$' -and $c.Hash -cmatch '^[A-F0-9]{64}$'){$previous[$c.Id]=$c}
     }
 }
+$legacyPath=Join-Path $PSScriptRoot 'monitor-legacy-checkpoint.json'
+if(Test-Path -LiteralPath $legacyPath -PathType Leaf){foreach($c in @(Get-Content -LiteralPath $legacyPath -Raw|ConvertFrom-Json)){if($c.Source -cin @('BepInEx/LogOutput.log','BepInEx/LogOutput.log.1') -and $c.SHA256 -cmatch '^[A-F0-9]{64}$'){$legacyPrevious[$c.Source]=$c}}}
 $game=Get-ObservedInstall
 if($game){
     try{
         $report.GameSHA256=Get-DDHash $game.Assembly;$report.SteamBuild=$game.Build
         $plugin=Get-DDSafePath $game.Root $script:DDPlugin
         $report.PluginSHA256=if(Test-Path -LiteralPath $plugin -PathType Leaf){Get-DDHash $plugin}else{'absent'}
+        if(Test-Path -LiteralPath $plugin -PathType Leaf){$pi=Get-Item -LiteralPath $plugin;$report.PluginCreationUtc=$pi.CreationTimeUtc.ToString('O');$report.PluginWriteUtc=$pi.LastWriteTimeUtc.ToString('O')}
+        $jp=Get-DDSafePath $game.Root $script:DDJournal
+        if(Test-Path -LiteralPath $jp -PathType Leaf){$ji=Get-Item -LiteralPath $jp;$report.InstallJournalWriteUtc=$ji.LastWriteTimeUtc.ToString('O');try{$jr=(Read-Bounded $jp 65536).Text|ConvertFrom-Json;if($jr.PluginSHA256 -cmatch '^[A-F0-9]{64}$'){$report.JournalPluginSHA256=$jr.PluginSHA256}}catch{}}
         $report.Installation=switch($report.PluginSHA256){'66B51AC54E8ABB3C0D5BFDEC905731071C16149A472327FDD85871D03BB4D1B3'{'P5.M'};'C3DF8F3B0C2EFA65D7F8C91FDD75717D661AE5F223BC122E775B056275B87206'{'P5.0'};'absent'{'absent'};default{'unknown'}}
         $cfg=Get-DDSafePath $game.Root 'BepInEx/config/org.ddoptimizer.core.cfg'
         $report.Config=[ordered]@{}
@@ -91,11 +97,17 @@ if($game){
             try{
                 $path=Get-DDSafePath $game.Root $relative
                 if(-not(Test-Path -LiteralPath $path -PathType Leaf)){continue}
+                $item=Get-Item -LiteralPath $path
+                $stamp=$item.LastWriteTimeUtc.ToString('O');$bytes=$item.Length
+                $prev=$legacyPrevious[$relative]
+                if($prev -and $prev.LastWriteUtc -ceq $stamp -and $prev.Bytes -eq $bytes){$report.LegacyCheckpoint+=@($prev);$report.Legacy+=@(@{Source=$relative;Status='unchanged';LastWriteUtc=$stamp;SHA256=$prev.SHA256});continue}
                 $log=Read-Bounded $path 1048576 $true
+                $report.LegacyCheckpoint+=@(@{Source=$relative;SHA256=$log.Hash;LastWriteUtc=$stamp;Bytes=$bytes})
+                if($prev -and $prev.SHA256 -ceq $log.Hash){$report.Legacy+=@(@{Source=$relative;Status='unchanged';LastWriteUtc=$stamp;SHA256=$log.Hash});continue}
                 $counts=[ordered]@{}
                 $patterns=@{'monitor-stopped'='Local session monitor stopped';'monitor-unavailable'='Session monitor unavailable';'preview-active'='Video preview patch: active';'preview-rejected'='Video preview patch rejected';'layout-failed'='Catalog layout installation failed';'lazy-failed'='Catalog lazy installation failed';'cursor-inaccessible'='Failed to set the cursor because the specified texture.*was not CPU accessible';'init-failed'='DDOptimizer initialization failed'}
                 foreach($pattern in $patterns.GetEnumerator()){$counts[$pattern.Key]=[regex]::Matches($log.Text,$pattern.Value).Count}
-                $report.Legacy+=@(@{Source=$relative;SHA256=$log.Hash;TailOnly=$log.Truncated;Counts=$counts})
+                $report.Legacy+=@(@{Source=$relative;Status='changed';LastWriteUtc=$stamp;SHA256=$log.Hash;TailOnly=$log.Truncated;Counts=$counts})
             }catch{}
         }
     }catch{$report.Installation='unavailable'}
@@ -108,8 +120,10 @@ try{
     $files=@(Get-ChildItem -LiteralPath $root -File -Filter 'session-*.jsonl'|Where-Object Name -cmatch '^session-\d{8}T\d{9}Z-\d+-[a-f0-9]{12}\.jsonl$'|Sort-Object Name|Select-Object -Last 10)
     foreach($file in $files){
         try{
-            $snap=Read-Bounded $file.FullName 4194304
             $id=$file.BaseName
+            $stamp=$file.LastWriteTimeUtc.ToString('O');$bytes=$file.Length
+            if($previous.ContainsKey($id) -and $previous[$id].FileBytes -eq $bytes -and $previous[$id].LastWriteUtc -ceq $stamp){$report.Unchanged++;$report.Checkpoint+=@($previous[$id]);continue}
+            $snap=Read-Bounded $file.FullName 4194304
             if($previous.ContainsKey($id) -and $previous[$id].Hash -ceq $snap.Hash){$report.Unchanged++;$report.Checkpoint+=@($previous[$id]);continue}
             $last=$snap.Text.LastIndexOf([char]10)
             if($last -lt 0){throw 'incomplete-header'}
@@ -153,6 +167,8 @@ try{
                     if($v.unity.targetFPS -is [int]){$u.targetFPS=$v.unity.targetFPS}
                 }
                 $row.Unity=$u
+                $row.GPUReason=if($v.gpuReason -cin @('ok','counter-exception','counter-null','pdh-still-pending','pdh-timeout','session-stopping','query-unavailable','counter-missing','pdh-unavailable','counter-read-failed','instance-missing','instance-mismatch-or-invalid','counter-overflow','collect-failed')){$v.gpuReason}else{'unavailable'}
+                $row.UnityReason=if($v.unityReason -cin @('ok','no-fresh-main-thread-snapshot','first-frame-delta')){$v.unityReason}else{'unavailable'}
                 $rows.Add([pscustomobject]$row)
             }
             $all=$rows.ToArray();$stats=[ordered]@{}
@@ -161,7 +177,7 @@ try{
             $avg=if($weighted.Count){($weighted|ForEach-Object {$_.samplerCpuPercent*$_.intervalSeconds}|Measure-Object -Sum).Sum/($weighted|Measure-Object intervalSeconds -Sum).Sum}else{$null}
             $new=@($all|Where-Object {!$previous.ContainsKey($id) -or $_.Seq -gt $previous[$id].LastSeq})
             $report.Sessions+=@([ordered]@{Id=$id;Hash=$snap.Hash;PluginSHA256=$h.pluginSHA256;GameSHA256=$h.gameSHA256;StartUtc=$h.utc;Config=$config;LogicalProcessors=$h.logicalProcessors;PeriodSeconds=10;GPUsource='PDH-WDDM';FPSSemantics='Unity-frameCount';DurationSeconds=$elapsed;Samples=$all.Count;NewSamples=$new.Count;SequenceGaps=$gaps;ApproxMissedIntervals=$missed;InvalidFields=$invalid;PartialTail=$last -ne $snap.Text.Length-1;Footer=$footer;WeightedSamplerCPU=$avg;Statistics=$stats;NewRecords=$new})
-            $report.Checkpoint+=@(@{Id=$id;Hash=$snap.Hash;LastSeq=$seq})
+            $report.Checkpoint+=@(@{Id=$id;Hash=$snap.Hash;LastSeq=$seq;FileBytes=$snap.Length;LastWriteUtc=$stamp})
         }catch{$report.Rejected++}
     }
     if($report.Sessions.Count){$report.Status='observed'}elseif($report.Rejected){$report.Status='unavailable-or-invalid'}
