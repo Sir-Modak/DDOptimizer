@@ -98,7 +98,7 @@ if(-not $ScenarioDll -and -not $ScenarioSHA256){
         $headers=@{Authorization='Bearer '+$env:DD_P5_TOKEN;Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}
         $memoryZip=Join-Path $RunDirectory 'p6-memory.zip'
         $closeZip=Join-Path $RunDirectory 'p6-close.zip'
-        foreach($item in @(@{Id=16103792381;Path=$memoryZip;Hash='6A6F9032A58384D590917624E0AF856D6EB11CDF014FC2EC04A392BBCDF79F3E'},@{Id=16103973974;Path=$closeZip;Hash='00AADA653B13997B710B3339518AE5B82021380A47226558D44F1713039721E4'})){
+        foreach($item in @(@{Id=16103792381;Path=$memoryZip;Hash='6A6F9032A58384D590917624E0AF856D6EB11CDF014FC2EC04A392BBDCF79F3E'},@{Id=16103973974;Path=$closeZip;Hash='00AADA653B13997B710B3339518AE5B82021380A47226558D44F1713039721E4'})){
             Invoke-WebRequest -UseBasicParsing -Uri ('https://api.github.com/repos/Sir-Modak/DDOptimizer/actions/artifacts/'+$item.Id+'/zip') -Headers $headers -OutFile $item.Path -TimeoutSec 60
             if((Get-DDHash $item.Path) -cne $item.Hash){throw 'startup-artifact-hash'}
         }
