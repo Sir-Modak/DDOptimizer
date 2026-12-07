@@ -282,3 +282,6 @@ P5.M implementation revision `d0690d9ba3a6e6770237d9d77cf9f23964ed7eb2`. Indepen
 
 
 P5.M continuation 07.12.2026: runner connected. Both runs 47846753680 (job 146724443882) and 47847761475 (job 146770900141) failed in Confirm permitted branch and exact revision before checkout. Actual log: `The QA runner must use a non-elevated session.` No compilation, offline fixtures, editor launch, install/profile changes or artifacts. Elevated Windows token is the precise blocker, not compilation or monitoring code. Do not bypass privilege guard or repeat unchanged failed run; require ordinary non-elevated interactive runner. Retry only latest implementation job 146770900141 after corrected environment. Existing package remains unchanged.
+
+
+After owner restarted runner non-elevated, retried ONLY failed job 146770900141 of run 47847761475. Latest attempt job 146827035494: setup, privilege/revision gate and isolated checkout passed; validation step in_progress at observation, legacy job skipped. No prior accepted benchmark repeated. Compilation, offline and ordinary evidence still pending publication; no user ZIP claim until verified artifact. No additional code changes.
