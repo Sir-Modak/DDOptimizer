@@ -2,10 +2,12 @@
 param([string]$RunDirectory,[string]$PackageDirectory)
 $ErrorActionPreference='Stop'
 # P7 only: no game discovery, builds, process launch, installation or profile writes.
+try {
 if($env:GITHUB_REPOSITORY -cne 'Sir-Modak/DDOptimizer' -or
    $env:GITHUB_REF -cne 'refs/heads/codex/ddoptimizer-0.2.0' -or -not $env:DD_P5_TOKEN){throw 'p7-package-scope'}
 [void][IO.Directory]::CreateDirectory($RunDirectory)
 [void][IO.Directory]::CreateDirectory($PackageDirectory)
+Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $ProgressPreference='SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
@@ -66,7 +68,7 @@ $z=[IO.Compression.ZipFile]::Open($zip,[IO.Compression.ZipArchiveMode]::Create)
 try{
     foreach($name in $expected|Sort-Object){
         $entry=[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z,(Join-Path $payload $name),$name,[IO.Compression.CompressionLevel]::Optimal)
-        $entry.LastWriteTime=[DateTimeOffset]::new(2026,12,8,0,0,0,[TimeSpan]::Zero)
+        # CreateEntryFromFile has already written the entry; do not mutate its timestamp.
     }
 }finally{$z.Dispose()}
 $z=[IO.Compression.ZipFile]::OpenRead($zip)
@@ -85,3 +87,11 @@ try{
 $receipt=[ordered]@{Status='package-verified';Revision=$env:GITHUB_SHA;SourceArtifact=16103792381;SourceZIP=$sourceHash;ZIP=Hash $zip;Runtime=$runtime;Files=$expected.Count;Unchanged=$expected.Count-1;Changed='README.txt';RuntimeRebuilt=$false;EditorLaunched=$false;InstallationModified=$false}
 $receipt|ConvertTo-Json -Compress|Write-Host
 [IO.File]::Copy($zip,(Join-Path $PackageDirectory 'DDOptimizer-0.2.0.zip'),$false)
+
+} catch {
+    $reason=$_.Exception.Message
+    if($reason -cnotmatch '^p7-[a-z-]+$'){$reason=$_.Exception.GetType().Name}
+    [void][IO.Directory]::CreateDirectory($PackageDirectory)
+    @{Status='package-failed';Reason=$reason;Revision=$env:GITHUB_SHA}|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $PackageDirectory 'P7-failure.json') -Encoding UTF8
+    throw 'p7-package-failed'
+}
