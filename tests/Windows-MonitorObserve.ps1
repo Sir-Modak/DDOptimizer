@@ -186,3 +186,5 @@ try{
 }
 
 # P6: collect new evidence only, with existing checkpoint.
+
+# P6 final collection: unchanged sessions and legacy logs are skipped.
