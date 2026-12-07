@@ -11,6 +11,7 @@ public static class SessionMonitorTests
     public static void Run(string root)
     {
         Directory.CreateDirectory(root);
+        Check(SessionMonitor.ShouldStart(true,false,false,true) && !SessionMonitor.ShouldStart(false,false,false,true) && !SessionMonitor.ShouldStart(true,false,false,false) && !SessionMonitor.ShouldStart(true,true,false,true) && !SessionMonitor.ShouldStart(true,false,true,true),"opt-out-gate");
         Check(SessionMonitor.Num(null)=="null"&&SessionMonitor.Num(0)=="0"&&SessionMonitor.Num(1.25)=="1.25","numeric");
         Check(SessionMonitor.Text(@"C:\private\file")=="\"unavailable\"","privacy");
         Check(SessionMonitor.Rate(2,10,8)==2.5&&SessionMonitor.Rate(0,10,8)==0&&SessionMonitor.Rate(1,0,8)==null,"cpu-units");

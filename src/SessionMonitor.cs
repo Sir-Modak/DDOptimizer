@@ -30,6 +30,8 @@ internal sealed class SessionMonitor
     private Thread worker;
     private Frame latest;
     private int requested, quit, finished;
+    private string stopReason;
+    internal string StopReason { get { return Volatile.Read(ref stopReason); } }
     internal string Status { get { return Volatile.Read(ref finished) == 0 ? "running" : "stopped"; } }
     internal static string Num(double? value)
     {
@@ -42,6 +44,7 @@ internal sealed class SessionMonitor
         return value != null && Regex.IsMatch(value, @"^[A-Za-z0-9_.:+-]{1,128}$") ? "\"" + value + "\"" : "\"unavailable\"";
     }
     internal static string Bool(bool b) { return b ? "true" : "false"; }
+    internal static bool ShouldStart(bool enabled,bool trial,bool control,bool monitor) { return enabled && !trial && !control && monitor; }
     internal static double? Rate(double delta, double seconds, int logical)
     {
         if (delta < 0 || seconds <= 0 || logical < 1) return null;
@@ -88,7 +91,7 @@ internal sealed class SessionMonitor
                 int logical = Math.Max(1, Environment.ProcessorCount);
                 log = MonitorLog.Open(root, proc.Id, headerFields + ",\"logicalProcessors\":" + logical +
                     ",\"systemCpuScope\":\"Windows-processor-group\",\"periodSeconds\":" + Num(period / 1000.0) + ",\"gpuSource\":\"PDH-WDDM-process-memory\",\"gpuEngineUsage\":null,\"gpuEngineReason\":\"not-collected\",\"frameSemantics\":\"Unity-frameCount-delta-not-camera-FPS\"");
-                if (log == null) return;
+                if (log == null) { end = "storage-quota-or-conflict"; return; }
                 gpu = new GpuWorker(proc.Id, testGpu);
                 long lastTicks = Stopwatch.GetTimestamp();
                 double lastCpu = proc.TotalProcessorTime.TotalSeconds;
@@ -157,6 +160,7 @@ internal sealed class SessionMonitor
         finally {
             if (gpu != null) try { gpu.Dispose(); } catch { }
             if (log != null) try { log.Close(end, clock.Elapsed.TotalSeconds); } catch { }
+            Volatile.Write(ref stopReason, end);
             Interlocked.Exchange(ref finished, 1);
         }
     }

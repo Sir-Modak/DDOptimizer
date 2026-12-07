@@ -169,7 +169,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
             else report = false;
             // Independent local monitor. It must never activate the import observer,
             // and must not run when the whole mod is disabled or in trial/control.
-            if (enabled && !trial && !control) TryStartSessionMonitor(edge, fps, overrideVsync, direct, lazy, layout);
+            if (SessionMonitor.ShouldStart(enabled, trial, control, true)) TryStartSessionMonitor(edge, fps, overrideVsync, direct, lazy, layout);
         }
     }
 
@@ -215,7 +215,15 @@ public sealed class DDOptimizer : BaseUnityPlugin
     private void Update()
     {
         if (lazyState == "active") CatalogTexturePatch.Tick();
-        if (sessionMonitor != null) sessionMonitor.Poll();
+        if (sessionMonitor != null)
+        {
+            sessionMonitor.Poll();
+            if (sessionMonitor.Status == "stopped")
+            {
+                Logger.LogWarning("Local session monitor stopped: " + sessionMonitor.StopReason);
+                sessionMonitor = null;
+            }
+        }
         if (!report || Time.realtimeSinceStartup < nextReport) return;
         nextReport = Time.realtimeSinceStartup + 5f;
         double now = frameTimer.Elapsed.TotalSeconds;

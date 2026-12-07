@@ -8,6 +8,13 @@ if((Test-Path -LiteralPath $RunDirectory) -or (Test-Path -LiteralPath $PackageDi
 [void][IO.Directory]::CreateDirectory($RunDirectory)
 [void][IO.Directory]::CreateDirectory($PackageDirectory)
 $receipt=[ordered]@{Schema=1;Status='failed';Stage='baseline';BaselinePluginSHA256='C3DF8F3B0C2EFA65D7F8C91FDD75717D661AE5F223BC122E775B056275B87206';BaselineUserSHA256='65A3A2F30A80F5B06E0F010BE3B39729CC2AAE1830C457ED453F422A19975FFC';Offline='not-run';Ordinary='not-run';UserCandidate='not-built';PerformanceMeasured=$false}
+function Invoke-DDFixtureCmd([string]$Command,[string]$Cwd) {
+    $psi=[Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName=$env:ComSpec;$psi.Arguments='/d /s /c '+$Command;$psi.WorkingDirectory=$Cwd
+    $psi.UseShellExecute=$false;$psi.CreateNoWindow=$true;$psi.RedirectStandardOutput=$true;$psi.RedirectStandardError=$true
+    $proc=[Diagnostics.Process]::Start($psi)
+    try{$stdout=$proc.StandardOutput.ReadToEndAsync();$stderr=$proc.StandardError.ReadToEndAsync();$proc.WaitForExit();$stdout.GetAwaiter().GetResult()|Out-Null;$stderr.GetAwaiter().GetResult()|Out-Null;return $proc.ExitCode}finally{$proc.Dispose()}
+}
 try{
     if($env:GITHUB_REPOSITORY -cne 'Sir-Modak/DDOptimizer' -or -not $env:DD_P5_TOKEN){throw 'monitor-authorization'}
     $headers=@{Authorization='Bearer '+$env:DD_P5_TOKEN;Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}
@@ -44,7 +51,7 @@ try{
     $receipt.AdapterSHA256=Get-DDHash $adapter
     if($receipt.PluginSHA256 -ceq $receipt.BaselinePluginSHA256){throw 'monitor-runtime-not-new'}
     $receipt.Stage='offline'
-    Add-Type -Path @((Join-Path $repo 'src/SessionMonitor.cs'),(Join-Path $PSScriptRoot 'SessionMonitorTests.cs')) -Language CSharp -ErrorAction Stop
+    Add-Type -Path @((Join-Path $repo 'src/SessionMonitor.cs'),(Join-Path $PSScriptRoot 'SessionMonitorTests.cs')) -ErrorAction Stop
     $fixture=Join-Path $RunDirectory 'monitor-fixture'
     [SessionMonitorTests]::Run($fixture)
     . (Join-Path $repo 'tools/benchmark/MonitorProtocol.ps1')
@@ -75,6 +82,10 @@ try{
     $receipt.PresetSHA256=Get-DDPresetHash $preset
     $receipt.NativePresetSHA256=Get-DDPresetHash $native
     [ordered]@{Status='experimental-monitor-candidate';RuntimeSHA256=$receipt.PluginSHA256;MeasuredRuntimeSHA256=$receipt.BaselinePluginSHA256;PresetSHA256=$receipt.PresetSHA256;MonitorEnabled=$true;PeriodSeconds=10;Diagnostics=$false;MaxFPS=0;OverrideVSync=$false;ExternalImport='not-tested';FullAcceptance=$false}|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $user 'preset.json') -Encoding UTF8
+    $receipt.Stage='user-zip'
+    $zip=Join-Path $PackageDirectory 'DDOptimizer-0.2.0-P5.M-user.zip'
+    [IO.Compression.ZipFile]::CreateFromDirectory($user,$zip)
+    $receipt.UserZipSHA256=Get-DDHash $zip;$receipt.UserCandidate='built'
     # Test the actual CMD -> Windows PowerShell -File path with Cyrillic/spaces and unrelated cwd.
     $receipt.Stage='collector-cmd'
     $collectDest=Join-Path $RunDirectory 'collector';[void][IO.Directory]::CreateDirectory($collectDest)
@@ -82,8 +93,8 @@ try{
     Push-Location $RunDirectory
     try{
         $cmd='""'+(Join-Path $user 'Collect-DDOptimizer-Logs.cmd')+'" -SessionOnly -SessionDirectory "'+$crash+'" -DestinationDirectory "'+$collectDest+'" < nul"'
-        & $env:ComSpec /d /s /c $cmd *> $null
-        if($LASTEXITCODE -ne 0){throw 'monitor-collector-cmd'}
+        $code=Invoke-DDFixtureCmd $cmd $RunDirectory
+        if($code -ne 0){throw 'monitor-collector-cmd'}
     }finally{Pop-Location}
     $collected=@(Get-ChildItem -LiteralPath $collectDest -Filter '*.zip')
     if($collected.Count -ne 1 -or (Get-DDHash $crashFile) -cne $before){throw 'monitor-collector-readonly'}
@@ -110,26 +121,32 @@ try{
         Push-Location $RunDirectory
         try{
             $prefix='""'+(Join-Path $user 'Install-DDOptimizer.cmd')+'" -GameRoot "'+$game+'" -BepInExZip "'+$loaderZip+'" -Choice '
-            & $env:ComSpec /d /s /c ($prefix+'Cancel < nul"') *> $null
-            if($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath (Get-DDSafePath $game $script:DDPlugin))){throw 'monitor-cmd-cancel'}
-            & $env:ComSpec /d /s /c ($prefix+'Apply < nul"') *> $null
-            if($LASTEXITCODE -ne 0 -or (Get-DDHash (Get-DDSafePath $game $script:DDPlugin)) -cne $receipt.PluginSHA256){throw 'monitor-cmd-install'}
+            $code=Invoke-DDFixtureCmd ($prefix+'Cancel < nul"') $RunDirectory
+            if($code -ne 0 -or (Test-Path -LiteralPath (Get-DDSafePath $game $script:DDPlugin))){throw 'monitor-cmd-cancel'}
+            # Verify explicit Keep respects an existing opt-out, and a locked cfg
+            # causes a failed installation to roll back rather than replacing it.
+            $code=Invoke-DDFixtureCmd ($prefix+'Keep < nul"') $RunDirectory
+            if($code -ne 0 -or (Get-DDHash $cfg) -cne $oldHash){throw 'monitor-keep-optout'}
+            $disable='""'+(Join-Path $user 'Disable-DDOptimizer.cmd')+'" -GameRoot "'+$game+'" < nul"'
+            if((Invoke-DDFixtureCmd $disable $RunDirectory) -ne 0){throw 'monitor-keep-disable'}
+            $held=[IO.File]::Open($cfg,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+            try{$failedCode=Invoke-DDFixtureCmd ($prefix+'Apply < nul"') $RunDirectory}finally{$held.Dispose()}
+            if($failedCode -eq 0 -or (Get-DDHash $cfg) -cne $oldHash -or (Test-Path -LiteralPath (Get-DDSafePath $game $script:DDPlugin)) -or (Test-Path -LiteralPath (Get-DDSafePath $game $script:DDJournal))){throw 'monitor-failed-install-rollback'}
+            $receipt.FailedInstallRollback='passed';$receipt.OptOutKeep='passed'
+            $code=Invoke-DDFixtureCmd ($prefix+'Apply < nul"') $RunDirectory
+            if($code -ne 0 -or (Get-DDHash (Get-DDSafePath $game $script:DDPlugin)) -cne $receipt.PluginSHA256){throw 'monitor-cmd-install'}
             $txn=Get-DDPresetRecord $game
             if(-not $txn -or $txn.Record.BeforeHash -cne $oldHash -or -not ([IO.File]::ReadAllText($cfg).Contains('Enabled = true'))){throw 'monitor-preset-backup'}
             # Native BepInEx normalization is the only alternate accepted cfg hash.
             [IO.File]::WriteAllBytes($cfg,$txn.Native.Bytes)
-            & $env:ComSpec /d /s /c ('""'+(Join-Path $user 'Disable-DDOptimizer.cmd')+'" -GameRoot "'+$game+'" < nul"') *> $null
-            if($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath (Get-DDSafePath $game $script:DDPlugin)) -or (Get-DDHash $cfg) -cne $txn.Record.NativeHash){throw 'monitor-disable'}
-            & $env:ComSpec /d /s /c ('""'+(Join-Path $user 'Restore-Previous-Config.cmd')+'" -GameRoot "'+$game+'" < nul"') *> $null
-            if($LASTEXITCODE -ne 0 -or (Get-DDHash $cfg) -cne $oldHash){throw 'monitor-restore'}
+            $code=Invoke-DDFixtureCmd $disable $RunDirectory
+            if($code -ne 0 -or (Test-Path -LiteralPath (Get-DDSafePath $game $script:DDPlugin)) -or (Get-DDHash $cfg) -cne $txn.Record.NativeHash){throw 'monitor-disable'}
+            $code=Invoke-DDFixtureCmd ('""'+(Join-Path $user 'Restore-Previous-Config.cmd')+'" -GameRoot "'+$game+'" < nul"') $RunDirectory
+            if($code -ne 0 -or (Get-DDHash $cfg) -cne $oldHash){throw 'monitor-restore'}
         }finally{Pop-Location}
         $receipt.InstallerFixture='passed'
     }
     $receipt.Offline=if($receipt.InstallerFixture -eq 'passed'){'passed'}else{'partial'}
-    $receipt.Stage='user-zip'
-    $zip=Join-Path $PackageDirectory 'DDOptimizer-0.2.0-P5.M-user.zip'
-    [IO.Compression.ZipFile]::CreateFromDirectory($user,$zip)
-    $receipt.UserZipSHA256=Get-DDHash $zip;$receipt.UserCandidate='built'
     $receipt.Stage='ordinary-preflight'
     # Current user's installed candidate and active session must never be replaced.
     if(@(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue).Count){$receipt.Ordinary='blocked-editor-active';$receipt.Status='offline-candidate';return}

@@ -46,7 +46,7 @@ function Test-DDMonitorObservation($Evidence,[bool]$RequireFooter) {
     if(@($samples|Where-Object {$_.intervalSeconds -lt 8 -or $_.intervalSeconds -gt 16 -or $_.privateMiB -le 0 -or $_.workingSetMiB -le 0 -or $null -eq $_.cpuPercent}).Count){$issues+='sample-metrics-or-interval'}
     if(@($samples|Where-Object gpuValid -eq $true).Count -lt 1){$issues+='gpu-unavailable'}
     $overhead=@($samples|Where-Object {$null -ne $_.samplerCpuPercent})
-    $avg=if($overhead.Count -eq $samples.Count -and $samples.Count){($overhead|Measure-Object samplerCpuPercent -Average).Average}else{$null}
+    $avg=if($overhead.Count -eq $samples.Count -and $samples.Count){($overhead|ForEach-Object {$_.samplerCpuPercent*$_.intervalSeconds}|Measure-Object -Sum).Sum/($overhead|Measure-Object intervalSeconds -Sum).Sum}else{$null}
     if($null -eq $avg -or $avg -gt .5){$issues+='monitor-cpu-budget-unverified'}
     if(@($active|Where-Object {$_.mainCaptureMs -gt 10 -or $_.unity.importsStarted -ne $null}).Count){$issues+='main-thread-or-observer-regression'}
     if($RequireFooter -and ($log.PartialTail -or -not $log.Footer -or $log.Footer.termination -cne 'quit-notified')){$issues+='clean-footer-unverified'}
