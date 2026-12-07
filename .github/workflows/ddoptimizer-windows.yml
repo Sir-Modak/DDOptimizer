@@ -213,6 +213,12 @@ jobs:
             if ('${{ contains(github.event.head_commit.message, '[monitor-observe]') }}' -eq 'true') { $testScript='tests/Windows-MonitorObserve.ps1' }
             if ('${{ contains(github.event.head_commit.message, '[monitor-upgrade]') }}' -eq 'true') { $testScript='tests/Windows-MonitorUpgrade.ps1' }
             if ('${{ contains(github.event.head_commit.message, '[p6-recovery]') }}' -eq 'true') { $testScript='tests/Windows-P6Recovery.ps1' }
+            if ('${{ contains(github.event.head_commit.message, '[p6-startup-authorized]') }}' -eq 'true') { $testScript='tests/Windows-P6Startup.ps1' }
+            if ('${{ contains(github.event.head_commit.message, '[p6-startup-prepare]') }}' -eq 'true') {
+              $tokens=$null; $errors=$null
+              [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $checkout 'tests/Windows-P6Startup.ps1'),[ref]$tokens,[ref]$errors)
+              if($errors.Count){throw 'P6 startup script parse failed.'}
+            }
             & (Join-Path $checkout $testScript) -RunDirectory (Join-Path $env:RUNNER_TEMP $env:DD_QA_CHECKOUT) -PackageDirectory (Join-Path $env:GITHUB_WORKSPACE ($env:DD_QA_CHECKOUT + '-package'))
           } catch { throw 'P5 validation failed; see receipt.' }
       - name: Publish P5 user candidate and separate evidence
