@@ -7,7 +7,7 @@ $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '../tools/benchmark/MonitorProtocol.ps1')
 $repo=Split-Path -Parent $PSScriptRoot
 $pluginHash='00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36'
-$adapterHash='633D00243A7B100E8323F50BC4CE8F4BDEEC701210B63C754C3504A69333A746'
+$adapterHash=$null
 $storyHash='50EDB829929720E67F6016151EBFCDC47F995BC6B7BE0F94645C75161369B702'
 $workloadHash='F0B0A8313DFD01DC29616C842C62F9175E4BC91470334CC28DA6A878A30DEE63'
 [void][IO.Directory]::CreateDirectory($RunDirectory)
@@ -105,20 +105,16 @@ try{
     $refReceipt=Get-Content -LiteralPath (Get-DDReferenceFile (Join-Path $reference.Root 'reference-story') 'reference.json') -Raw|ConvertFrom-Json
     if($reference.ManifestSHA256 -cne $workloadHash -or $refReceipt.StorySHA256 -cne $storyHash -or (Get-DDHash $sourceStory) -cne $storyHash -or $refReceipt.WorkloadSHA256 -cne $workloadHash -or $refReceipt.GameSHA256 -cne $installation.GameHash){throw 'reference-source-hash'}
     $r.ReferenceSHA256=$storyHash;$r.WorkloadSHA256=$workloadHash;$r.FixedAssets=$reference.Lines.Count
-    $r.Stage='pinned-adapter'
-    # Reuse the compiled and previously tested adapter; no runtime or adapter rebuild.
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
-    $ProgressPreference='SilentlyContinue'
-    $headers=@{Authorization='Bearer '+$env:DD_P5_TOKEN;Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}
-    $zip=Join-Path $RunDirectory 'adapter.zip'
-    Invoke-WebRequest -UseBasicParsing -Uri 'https://api.github.com/repos/Sir-Modak/DDOptimizer/actions/artifacts/16103973974/zip' -Headers $headers -OutFile $zip -TimeoutSec 60
-    $env:DD_P5_TOKEN=$null;$headers=$null
-    if((Get-DDHash $zip) -cne '00AADA653B13997B710B3339518AE5B82021380A47226558D44F1713039721E4'){throw 'reference-adapter-archive-hash'}
-    $adir=Join-Path $RunDirectory 'adapter'
-    [IO.Compression.ZipFile]::ExtractToDirectory($zip,$adir)
-    $sourceAdapter=Join-Path $adir 'DDScenario.dll'
-    if((Get-DDHash $sourceAdapter) -cne $adapterHash){throw 'reference-adapter-hash'}
+    $r.Stage='compile-adapter-only'
+    # The first run verified the owned reference and catalog, then failed on
+    # a duplicate signal. Recompile only the existing test adapter with that
+    # one-line fix; the installed runtime is never built or replaced.
+    $env:DD_P5_TOKEN=$null
+    $sourceAdapter=Join-Path $RunDirectory 'DDScenario.dll'
+    & (Join-Path $repo 'scripts/Build.ps1') -GameRoot $root -ScenarioOnly -ScenarioOutput $sourceAdapter
+    $adapterHash=Get-DDHash $sourceAdapter
+    if($adapterHash -cnotmatch '^[A-F0-9]{64}$'){throw 'reference-adapter-hash'}
+    $r.AdapterSHA256=$adapterHash;$r.AdapterRebuilt=$true
     $session=(Get-Process -Id $PID).SessionId
     $clients=@(Get-Process -Name steam -ErrorAction SilentlyContinue|Where-Object SessionId -eq $session)
     try{

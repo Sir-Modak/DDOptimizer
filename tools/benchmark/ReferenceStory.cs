@@ -997,7 +997,9 @@ internal sealed partial class EditorScenario
                 }
             }
 
-            if (File.Exists(Path.Combine(root, "smoke")))
+            // The P4 observer writes these same catalog render/view signals.
+            // When ordinary smoke and timed P4 windows are combined, only one producer may write them.
+            if (!p4Measure && File.Exists(Path.Combine(root, "smoke")))
                 foreach (var frame in VerifySmokeRender("catalog")) yield return frame;
             Write("catalog-focus", (catalogNativeAgreement && NativeFocusAgrees() &&
                 focusEpoch == catalogFocusEpoch && catalogFocused == Application.isFocused ? "1" : "0") +
