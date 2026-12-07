@@ -285,3 +285,5 @@ P5.M continuation 07.12.2026: runner connected. Both runs 47846753680 (job 14672
 
 
 After owner restarted runner non-elevated, retried ONLY failed job 146770900141 of run 47847761475. Latest attempt job 146827035494: setup, privilege/revision gate and isolated checkout passed; validation step in_progress at observation, legacy job skipped. No prior accepted benchmark repeated. Compilation, offline and ordinary evidence still pending publication; no user ZIP claim until verified artifact. No additional code changes.
+
+P5.M continuation: prior artifact 16084364412 independently verified SHA256/CRC; DLL preserved. Diagnostic run 47879886023 artifact 16087765339, both locked and unlocked Apply exit 1 with `preset-native-parser-failed-preset-native-MethodInvocationException` before loader/plugin/journal changes. Earlier locked rollback test did not reach actual file replacement, so its PASS only proves no mutation, not transaction rollback. Exact exception source still obscured by parser wrapper; narrow stage/inner exception metadata and same fixture config against real managed directory probe added. No compile/core/collector/opt-out/cursor repeats.

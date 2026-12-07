@@ -73,6 +73,7 @@ public static class DDPresetParser
 }
 '@
 $work=New-DDWorkDirectory
+$stage='unity-hash'
 try {
     # Primitive bool/int converters need no Unity objects. Verify the pinned
     # actual assemblies and load only managed metadata in this child process.
@@ -80,11 +81,14 @@ try {
     foreach($name in @('UnityEngine.CoreModule.dll','UnityEngine.dll')) {
         $file=Join-Path $Managed $name
         if ((Get-DDHash $file) -cne $expected[$name]) { throw 'preset-native-unity-hash' }
+        $stage='load-'+[IO.Path]::GetFileNameWithoutExtension($name)
         [void][Reflection.Assembly]::LoadFrom($file)
     }
     $file=Join-Path $Core 'BepInEx.dll'
     if ((Get-DDHash $file) -cne 'A64AC503266928D4A939821FBA912B0510BA4AF50A9649072F0C408146ABAD63') { throw 'preset-native-parser-hash' }
+    $stage='compile-parser'
     Add-Type -TypeDefinition $code -Language CSharp -ErrorAction Stop
+    $stage='invoke-parser'
     [DDPresetParser]::Read($Core,$work,$InputFile,$OutputFile,($Mode -eq 'Diagnostic'),$script:DDPresetMonitor)
     exit 0
 } catch {
@@ -94,7 +98,19 @@ try {
         if ($ex.Message -cmatch '^preset-native-[A-Za-z0-9-]+$') {$safe=$ex.Message;break}
         $ex=$ex.InnerException
     }
-    if (-not $safe){$safe='preset-native-'+$_.Exception.GetType().Name}
+    if (-not $safe){
+        $parts=@('preset-native',$stage)
+        $ex=$_.Exception
+        for($i=0;$ex -and $i -lt 6;$i++){
+            $parts+=@($ex.GetType().Name)
+            if($ex -is [IO.FileNotFoundException] -or $ex -is [IO.FileLoadException]){
+                $assemblyName=([string]$ex.FileName -split ',')[0]
+                if($assemblyName -cmatch '^(?:UnityEngine(?:\.[A-Za-z0-9]+)*|netstandard|mscorlib|System(?:\.[A-Za-z0-9]+)*|BepInEx|0Harmony)(?:\.dll)?$'){$parts+=@($assemblyName.Replace('.','_'))}
+            }
+            $ex=$ex.InnerException
+        }
+        $safe=$parts -join '-'
+    }
     Write-Output $safe.Substring(0,[math]::Min(98,$safe.Length))
     exit 1
 } finally {

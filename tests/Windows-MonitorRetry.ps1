@@ -85,7 +85,7 @@ try{
     $buildDir=Join-Path $user 'build'
     if((Get-DDHash (Join-Path $buildDir 'DDOptimizer.dll')) -cne $receipt.PluginSHA256){throw 'monitor-prior-runtime-hash'}
     # Overlay only installer changes after diagnosis, not previously tested files.
-    foreach($rel in @('scripts/Install-UserPreset.ps1','scripts/UserPreset.ps1')){
+    foreach($rel in @('scripts/Install-UserPreset.ps1','scripts/UserPreset.ps1','scripts/Test-PresetParser.ps1')){
         [IO.File]::Copy((Join-Path $repo $rel),(Join-Path $user $rel),$true)
     }
     . (Join-Path $user 'scripts/UserPreset.ps1')
@@ -110,6 +110,11 @@ try{
         [void][IO.Directory]::CreateDirectory((Split-Path -Parent $cfg))
         $old=[Text.UTF8Encoding]::new($false).GetBytes(('[General]','Enabled = false','[SessionMonitor]','Enabled = false','# prior setting')-join [Environment]::NewLine)
         [IO.File]::WriteAllBytes($cfg,$old);$oldHash=Get-DDHash $cfg
+        # Same fixture config through actual native parser using the real managed directory,
+        # without touching the installation. Separates dependency environment from config.
+        $probe=[ordered]@{Label='real-managed-parser-probe';Status='unknown'}
+        try{[void](Get-DDPresetNativeBytes (Convert-DDPresetBytes $old $false) (Join-Path $loader 'BepInEx/core') (Split-Path -Parent $installation.Assembly) $false);$probe.Status='passed'}catch{$probe.Status='failed';$probe.Error=Get-DDCleanOutput $_.Exception.Message}
+        $observations.Add([pscustomobject]$probe)
         Push-Location $RunDirectory
         try{
             $prefix='""'+(Join-Path $user 'Install-DDOptimizer.cmd')+'" -GameRoot "'+$game+'" -BepInExZip "'+$loaderZip+'" -Choice '
@@ -131,7 +136,7 @@ try{
             [IO.File]::WriteAllBytes($cfg,$txn.Native.Bytes)
             $code=Invoke-DDFixtureCmd $disable $RunDirectory 'disable'
             if($code -ne 0 -or (Test-Path -LiteralPath (Get-DDSafePath $game $script:DDPlugin)) -or (Get-DDHash $cfg) -cne $txn.Record.NativeHash){throw 'monitor-disable'}
-            $code=Invoke-DDFixtureCmd ('""'+(Join-Path $user 'Restore-Previous-Config.cmd')+'" -GameRoot "'+$game+'" < nul"') $RunDirectory
+            $code=Invoke-DDFixtureCmd ('""'+(Join-Path $user 'Restore-Previous-Config.cmd')+'" -GameRoot "'+$game+'" < nul"') $RunDirectory 'restore'
             if($code -ne 0 -or (Get-DDHash $cfg) -cne $oldHash){throw 'monitor-restore'}
         }finally{Pop-Location}
         Observe-DDInstall $game 'after-restore'
