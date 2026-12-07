@@ -1,6 +1,7 @@
 [CmdletBinding()]
-param([string]$RunDirectory,[string]$PackageDirectory,[switch]$Edit,[switch]$BindingProbe,[switch]$Control,[string]$PreparedAdapter)
+param([string]$RunDirectory,[string]$PackageDirectory,[switch]$Edit,[switch]$BindingProbe,[switch]$Control,[switch]$ColdOnly,[string]$PreparedAdapter)
 if($Control -and -not $BindingProbe){throw 'reference-control-scope'}
+if($ColdOnly -and (-not $BindingProbe -or $Control)){throw 'reference-cold-scope'}
 if($BindingProbe){$Edit=$true}
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '../scripts/Deployment.ps1')
@@ -17,7 +18,7 @@ $workloadHash='F0B0A8313DFD01DC29616C842C62F9175E4BC91470334CC28DA6A878A30DEE63'
 $r=[ordered]@{Schema=1;Status='blocked';Stage='preflight';Requested=$false;RuntimeSHA256=$pluginHash;AdapterSHA256=$adapterHash;RuntimeRebuilt=$false;AdapterRebuilt=$false;AdapterInstalled=$false;AdapterRemoved=$false;ProfileRollback='not-claimed';Scope='owned-reference-copy';ExternalImport='not-run';PixelAlpha='not-tested';Grid='not-tested';NewSaveReopen='not-tested';CloseOutcome='not-requested';Issues=@();Signals=[ordered]@{};ReferenceEvidence=@()}
 $arm=$null;$adapter=$null;$job=$null;$observation=$null;$launch=$null;$ownedPid=0;$adapterInstalled=$false;$root=$null;$dataRoot=$null;$idle=$null;$request=[ordered]@{Status='not-requested';Returned=$false}
 if($Edit){$r.Scope='owned-reference-edit';$r.ExternalImport='not-tested-shared-write-set';$r.RegisteredDrag='not-tested';$r.Transform='not-tested'}
-if($BindingProbe){$r.Scope='preserved-archive-binding';$r.Control=[bool]$Control;$r.RegisteredDrag='previously-accepted';$r.Transform='previously-accepted'}
+if($BindingProbe){$r.Scope='preserved-archive-binding';$r.Control=[bool]$Control;$r.ColdOnly=[bool]$ColdOnly;$r.RegisteredDrag='previously-accepted';$r.Transform='previously-accepted'}
 $cleanupSafe=$false;$scopeHealthy=$false;$cfgHash=$null;$sourceStory=$null
 function Assert-ReferenceRecoveryClear {
     Assert-DDDirectoryTree $dataRoot
@@ -166,6 +167,7 @@ try{
     [IO.File]::WriteAllLines((Join-Path $arm 'reference-plan'),[string[]]$reference.Lines,[Text.UTF8Encoding]::new($false))
     [IO.File]::WriteAllText((Join-Path $arm 'manifest-key'),[guid]::NewGuid().ToString('N')+[guid]::NewGuid().ToString('N'))
     [IO.File]::WriteAllText((Join-Path $arm 'permit'),$(if($BindingProbe){'p6-edit-probe'}elseif($Edit){'p6-edit'}else{'reference-benchmark'}))
+    if($ColdOnly){[IO.File]::Open((Join-Path $arm 'probe-cold-only'),[IO.FileMode]::CreateNew).Dispose()}
     # No benchmark or repeated scene workload in edit mode.
     if(-not $Edit){foreach($name in @('user-preset','smoke','performance')){[IO.File]::Open((Join-Path $arm $name),[IO.FileMode]::CreateNew).Dispose()}}
     $adapter=Get-DDSafePath $root 'BepInEx/plugins/DDScenario.dll'
@@ -245,8 +247,10 @@ try{
         if(-not $r.ModeVerified){$r.Issues+=@('probe-mode-unverified')}
         $r.BindingCold=$r.Signals['probe-cold-binding'];$r.BindingWarm=$r.Signals['probe-warm-binding']
         $r.RenderCold=$r.Signals['probe-cold-render'];$r.RenderWarm=$r.Signals['probe-warm-render']
-        if($r.BindingCold -ne 'passed' -or $r.BindingWarm -ne 'passed' -or $r.RenderCold -ne 'passed' -or $r.RenderWarm -ne 'passed'){$r.Issues+=@('probe-binding-or-render-failed')}
-        $r.NewSaveReopen=if($r.BindingCold -eq 'passed' -and $r.BindingWarm -eq 'passed' -and $r.RenderCold -eq 'passed' -and $r.RenderWarm -eq 'passed'){'preserved-archive-load-passed'}else{'not-confirmed'}
+        $coldPassed=$r.BindingCold -eq 'passed' -and $r.RenderCold -eq 'passed'
+        $warmPassed=$r.BindingWarm -eq 'passed' -and $r.RenderWarm -eq 'passed'
+        if(-not $coldPassed -or (-not $ColdOnly -and -not $warmPassed)){$r.Issues+=@('probe-binding-or-render-failed')}
+        $r.NewSaveReopen=if($ColdOnly -and $coldPassed){'preserved-archive-cold-load-passed'}elseif($coldPassed -and $warmPassed){'preserved-archive-load-passed'}else{'not-confirmed'}
         if(-not $Control){
             $grid=$r.Signals['probe-grid-stamp'] -ceq 'QuadThick 11.33716 0.00000 0.00000 1.000 1.000 1.000 1.000 0'
             $r.Grid=if($grid -and $r.Signals['edit-grid-pixels'] -cmatch '^\d+\.\d+ \d+ \d+$'){'pixels-and-persistence-passed'}elseif($grid){'persistence-passed-pixels-unverified'}else{'not-confirmed'}
@@ -383,7 +387,7 @@ try{
     }
     if(-not $r.AdapterRemoved -or $r.CleanupDeferred){$r.Issues+=@('owned-cleanup-deferred')}
     if($r.Requested -and (-not $r.ConfigUnchanged -or -not $r.RuntimeUnchanged -or -not $r.ReferenceUnchanged)){$r.Issues+=@('source-or-installation-unverified')}
-    $passed=if($Edit){'edit-workload-passed'}else{'reference-workload-passed'}
+    $passed=if($ColdOnly){'preserved-archive-cold-grid-passed'}elseif($Edit){'edit-workload-passed'}else{'reference-workload-passed'}
     if($r.Status -eq 'observed' -and -not $r.Issues.Count){$r.Status=$passed}elseif($r.Requested){$r.Status=if($Edit){'edit-workload-incomplete'}else{'reference-workload-incomplete'}}
     $r|ConvertTo-Json -Depth 14|Set-Content -LiteralPath (Join-Path $PackageDirectory $(if($BindingProbe){if($Control){'binding-control.json'}else{'binding-optimized.json'}}elseif($Edit){'edit-receipt.json'}else{'reference-receipt.json'})) -Encoding UTF8
     # Existing read-only, bounded, sanitized JSONL collection; no raw Unity log.

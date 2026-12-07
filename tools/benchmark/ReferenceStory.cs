@@ -1320,7 +1320,9 @@ internal sealed partial class EditorScenario
             if(storage.IsSaveFileOpen||Find<StoryMainUI>().Length!=0)throw new InvalidOperationException("probe-foreign");
             Dictionary<int,EditSerializedState> serialized=null;
             string expectedGrid="QuadThick 11.33716 0.00000 0.00000 1.000 1.000 1.000 1.000 0";
-            foreach(string phase in new[]{"cold","warm"}){
+            bool coldOnly=File.Exists(Path.Combine(root,"probe-cold-only"));
+            if(coldOnly&&control)throw new InvalidOperationException("probe-cold-only-control");
+            foreach(string phase in coldOnly?new[]{"cold"}:new[]{"cold","warm"}){
                 stage="probe-open-"+phase;
                 if(storage.IsSaveFileOpen||HashFile(CampaignPath)!=hash)throw new InvalidOperationException("probe-owned-source");
                 storage.OpenSaveFile(CampaignPath,null,null);
@@ -1357,7 +1359,7 @@ internal sealed partial class EditorScenario
                         }
                     }finally{(render as IDisposable)?.Dispose();}
                     Write("probe-"+phase+"-render",rendered?"passed":"failed");
-                    if(phase=="warm"&&!control&&rendered){
+                    if((phase=="warm"||coldOnly)&&!control&&rendered){
                         var manager=Find<DynamicDungeons.Grid.GridManager>().Single();
                         var grid=EditReadGrid(manager);
                         if(grid!=null){
@@ -1383,7 +1385,7 @@ internal sealed partial class EditorScenario
                 foreach(var frame in ReturnReference(storage))yield return frame;
                 storage.CloseCurrentSaveFile(null,null);
                 if(storage.IsSaveFileOpen||!File.Exists(CampaignPath))throw new InvalidOperationException("probe-close");
-                if(phase=="cold"){
+                if(phase=="cold"&&!coldOnly){
                     // Native close can save the owned copy. Reset ONLY this
                     // scratch file to the exact immutable archive, never profile.
                     File.Copy(immutable,CampaignPath,true);
