@@ -49,7 +49,7 @@ function Test-OwnedCommand {
 function Read-ReferenceSignals {
     $names=@('startup-end','catalog-start','catalog-ready','scroll-away-1','offscreen-1','scroll-return-1','scroll-away-2','offscreen-2','scroll-return-2','catalog-end','static-ready','static-end','animated-transition-1','animated-verified-1','animated-ready','animated-end','static-transition-1','static-verified-1','animated-transition-2','animated-verified-2','static-transition-2','static-verified-2','recovery-ready','recovery-end','steady-ready','catalog-manifest','catalog-viewport','catalog-focus','catalog-scope','cycle-1','cycle-2','display','settings','focus-gate','smoke-manifest','error','error-stack')
     $names+=@(foreach($n in @('catalog','static','animated','recovery')){'smoke-render-'+$n;'smoke-view-'+$n;'p4-window-'+$n;'p4-fps-'+$n})
-    if($Edit){$names=@('startup-end','error','error-stack','edit-drag','edit-before','edit-after','edit-geometry-initial','edit-story-saved','edit-campaign-saved','edit-archive-sha256','edit-reopened','edit-geometry-reopened','edit-grid-initial','edit-grid-reopened','edit-grid-pixels','edit-grid-error','edit-persisted','edit-ready')}
+    if($Edit){$names=@('startup-end','error','error-stack','edit-drag','edit-before','edit-after','edit-geometry-initial','edit-story-saved','edit-campaign-saved','edit-archive-sha256','edit-reopened','edit-geometry-reopened','edit-grid-types','edit-grid-initial','edit-grid-reopened','edit-grid-pixels','edit-grid-error','edit-grid-config-error','edit-grid-persistence-error','edit-persisted','edit-ready')}
     foreach($name in $names){
         $p=Join-Path $arm $name
         if(-not(Test-Path -LiteralPath $p -PathType Leaf)){continue}
@@ -212,10 +212,11 @@ try{
     if($Edit){
         $r.RegisteredDrag=if($r.Signals['edit-drag'] -ceq 'native-catalog-registered-resource'){'passed'}else{'not-confirmed'}
         $r.Transform=if($r.Signals.Contains('edit-before') -and $r.Signals.Contains('edit-after') -and $r.Signals['edit-before'] -cne $r.Signals['edit-after']){'passed'}else{'not-confirmed'}
-        $r.NewSaveReopen=if($r.Signals['edit-persisted'] -ceq 'ids-content-geometry-grid-verified' -and
+        $r.NewSaveReopen=if($r.Signals['edit-persisted'] -ceq 'ids-content-geometry-verified' -and
             $r.Signals['edit-story-saved'] -ceq 'native' -and $r.Signals['edit-campaign-saved'] -ceq 'native-closed' -and
             $r.Signals['edit-archive-sha256'] -cmatch '^[A-F0-9]{64}$' -and $r.Signals['edit-archive-sha256'] -cne $storyHash){'passed'}else{'not-confirmed'}
-        $r.Grid=if($r.Signals['edit-grid-pixels'] -cmatch '^\d+\.\d+ \d+ \d+$' -and $r.NewSaveReopen -eq 'passed'){'pixels-and-persistence-passed'}elseif($r.NewSaveReopen -eq 'passed'){'persistence-passed-pixels-unverified'}else{'not-confirmed'}
+        $gridPersisted=$r.Signals.Contains('edit-grid-initial') -and $r.Signals['edit-grid-initial'] -ceq $r.Signals['edit-grid-reopened']
+        $r.Grid=if($gridPersisted -and $r.Signals['edit-grid-pixels'] -cmatch '^\d+\.\d+ \d+ \d+$' -and $r.NewSaveReopen -eq 'passed'){'pixels-and-persistence-passed'}elseif($gridPersisted){'persistence-passed-pixels-unverified'}else{'not-confirmed'}
         foreach($key in @('RegisteredDrag','Transform','NewSaveReopen')){if($r[$key] -ne 'passed'){$r.Issues+=@('edit-'+$key+'-unverified')}}
         if($r.Grid -ne 'pixels-and-persistence-passed'){$r.Issues+=@('edit-grid-pixels-unverified')}
     }else{

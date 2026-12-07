@@ -1099,6 +1099,24 @@ internal sealed partial class EditorScenario
         setter.Invoke(manager,new object[]{data,false});
     }
 
+    // Native FromDataClass accepts type 0 as no grid; an empty scene need not
+    // have a GridData instance. Use the actual registered grid implementations,
+    // never infer an enum number from an English label.
+    private GridData EditSelectGrid(object manager, float size)
+    {
+        var field=manager.GetType().GetField("grids",BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic);
+        var native=field?.GetValue(null) as IDictionary;
+        if(native==null)throw new MissingMemberException("edit-native-grid-registry");
+        var candidates=native.Keys.Cast<object>().Where(k=>Convert.ToInt32(k,CultureInfo.InvariantCulture)!=0 &&
+            native[k]!=null && Enum.IsDefined(typeof(DynamicDungeons.Grid.GridType),k)).OrderBy(k=>Convert.ToInt32(k,CultureInfo.InvariantCulture)).ToArray();
+        if(candidates.Length==0)throw new InvalidOperationException("edit-no-native-grid");
+        Write("edit-grid-types",string.Join(" ",candidates.Select(k=>k.ToString())));
+        var square=candidates.Where(k=>k.ToString().IndexOf("square",StringComparison.OrdinalIgnoreCase)>=0 ||
+            k.ToString().IndexOf("rect",StringComparison.OrdinalIgnoreCase)>=0).ToArray();
+        var key=square.Length==1?square[0]:candidates[0];
+        return new GridData {type=(DynamicDungeons.Grid.GridType)key,color=Color.white,offset=Vector2.zero,size=size,isFixed=false};
+    }
+
     private static string EditGridStamp(GridData grid) => FormattableString.Invariant(
         $"{grid.type} {grid.size:F5} {grid.offset.x:F5} {grid.offset.y:F5} {grid.color.r:F3} {grid.color.g:F3} {grid.color.b:F3} {grid.color.a:F3} {(grid.isFixed?1:0)}");
 
@@ -1113,7 +1131,7 @@ internal sealed partial class EditorScenario
             using(var frames=new ImportCameraFrames(cam)){
                 Color32[] off=null,on=null;
                 frames.Color(Color.black);
-                EditApplyGrid(manager,ControlledGrid(original,false));
+                EditApplyGrid(manager,new GridData {type=original.type,color=new Color(original.color.r,original.color.g,original.color.b,0),offset=original.offset,size=original.size,isFixed=original.isFixed});
                 foreach(var f in ReadImportFrame(frames,x=>off=x))yield return f;
                 EditApplyGrid(manager,original);
                 foreach(var f in ReadImportFrame(frames,x=>on=x))yield return f;
@@ -1202,12 +1220,18 @@ internal sealed partial class EditorScenario
             foreach(var frame in EditCheckProps(storage,states))yield return frame;
             stage="edit-grid-config";
             var manager=Find<DynamicDungeons.Grid.GridManager>().Single();
-            var configured=ControlledGrid(EditReadGrid(manager),true);
-            configured.size=Vector3.Distance(cam.ViewportToWorldPoint(new Vector3(0,.5f,z)),
-                cam.ViewportToWorldPoint(new Vector3(1,.5f,z)))/12f;
-            EditApplyGrid(manager,configured);
-            var expectedGrid=EditGridStamp(EditReadGrid(manager));
-            Write("edit-grid-initial",expectedGrid);
+            string expectedGrid=null;
+            try{
+                float gridSize=Vector3.Distance(cam.ViewportToWorldPoint(new Vector3(0,.5f,z)),
+                    cam.ViewportToWorldPoint(new Vector3(1,.5f,z)))/12f;
+                var configured=EditSelectGrid(manager,gridSize);
+                EditApplyGrid(manager,configured);
+                var actual=EditReadGrid(manager);
+                if(actual==null||actual.type!=configured.type||actual.size<=0||actual.color.a<.9f||actual.isFixed)
+                    throw new InvalidOperationException("edit-grid-native-configuration");
+                expectedGrid=EditGridStamp(actual);
+                Write("edit-grid-initial",expectedGrid);
+            }catch(Exception ex){Write("edit-grid-config-error",ex.GetType().Name);}
             stage="edit-native-save";
             if(!OwnsCampaign(storage))throw new InvalidOperationException("edit-foreign");
             var data=story.ToDataClass();
@@ -1236,23 +1260,32 @@ internal sealed partial class EditorScenario
             added=Find<Prop>().Single(x=>x.PropId==after.Id);
             Write("edit-reopened",EditNumbers(EditState(added,assetToPlace)));
             Write("edit-geometry-reopened",ImportGeometry(Camera.main,added,assetToPlace));
-            manager=Find<DynamicDungeons.Grid.GridManager>().Single();
-            if(EditGridStamp(EditReadGrid(manager))!=expectedGrid)throw new InvalidOperationException("edit-grid-persistence");
-            Write("edit-grid-reopened",expectedGrid);
-            Write("edit-persisted","ids-content-geometry-grid-verified");
-            // Pixel verification is independent of native save/reopen; preserve
-            // successful editing evidence if camera target is unavailable.
-            stage="edit-grid-pixel-render";
-            var pixels=EditGridRender(storage,added).GetEnumerator();
-            try{
-                while(true){
-                    bool more;
-                    try{more=pixels.MoveNext();}
-                    catch(Exception ex){Write("edit-grid-error",ex.GetType().Name);break;}
-                    if(!more)break;
-                    yield return pixels.Current;
-                }
-            }finally{(pixels as IDisposable)?.Dispose();}
+            Write("edit-persisted","ids-content-geometry-verified");
+            // Grid persistence and actual pixel output are separate criteria.
+            // A grid-specific failure must not erase the proven save/reopen.
+            bool gridPersisted=false;
+            if(expectedGrid!=null){
+                try{
+                    manager=Find<DynamicDungeons.Grid.GridManager>().Single();
+                    var actual=EditReadGrid(manager);
+                    if(actual==null||EditGridStamp(actual)!=expectedGrid)throw new InvalidOperationException("edit-grid-persistence");
+                    Write("edit-grid-reopened",expectedGrid);
+                    gridPersisted=true;
+                }catch(Exception ex){Write("edit-grid-persistence-error",ex.GetType().Name);}
+            }
+            if(gridPersisted){
+                stage="edit-grid-pixel-render";
+                var pixels=EditGridRender(storage,added).GetEnumerator();
+                try{
+                    while(true){
+                        bool more;
+                        try{more=pixels.MoveNext();}
+                        catch(Exception ex){Write("edit-grid-error",ex.GetType().Name);break;}
+                        if(!more)break;
+                        yield return pixels.Current;
+                    }
+                }finally{(pixels as IDisposable)?.Dispose();}
+            }
             foreach(var frame in ReturnReference(storage))yield return frame;
             if(!OwnsCampaign(storage))throw new InvalidOperationException("edit-foreign");
             storage.CloseCurrentSaveFile(null,null);
