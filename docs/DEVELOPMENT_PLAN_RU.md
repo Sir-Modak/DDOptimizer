@@ -2,7 +2,7 @@
 
 ## Актуальное решение куратора — 05.12.2026
 
-Владелец утвердил переход к пересмотренному плану [аудита](CURATOR_AUDIT_P5_RU.md). **Единственное активное задание: [P5.2](CHAT_DEVELOPER_TASK_P5_2_RU.md)**. Оно заменяет прежнюю очередность P4/P5. Исторические записи ниже сохраняются как история.
+Владелец утвердил переход к пересмотренному плану [аудита](CURATOR_AUDIT_P5_RU.md). **Единственное активное задание: [P5.M — дорелизный мониторинг](CHAT_DEVELOPER_TASK_PRERELEASE_MONITOR_RU.md)**. Оно заменяет прежнюю очередность P4/P5. Исторические записи ниже сохраняются как история.
 
 | Этап | Текущий статус |
 | --- | --- |
@@ -12,8 +12,10 @@
 | P4 | Частично принят: 2/4 сопоставимых окон; измеренный runtime C3DF8F3B0C2EFA65D7F8C91FDD75717D661AE5F223BC122E775B056275B87206 |
 | P5.0 | Принят: контрольная база закреплена, обычная активация проверена |
 | P5.1 | Принят: 8 фактических снимков, выбран узкий RGB24 кандидат |
-| P5.2 | Активен: доказательство безопасности и условная реализация одного кандидата |
-| P5.3–P7 | Ожидают отдельных заданий |
+| P5.2 | Завершён: NO-GO, безопасность static CPU-copy не доказана |
+| P5.3 | Не требуется без нового безопасного кандидата |
+| P5.M | Активен: обязательный автоматический дорелизный мониторинг |
+| P6–P7 | Ожидают отдельных заданий |
 
 Результат [P4 run 47439747930](https://github.com/Sir-Modak/DDOptimizer/actions/runs/47439747930), artifact 15897816440, revision 5c7a43f83cd0333e4062da8c25cb8f9c078a7020: обе фазы valid, execution complete, overall invalid/partially-matched, 2/4 valid windows, rollback/source verified, profile rollback not verified. Статика Private −48.91%, Dedicated −39.23%; динамика Private −42.30%, Dedicated −39.17%, main-camera FPS +24.97%, CPU +1.59% относительных. Детали, исходные хеши и ограничения — в аудите. Пройденные тесты не повторять.
 
@@ -262,3 +264,8 @@ Run 47556609975 / artifact 15947724321: second offline attempt failed ParseExcep
 ### P5.2 — итог no-go по safety gate
 
 [Заключение](P5_2_STATIC_SAFETY_RU.md), [read-only run 47561092235](https://github.com/Sir-Modak/DDOptimizer/actions/runs/47561092235) success, artifact 15949249012, SHA256 FB911FFCE2E340B2FF6CB93AA664398D6263B28471FE7C643BCA2629B7FE7F0A, CRC verified. 59 targeted bodies, 49 direct sprite/owner references, 16 CPU/readability sink methods, 8 installed UI Image methods. Confirmed native create/update/duplicate, shared asset/thumbnail, scene bounds/scale, file-copy save path and post-publication delegate. Image.IsRaycastLocationValid IL_010D GetPixelBilinear for 0<threshold<=1; setter checks isReadable and throws. No direct threshold calls in game, field not SerializeField, no proven nonzero threshold/actual regression. Future bindings/callbacks and actual pixel/drag/reimport safety not certified. Exact eligible subset unknown; 0 certified safe, 649.156875 MiB theoretical ceiling only. P2 external import remains blocked, old guard unchanged; owned reference alone cannot satisfy all mandatory downstream checks. No new runtime hook, candidate DLL, practical run, or optimization claim. Preserved P5.0 ZIP 65A3A2F3… and DLL C3DF8F3B… independently checked; no changes to installation/user profile/originals. P5.2 delivered justified no-go, curator decision required; P5.3 not started, no alternative optimization/merge/release.
+
+
+### Решение куратора 07.12.2026 — P5.2 no-go и дорелизный мониторинг
+
+P5.2 принят как завершённое условное исследование с решением NO-GO; куратор проверил read-only artifact 15949249012 CRC/SHA256 FB911FFCE2E340B2FF6CB93AA664398D6263B28471FE7C643BCA2629B7FE7F0A, metadata-observed, EditorLaunched/InstallationModified/ProfileModified/RuntimeModified=false, 59 selected bodies, 16 CPU-access sinks, 8 UI methods, PrefabDataRead=false. Нет безопасно подтверждённого нового кандидата, поэтому P5.3 не проводить. Измеренный baseline сохранён. Локальный архив владельца от 07.12 подтверждает установленную оригинальную игровую DLL, P5.0 runtime и все пять config flags true; Video preview patch active, остальные runtime states не подтверждены этим логом. Diagnostics=false, исторических метрик нет. Cursor texture not CPU accessible — прицельно проверить происхождение, не приписывать моду без доказательств. Владелец прямо требует дополнительный автоматический локальный журнал нагрузки во всех дорелизных сборках; [P5.M](CHAT_DEVELOPER_TASK_PRERELEASE_MONITOR_RU.md) активен, монитор и сбор архивов обязательны для следующего пользовательского пакета. Не запускать повторные завершённые проверки, не менять качество, не активировать P6/P7 до решения куратора. Личные raw logs в репозиторий не добавлялись.
