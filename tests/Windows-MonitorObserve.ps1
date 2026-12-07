@@ -83,7 +83,7 @@ if($game){
         if(Test-Path -LiteralPath $plugin -PathType Leaf){$pi=Get-Item -LiteralPath $plugin;$report.PluginCreationUtc=$pi.CreationTimeUtc.ToString('O');$report.PluginWriteUtc=$pi.LastWriteTimeUtc.ToString('O')}
         $jp=Get-DDSafePath $game.Root $script:DDJournal
         if(Test-Path -LiteralPath $jp -PathType Leaf){$ji=Get-Item -LiteralPath $jp;$report.InstallJournalWriteUtc=$ji.LastWriteTimeUtc.ToString('O');try{$jr=(Read-Bounded $jp 65536).Text|ConvertFrom-Json;if($jr.PluginSHA256 -cmatch '^[A-F0-9]{64}$'){$report.JournalPluginSHA256=$jr.PluginSHA256}}catch{}}
-        $report.Installation=switch($report.PluginSHA256){'66B51AC54E8ABB3C0D5BFDEC905731071C16149A472327FDD85871D03BB4D1B3'{'P5.M'};'C3DF8F3B0C2EFA65D7F8C91FDD75717D661AE5F223BC122E775B056275B87206'{'P5.0'};'absent'{'absent'};default{'unknown'}}
+        $report.Installation=switch($report.PluginSHA256){'00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36'{'P6-memory-fix'};'66B51AC54E8ABB3C0D5BFDEC905731071C16149A472327FDD85871D03BB4D1B3'{'P5.M'};'C3DF8F3B0C2EFA65D7F8C91FDD75717D661AE5F223BC122E775B056275B87206'{'P5.0'};'absent'{'absent'};default{'unknown'}}
         $cfg=Get-DDSafePath $game.Root 'BepInEx/config/org.ddoptimizer.core.cfg'
         $report.Config=[ordered]@{}
         if(Test-Path -LiteralPath $cfg -PathType Leaf){
