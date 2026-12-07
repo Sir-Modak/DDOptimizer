@@ -100,7 +100,10 @@ try{
     $receipt.InjectedUpdateSHA256=Get-DDHash $updateScript
     $code=Invoke-Cmd ($prefix+'Apply < nul"') 'failure-after-old-removed'
     $receipt.Stage='verify-recovery'
-    if($code -eq 0 -or 'upgrade-fault-after-undo-observed' -notin @($receipt.Observations[-1].Codes) -or 'upgrade-failed-install-new-old-restored' -notin @($receipt.Observations[-1].Codes) -or 'upgrade-failed-old-restored' -notin @($receipt.Observations[-1].Codes)){throw 'upgrade-fault-recovery-status'}
+    # The unique injection marker identifies the exact failure boundary. The terminal
+    # old-restored error is machine-readable; host-formatted Write-Warning is not.
+    # Require actual recovered file/journal/config state below, not warning text.
+    if($code -eq 0 -or 'upgrade-fault-after-undo-observed' -notin @($receipt.Observations[-1].Codes) -or 'upgrade-failed-old-restored' -notin @($receipt.Observations[-1].Codes)){throw 'upgrade-fault-recovery-status'}
     . (Join-Path $user 'scripts/UserPreset.ps1')
     $j=Read-DDJournal $game
     if($j.PluginSHA256 -cne $receipt.OldSHA256 -or -not $j.OwnsLoader -or (Get-DDHash $installed) -cne $receipt.OldSHA256 -or (Get-DDLoaderState $game) -ne 'Pinned' -or (Get-DDHash $cfg) -cne $oldConfig -or (Get-DDHash $log) -cne $logHash -or (Get-DDHash (Join-Path $oldTxn.Dir 'transaction.json')) -cne $oldPreset -or (Test-Path -LiteralPath (Get-DDSafePath $game $script:DDPresetJournal))){throw 'upgrade-fault-recovery-state'}
