@@ -251,12 +251,13 @@ function Get-DDLaunchDiagnosis($Observation,$Logs) {
     'no-editor-process-observed'
 }
 
-function Save-DDLaunchObservation($Observation,[datetime]$After,[string]$Destination,$Idle,$Request) {
+function Save-DDLaunchObservation($Observation,[datetime]$After,[string]$Destination,$Idle,$Request,[bool]$OrdinaryMonitorReady=$false) {
     $logs = [ordered]@{}
     foreach ($name in $Observation.Paths.Keys) {
         $logs[$name] = Read-DDLaunchLog $Observation.Paths[$name] $name $Observation.Before[$name] $After
     }
-    [ordered]@{ Schema = 1; Status = (Get-DDLaunchDiagnosis $Observation $logs)
+    $status=if($OrdinaryMonitorReady -and $Observation.Seen -and -not $Observation.ForeignObserved -and -not $Observation.IdentityUnknown){'owned-editor-monitor-confirmed'}else{Get-DDLaunchDiagnosis $Observation $logs}
+    [ordered]@{ Schema = 1; Status = $status
         IdleGate = $Idle; SteamRequest = $Request; Seen = $Observation.Seen; Exited = $Observation.Exited
         ExitCode = $Observation.ExitCode; CandidateObserved = $Observation.CandidateObserved
         IdentityUnknown = $Observation.IdentityUnknown; ForeignObserved = $Observation.ForeignObserved

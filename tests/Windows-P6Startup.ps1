@@ -12,7 +12,9 @@ $pluginHash='66B51AC54E8ABB3C0D5BFDEC905731071C16149A472327FDD85871D03BB4D1B3'
 [void][IO.Directory]::CreateDirectory($RunDirectory)
 $receipt=[ordered]@{Schema=1;Status='blocked';Stage='preflight';Requested=$false;OwnerInstallationModifiedByTest=$false;AdapterInstalled=$false;SceneOperations='not-run';ProfileRollback='not-claimed'}
 $observation=$null;$launch=$null;$idle=$null;$request=@{Status='not-requested';Returned=$false}
-$ownedPid=0;$monitor=$null
+$ownedPid=0;$monitor=$null;$launchDir=$null;$lastCompared=0
+$receipt.OSComparisons=@()
+$receipt.CloseOutcome='not-requested';$receipt.CleanupDeferred=$false
 # Metadata only. SaveFile2.IsThereUnsavedOnDisk returns directories with .lock
 # and recursively deletes those without it (pinned IL artifact 15890926734).
 # Dispose removes .lock before saving ZIP: absence cannot prove saved data.
@@ -43,8 +45,99 @@ function Assert-DDStartupRecoveryClear([string]$Data,[string]$ReceiptKey) {
     $recovery.Complete=$true
     if($recovery.PrefixDirectories -gt 0){throw 'startup-existing-recovery-directory'}
 }
+# Windows close is a window-manager request, not input injection.
+# Read only the test process's top-level window metadata, never titles or UI contents.
+function Initialize-DDCloseProbe {
+    if ('DDP6CloseProbe' -as [type]) {return}
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class DDP6CloseProbe {
+    private delegate bool EnumCallback(IntPtr hwnd,IntPtr data);
+    [DllImport("user32.dll")] [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EnumWindows(EnumCallback callback,IntPtr data);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
+    [DllImport("user32.dll")] [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindowEnabled(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd,uint command);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd,StringBuilder name,int count);
+    [DllImport("user32.dll",EntryPoint="PostMessageW",ExactSpelling=true,SetLastError=true)]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PostMessage(IntPtr hwnd,uint message,IntPtr wparam,IntPtr lparam);
+    public sealed class Snapshot {
+        public int Visible, UnityRoots, EnabledUnityRoots, VisibleOwned, VisibleDialogs;
+        public bool Enumerated, MainMatches;
+        public IntPtr Candidate;
+    }
+    private static string ClassName(IntPtr hwnd) {
+        var sb=new StringBuilder(128);return GetClassName(hwnd,sb,sb.Capacity)>0?sb.ToString():"";
+    }
+    private static bool IsOwnedUnityRoot(IntPtr hwnd,int pid) {
+        uint p;return hwnd!=IntPtr.Zero && GetWindowThreadProcessId(hwnd,out p)!=0 && p==(uint)pid &&
+            IsWindowVisible(hwnd) && IsWindowEnabled(hwnd) && GetWindow(hwnd,4)==IntPtr.Zero && ClassName(hwnd)=="UnityWndClass";
+    }
+    public static Snapshot Inspect(int pid,IntPtr main) {
+        var s=new Snapshot();
+        s.Enumerated=EnumWindows(delegate(IntPtr hwnd,IntPtr data) {
+            uint p;if(GetWindowThreadProcessId(hwnd,out p)==0 || p!=(uint)pid || !IsWindowVisible(hwnd))return true;
+            s.Visible++;
+            string c=ClassName(hwnd);
+            bool owned=GetWindow(hwnd,4)!=IntPtr.Zero;
+            if(owned)s.VisibleOwned++;
+            if(c=="#32770")s.VisibleDialogs++;
+            if(c=="UnityWndClass" && !owned){
+                s.UnityRoots++;
+                if(IsWindowEnabled(hwnd)){s.EnabledUnityRoots++;s.Candidate=hwnd;}
+            }
+            return true;
+        },IntPtr.Zero);
+        if(!s.Enumerated || s.UnityRoots!=1 || s.EnabledUnityRoots!=1 || s.VisibleOwned!=0 || s.VisibleDialogs!=0)s.Candidate=IntPtr.Zero;
+        s.MainMatches=s.Candidate!=IntPtr.Zero && s.Candidate==main;
+        return s;
+    }
+    public static bool RequestClose(int pid,IntPtr hwnd) {
+        // Recheck the same unique candidate immediately before a single WM_CLOSE.
+        var s=Inspect(pid,hwnd);
+        return s.MainMatches && IsOwnedUnityRoot(hwnd,pid) && PostMessage(hwnd,0x0010,IntPtr.Zero,IntPtr.Zero);
+    }
+}
+'@ -ErrorAction Stop
+}
+function Get-DDCloseState($Process) {
+    $Process.Refresh()
+    $v=[DDP6CloseProbe]::Inspect($Process.Id,$Process.MainWindowHandle)
+    [pscustomobject]@{
+        Probe=$v
+        Evidence=[ordered]@{Utc=[datetime]::UtcNow.ToString('O');Enumerated=$v.Enumerated;Visible=$v.Visible;UnityRoots=$v.UnityRoots;EnabledUnityRoots=$v.EnabledUnityRoots;VisibleOwned=$v.VisibleOwned;VisibleDialogs=$v.VisibleDialogs;MainMatches=$v.MainMatches;CandidateAvailable=$v.Candidate -ne [IntPtr]::Zero;Responding=$Process.Responding}
+    }
+}
+function Get-DDMemoryComparison($Evidence,$Process) {
+    if(-not $Evidence -or -not $Evidence.Log.Samples.Count){return $null}
+    $sample=$Evidence.Log.Samples[-1]
+    if($sample.seq -le $script:lastCompared){return $null}
+    if($sample.pid -ne $Process.Id -or $Process.HasExited){return $null}
+    $age=([datetime]::UtcNow-([datetime]$sample.utc).ToUniversalTime()).TotalSeconds
+    if($age -lt 0 -or $age -gt 3){return $null}
+    $script:lastCompared=$sample.seq
+    $v=[ordered]@{Seq=$sample.seq;SampleUtc=$sample.utc;Status='unavailable';SamePID=$true;PrivateMiB=$sample.privateMiB;WorkingSetMiB=$sample.workingSetMiB}
+    try {
+        $os=@(Get-CimInstance -ClassName Win32_PerfRawData_PerfProc_Process -Filter ('IDProcess='+$Process.Id) -OperationTimeoutSec 5 -ErrorAction Stop)
+        $v.OSUtc=[datetime]::UtcNow.ToString('O')
+        if($os.Count -ne 1 -or $Process.HasExited -or $os[0].PrivateBytes -le 0 -or $os[0].WorkingSet -le 0){return $v}
+        if(([datetime]::UtcNow-([datetime]$sample.utc).ToUniversalTime()).TotalSeconds -gt 5){$v.Status='stale';return $v}
+        $v.OSPrivateMiB=$os[0].PrivateBytes/1048576.0;$v.OSWorkingSetMiB=$os[0].WorkingSet/1048576.0
+        $v.Status=if($sample.memorySource -ceq 'PSAPI' -and $sample.memoryReason -ceq 'ok' -and $sample.privateMiB -gt 0 -and $sample.workingSetMiB -gt 0 -and
+            [math]::Abs($v.OSPrivateMiB-$sample.privateMiB) -le [math]::Max(32,$v.OSPrivateMiB*.10) -and
+            [math]::Abs($v.OSWorkingSetMiB-$sample.workingSetMiB) -le [math]::Max(32,$v.OSWorkingSetMiB*.10)){'matched'}else{'mismatch'}
+    }catch{}
+    $v
+}
 try{
     Assert-DDWindows
+    Initialize-DDCloseProbe
     if(-not [Environment]::UserInteractive){throw 'startup-interactive-required'}
     $principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
     if($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'startup-non-elevated-required'}
@@ -82,25 +175,30 @@ try{
     $idle=Wait-DDSteamIdle $root
     if($idle.Status -ne 'ready'){throw 'startup-steam-busy'}
     $token=[guid]::NewGuid().ToString('N')
-    $observation=New-DDLaunchObservation $RunDirectory $root $steam
+    # Keep Unity's raw log outside workflow-owned scratch cleanup until a proven exit.
+    $launchDir=New-DDWorkDirectory
+    $receipt.LocalLogDirectoryId=Split-Path -Leaf $launchDir
+    $observation=New-DDLaunchObservation $launchDir $root $steam
     Assert-DDEditorClosed $root
     if(@(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue).Count){throw 'startup-editor-active'}
     Assert-DDStartupRecoveryClear $data 'RecoveryBeforeLaunch'
     $launch=[datetime]::UtcNow
     $receipt.Stage='launch';$request.Status='requested';$receipt.Requested=$true
     # The unique token only establishes ownership; no adapter is installed.
-    $launcher=Start-Process -FilePath $steam -ArgumentList @('-applaunch','1694430','-ddoptimizer-scenario',$token,'-logFile',('"'+(Join-Path $RunDirectory 'unity.log')+'"')) -PassThru
+    $launcher=Start-Process -FilePath $steam -ArgumentList @('-applaunch','1694430','-ddoptimizer-scenario',$token,'-logFile',('"'+(Join-Path $launchDir 'unity.log')+'"')) -PassThru
     try{$request.Returned=$true}finally{$launcher.Dispose()}
     $deadline=$launch.AddSeconds(150)
     $receipt.Stage='observe'
     while([datetime]::UtcNow -lt $deadline){
-        Update-DDLaunchObservation $observation $RunDirectory $token $launch $installation $session
+        Update-DDLaunchObservation $observation $launchDir $token $launch $installation $session
         if($observation.ForeignObserved -or $observation.Exited){break}
         if($observation.Handle -and -not $observation.IdentityUnknown){
             $ownedPid=$observation.Handle.Id
             $ev=Get-DDOwnedMonitor $ownedPid $launch $pluginHash
             $monitor=Test-DDMonitorObservation $ev $false
-            if($monitor.Status -eq 'valid'){break}
+            $comparison=Get-DDMemoryComparison $ev $observation.Handle
+            if($comparison){$receipt.OSComparisons+=@($comparison)}
+            if($monitor.Status -eq 'valid' -and @($receipt.OSComparisons|Where-Object Status -eq 'matched').Count -ge 3 -and -not @($receipt.OSComparisons|Where-Object Status -eq 'mismatch').Count){break}
         }elseif(-not $observation.CandidateObserved -and [datetime]::UtcNow -ge $launch.AddSeconds(60)){break}
         Start-Sleep -Seconds 2
     }
@@ -113,22 +211,63 @@ try{
         # No force kill, input injection, or handling of a save/recovery dialog.
         try{
             if($ownedPid -and $observation.Handle -and -not $observation.Handle.HasExited -and -not $observation.ForeignObserved -and -not $observation.IdentityUnknown){
-                $observation.Handle.Refresh()
-                $receipt.CloseRequested=$observation.Handle.CloseMainWindow()
-                if($receipt.CloseRequested){[void]$observation.Handle.WaitForExit(20000)}
+                # If an unexpected campaign/recovery directory appeared, do not close.
+                $closeAllowed=$true
+                try{Assert-DDStartupRecoveryClear $data 'RecoveryBeforeClose'}catch{$closeAllowed=$false;$receipt.CloseOutcome='recovery-conflict'}
+                if($closeAllowed){
+                    Update-DDLaunchObservation $observation $launchDir $token $launch $installation $session
+                    if(-not $observation.ForeignObserved -and -not $observation.IdentityUnknown -and -not $observation.Handle.HasExited){
+                        $win=Get-DDCloseState $observation.Handle
+                        $receipt.CloseBefore=$win.Evidence
+                        if($win.Probe.Candidate -eq [IntPtr]::Zero){$receipt.CloseOutcome='window-ambiguous-or-modal'}
+                        else{
+                            $receipt.CloseMethod=if($win.Probe.MainMatches){'WM_CLOSE-confirmed-main'}else{'WM_CLOSE-corrected-unity-root'}
+                            $receipt.CloseRequested=[DDP6CloseProbe]::RequestClose($ownedPid,$win.Probe.Candidate)
+                            $receipt.CloseOutcome=if($receipt.CloseRequested){'requested-no-exit'}else{'request-rejected'}
+                            if($receipt.CloseRequested){
+                                $receipt.CloseTimeline=@()
+                                $closeDeadline=[datetime]::UtcNow.AddSeconds(20)
+                                while([datetime]::UtcNow -lt $closeDeadline -and -not $observation.Handle.HasExited){
+                                    if($observation.Handle.WaitForExit(2000)){break}
+                                    try{$receipt.CloseTimeline+=@((Get-DDCloseState $observation.Handle).Evidence)}catch{}
+                                }
+                                if($observation.Handle.HasExited){$receipt.CloseOutcome='exited'}
+                            }
+                        }
+                    }
+                }
             }
-            Update-DDLaunchObservation $observation $RunDirectory $token $launch $installation $session
-            Save-DDLaunchObservation $observation $launch (Join-Path $PackageDirectory 'launch.json') $idle $request
-            $receipt.OwnedPid=$ownedPid;$receipt.Exited=$observation.Exited
+            Update-DDLaunchObservation $observation $launchDir $token $launch $installation $session
+            $receipt.OwnedPid=$ownedPid;$receipt.Exited=$observation.Exited;$receipt.ExitCode=$observation.ExitCode
             $ev=if($ownedPid){Get-DDOwnedMonitor $ownedPid $launch $pluginHash}else{$null}
             $receipt.Monitor=Test-DDMonitorObservation $ev $true
-            if($receipt.Monitor.Status -eq 'valid' -and $receipt.Exited -and $observation.ExitCode -eq 0 -and -not $observation.ForeignObserved -and -not $observation.IdentityUnknown){$receipt.Status='startup-monitor-passed'}
+            $activeMonitor=($receipt.Monitor.FreshActive -ge 3)
+            Save-DDLaunchObservation $observation $launch (Join-Path $PackageDirectory 'launch.json') $idle $request $activeMonitor
+            $receipt.RAMVerified=(@($receipt.OSComparisons|Where-Object Status -eq 'matched').Count -ge 3 -and -not @($receipt.OSComparisons|Where-Object Status -eq 'mismatch').Count)
+            if($receipt.Monitor.Status -eq 'valid' -and $receipt.RAMVerified -and $receipt.CloseRequested -and $receipt.CloseOutcome -ceq 'exited' -and $receipt.Exited -and $observation.ExitCode -eq 0 -and -not $observation.ForeignObserved -and -not $observation.IdentityUnknown){$receipt.Status='startup-monitor-passed'}
         }catch{$receipt.FinalEvidence='unavailable'}finally{if($observation.Handle){$observation.Handle.Dispose()}}
     }
-    $receipt|ConvertTo-Json -Depth 9|Set-Content -LiteralPath (Join-Path $PackageDirectory 'startup-receipt.json') -Encoding UTF8
+    if($launchDir){
+        $receipt.CleanupDeferred=$true
+        if(-not $receipt.Requested -or ($observation.Exited -and -not $observation.ForeignObserved -and -not $observation.IdentityUnknown)){
+            # Only the single known file inside our fresh, randomly named directory.
+            try{
+                Assert-DDDirectoryTree $launchDir
+                $items=@(Get-ChildItem -LiteralPath $launchDir -Force)
+                if(-not @($items|Where-Object {$_.Name -cne 'unity.log' -or $_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)}).Count){
+                    foreach($item in $items){[IO.File]::Delete($item.FullName)}
+                    [IO.Directory]::Delete($launchDir)
+                    $receipt.CleanupDeferred=$false
+                }
+            }catch{}
+        }
+    }
+    $receipt|ConvertTo-Json -Depth 12|Set-Content -LiteralPath (Join-Path $PackageDirectory 'startup-receipt.json') -Encoding UTF8
     # Existing collector projects only sanitized session evidence.
     & (Join-Path $PSScriptRoot 'Windows-MonitorObserve.ps1') -RunDirectory $RunDirectory -PackageDirectory $PackageDirectory
 }
+# The receipt is authoritative; never report green CI for an incomplete product test.
+if($receipt.Status -cne 'startup-monitor-passed'){throw 'startup-test-incomplete'}
 
 # Owner consent received 2026-12-07 in developer chat: «Разрешаю сейчас и впредь.»
 # Scope: this installed-editor Steam startup, bounded observation, normal close
