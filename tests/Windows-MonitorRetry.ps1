@@ -23,8 +23,8 @@ function Get-DDCleanOutput([string]$Raw) {
     $codes=[Collections.Generic.List[string]]::new()
     foreach($line in ($Raw -split '\r?\n')){
         if($codes.Count -ge 30){break}
-        if($line -cmatch '^\s*(?:\+\s*)?(preset-[a-zA-Z0-9_-]{2,130}|monitor-[a-zA-Z0-9-]{2,130})\s*$'){$codes.Add($Matches[1]);continue}
-        if($line -match '^\s*\+\s*FullyQualifiedErrorId\s*:\s*([A-Za-z0-9_.-]{1,120})(?:,|$)'){$codes.Add('ErrorId='+$Matches[1]);continue}
+        if($line -cmatch '^\s*(?:\+\s*)?(preset-[a-zA-Z0-9_.-]{2,300}|monitor-[a-zA-Z0-9-]{2,130})\s*$'){$codes.Add($Matches[1]);continue}
+        if($line -match '^\s*\+\s*FullyQualifiedErrorId\s*:\s*([A-Za-z0-9_.-]{1,320})(?:,|$)'){$codes.Add('ErrorId='+$Matches[1]);continue}
         if($line -match '^\s*\+\s*CategoryInfo\s*:.*\[([A-Za-z0-9_.-]{1,80})\]\s*,\s*([A-Za-z0-9_.-]{1,80})\s*$'){$codes.Add('Category='+$Matches[1]+';'+$Matches[2]);continue}
         if($line -match '^\s*(?:At|at)\s+.*[\\/](Install-UserPreset|UserPreset|Deployment|Common|Test-PresetParser|Restore-UserPreset|Uninstall)\.ps1:(\d{1,5})\s+char:\d+'){$codes.Add('Source='+$Matches[1]+':'+$Matches[2]);continue}
         if($line -match '^\s*Exception calling "([A-Za-z0-9_]{1,80})" with "\d+" argument\(s\):'){$codes.Add('ExceptionCalling='+$Matches[1]);continue}
@@ -121,6 +121,9 @@ try{
         [void][IO.Directory]::CreateDirectory((Split-Path -Parent $cfg))
         $old=[Text.UTF8Encoding]::new($false).GetBytes(('[General]','Enabled = false','[SessionMonitor]','Enabled = false','# prior setting')-join [Environment]::NewLine)
         [IO.File]::WriteAllBytes($cfg,$old);$oldHash=Get-DDHash $cfg
+        $probe=[ordered]@{Label='fixture-managed-parser-probe';Status='unknown'}
+        try{[void](Get-DDPresetNativeBytes (Convert-DDPresetBytes $old $false) (Join-Path $loader 'BepInEx/core') $managed $false);$probe.Status='passed'}catch{$probe.Status='failed';$probe.Error=Get-DDCleanOutput $_.Exception.Message}
+        $observations.Add([pscustomobject]$probe)
         Push-Location $RunDirectory
         try{
             $prefix='""'+(Join-Path $user 'Install-DDOptimizer.cmd')+'" -GameRoot "'+$game+'" -BepInExZip "'+$loaderZip+'" -Choice '

@@ -81,7 +81,7 @@ try {
     foreach($name in @('UnityEngine.CoreModule.dll','UnityEngine.dll')) {
         $file=Join-Path $Managed $name
         if ((Get-DDHash $file) -cne $expected[$name]) { throw 'preset-native-unity-hash' }
-        $stage='load-'+[IO.Path]::GetFileNameWithoutExtension($name)
+        $stage='load-'+[IO.Path]::GetFileNameWithoutExtension($name).Replace('.','_')
         [void][Reflection.Assembly]::LoadFrom($file)
     }
     $file=Join-Path $Core 'BepInEx.dll'
@@ -102,7 +102,7 @@ try {
         $parts=@('preset-native',$stage)
         $ex=$_.Exception
         for($i=0;$ex -and $i -lt 6;$i++){
-            $parts+=@($ex.GetType().Name)
+            $parts+=@($ex.GetType().Name,('H{0:X8}' -f $ex.HResult))
             if($ex -is [IO.FileNotFoundException] -or $ex -is [IO.FileLoadException]){
                 $assemblyName=([string]$ex.FileName -split ',')[0]
                 if($assemblyName -cmatch '^(?:UnityEngine(?:\.[A-Za-z0-9]+)*|netstandard|mscorlib|System(?:\.[A-Za-z0-9]+)*|BepInEx|0Harmony)(?:\.dll)?$'){$parts+=@($assemblyName.Replace('.','_'))}
@@ -111,7 +111,7 @@ try {
         }
         $safe=$parts -join '-'
     }
-    Write-Output $safe.Substring(0,[math]::Min(98,$safe.Length))
+    Write-Output $safe.Substring(0,[math]::Min(240,$safe.Length))
     exit 1
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force
