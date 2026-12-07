@@ -8,6 +8,29 @@ using System.Reflection;
 public static class SessionMonitorTests
 {
     static void Check(bool v,string reason){if(!v)throw new InvalidOperationException(reason);}
+    // Only the newly changed counter and serializer, not the accepted suite.
+    public static void RunMemory(string root)
+    {
+        var t=typeof(SessionMonitor.NativeCounters.ProcessMemoryCountersEx);
+        Check(IntPtr.Size==8 && System.Runtime.InteropServices.Marshal.SizeOf(t)==80 &&
+            System.Runtime.InteropServices.Marshal.OffsetOf(t,"WorkingSet").ToInt32()==16 &&
+            System.Runtime.InteropServices.Marshal.OffsetOf(t,"PrivateUsage").ToInt32()==72,"memory-abi-x64");
+        var bad=SessionMonitor.NativeCounters.ReadProcessMemory(IntPtr.Zero);
+        Check(!bad.PrivateMiB.HasValue && !bad.WorkingSetMiB.HasValue && bad.Reason=="counter-unavailable" &&
+            bad.Fields().Contains("\"privateMiB\":null,\"workingSetMiB\":null"),"memory-native-failure");
+        var good=SessionMonitor.NativeCounters.ReadProcessMemory();
+        Check(good.Reason=="ok" && good.PrivateMiB>0 && good.WorkingSetMiB>0,"memory-native-positive");
+        int frame=0;
+        var monitor=new SessionMonitor(root,",\"test\":true",()=>new SessionMonitor.Frame{Count=++frame,Fields="\"test\":true"},250,()=>SessionMonitor.GpuSample.Unknown("fixture"));
+        monitor.Start();
+        try {
+            var timer=Stopwatch.StartNew();
+            while(timer.ElapsedMilliseconds<1800){monitor.Poll();Thread.Sleep(5);}
+        } finally { monitor.Stop(true); }
+        Check(monitor.Status=="stopped","memory-worker-stop");
+        string[] lines=File.ReadAllLines(Directory.GetFiles(root,"session-*.jsonl").Single());
+        Check(lines.Length>=5 && lines.Last().Contains("\"termination\":\"quit-notified\""),"memory-worker-footer");
+    }
     public static void Run(string root)
     {
         Directory.CreateDirectory(root);

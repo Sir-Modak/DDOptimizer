@@ -9,6 +9,8 @@ if(-not $BuildDirectory){$BuildDirectory=Join-Path $here '../build'}
 . (Join-Path $here 'UserPreset.ps1')
 $oldHash='C3DF8F3B0C2EFA65D7F8C91FDD75717D661AE5F223BC122E775B056275B87206'
 $newHash='66B51AC54E8ABB3C0D5BFDEC905731071C16149A472327FDD85871D03BB4D1B3'
+$monitorFix=[bool]$script:DDPresetPreviousPlugin
+if($monitorFix){$oldHash=$script:DDPresetPreviousPlugin;$newHash=$script:DDPresetPlugin}
 if(-not $script:DDPresetMonitor -or $script:DDPresetPlugin -cne $newHash){throw 'upgrade-target-pin'}
 $installation=Find-DDInstallation $GameRoot
 $root=$installation.Root
@@ -33,6 +35,69 @@ if(-not(Test-Path -LiteralPath $journal -PathType Leaf)){throw 'upgrade-installa
 $current=Read-DDJournal $root
 if($current.PluginSHA256 -ceq $newHash){[void](Assert-CompleteInstall $newHash);Write-Host 'P5.M already installed; no changes.';return}
 [void](Assert-CompleteInstall $oldHash)
+if($monitorFix){
+    # Same preset and loader, only the runtime hash changes. Preserve the active
+    # monitor preset transaction byte-for-byte; the new package recognizes its exact predecessor.
+    $presetDir=Get-DDSafePath $root $script:DDPresetJournal
+    if((Test-Path -LiteralPath (Join-Path $presetDir 'pending.cfg')) -or (Test-Path -LiteralPath (Join-Path $presetDir 'displaced.cfg'))){throw 'upgrade-preset-interrupted'}
+    $txn=Get-DDPresetRecord $root
+    $before=Read-DDPresetBytes $cfg
+    $beforeJournal=Get-DDHash $journal
+    $presetStamp=if($txn){Get-DDHash (Join-Path $txn.Dir 'transaction.json')}else{'absent'}
+    if($Choice -eq 'Ask'){
+        Write-Host 'Update verified P5.M runtime only. Existing config, preset backups and logs are preserved. Restart required.'
+        $Choice=if((Read-Host 'Apply this upgrade? Y/N') -ieq 'Y'){'Apply'}else{'Cancel'}
+    }
+    if($Choice -eq 'Cancel'){Write-Host 'Cancelled; no changes.';return}
+    $work=New-DDWorkDirectory
+    try{
+        $loader=Expand-DDLoader $work $BepInExZip
+        $lock=Enter-DDDeploymentLock $root
+        try{
+            $old=Assert-CompleteInstall $oldHash
+            if((Get-DDHash $journal) -cne $beforeJournal -or (Read-DDPresetBytes $cfg).Hash -cne $before.Hash -or (Get-DDHash $installation.Assembly) -cne $installation.GameHash){throw 'upgrade-concurrent-change'}
+            if((Test-Path -LiteralPath (Join-Path $presetDir 'pending.cfg')) -or (Test-Path -LiteralPath (Join-Path $presetDir 'displaced.cfg'))){throw 'upgrade-preset-interrupted'}
+            $checkTxn=Get-DDPresetRecord $root
+            $checkStamp=if($checkTxn){Get-DDHash (Join-Path $checkTxn.Dir 'transaction.json')}else{'absent'}
+            if($checkStamp -cne $presetStamp){throw 'upgrade-preset-concurrent-change'}
+            $backup=Get-DDSafePath $root ('DDOptimizer-0.2-upgrade-recovery-'+[guid]::NewGuid().ToString('N'))
+            [void][IO.Directory]::CreateDirectory($backup)
+            $oldPlugin=Join-Path $backup 'DDOptimizer-P5.M.dll'
+            [IO.File]::Copy($plugin,$oldPlugin,$false)
+            if((Get-DDHash $oldPlugin) -cne $oldHash){throw 'upgrade-backup-hash'}
+            Write-DDPresetNew (Join-Path $backup 'before-install.json') ([IO.File]::ReadAllBytes($journal))
+            if($before.Exists){Write-DDPresetNew (Join-Path $backup 'before.cfg') $before.Bytes}
+            $rec=[ordered]@{Schema=1;FromSHA256=$oldHash;ToSHA256=$newHash;OriginalConfigSHA256=$before.Hash;OriginalJournalSHA256=$beforeJournal;OwnsLoader=$old.OwnsLoader}
+            Write-DDPresetNew (Join-Path $backup 'recovery.json') ([Text.Encoding]::UTF8.GetBytes(($rec|ConvertTo-Json -Compress)))
+            try{
+                Undo-DDInstall $root
+                Invoke-DDInstall $root $newPlugin $loader $newHash
+                $new=Assert-CompleteInstall $newHash
+                if($new.OwnsLoader -ne $old.OwnsLoader -or (Read-DDPresetBytes $cfg).Hash -cne $before.Hash){throw 'upgrade-state-changed'}
+                Write-Host 'upgrade-complete'
+            }catch{
+                $recovered=$false
+                try{
+                    Assert-DDPresetClosed $root
+                    if(Test-Path -LiteralPath $journal -PathType Leaf){
+                        $j=Read-DDJournal $root
+                        if($j.PluginSHA256 -ceq $newHash){Undo-DDInstall $root}
+                        elseif($j.PluginSHA256 -cne $oldHash){throw 'upgrade-recovery-conflict'}
+                    }
+                    if(-not(Test-Path -LiteralPath $journal) -and -not(Test-Path -LiteralPath $plugin)){
+                        Invoke-DDInstall $root $oldPlugin $loader $oldHash
+                    }
+                    $restored=Assert-CompleteInstall $oldHash
+                    if($restored.OwnsLoader -ne $old.OwnsLoader -or (Read-DDPresetBytes $cfg).Hash -cne $before.Hash){throw 'upgrade-recovery-state'}
+                    $recovered=$true
+                }catch{}
+                if($recovered){throw 'upgrade-failed-old-restored'}
+                throw 'upgrade-recovery-required'
+            }
+        }finally{$lock.Dispose()}
+    }finally{Remove-Item -LiteralPath $work -Recurse -Force}
+    return
+}
 $before=Read-DDPresetBytes $cfg
 $beforeJournal=Get-DDHash $journal
 if(Test-Path -LiteralPath (Get-DDSafePath $root $script:DDPresetJournal)){throw 'upgrade-existing-monitor-preset'}

@@ -3,10 +3,16 @@ $script:DDPresetPlugin='C3DF8F3B0C2EFA65D7F8C91FDD75717D661AE5F223BC122E775B0562
 $script:DDPresetRelative='BepInEx/config/org.ddoptimizer.core.cfg'
 $script:DDPresetJournal='DDOptimizer-0.2-preset'
 $script:DDPresetMonitor=$false
+$script:DDPresetPreviousPlugin=$null
 $monitorPin=Join-Path $PSScriptRoot 'MonitorPackage.psd1'
 if (Test-Path -LiteralPath $monitorPin -PathType Leaf) {
     $pin=Import-PowerShellDataFile -LiteralPath $monitorPin
     if ($pin.PluginSHA256 -cnotmatch '^[A-F0-9]{64}$' -or $pin.Schema -ne 1) { throw 'monitor-package-pin-invalid' }
+    if ($pin.PreviousPluginSHA256) {
+        if ($pin.PreviousPluginSHA256 -cne '66B51AC54E8ABB3C0D5BFDEC905731071C16149A472327FDD85871D03BB4D1B3' -or
+            $pin.PreviousPluginSHA256 -ceq $pin.PluginSHA256) { throw 'monitor-predecessor-pin-invalid' }
+        $script:DDPresetPreviousPlugin=$pin.PreviousPluginSHA256
+    }
     $script:DDPresetPlugin=$pin.PluginSHA256
     $script:DDPresetJournal='DDOptimizer-0.2-monitor-preset'
     $script:DDPresetMonitor=$true
@@ -111,7 +117,7 @@ function Get-DDPresetRecord([string]$Root) {
     if (-not (Test-Path -LiteralPath $dir -PathType Container)) { throw 'preset-journal-invalid' }
     $recordPath=Get-DDSafePath $Root ($script:DDPresetJournal+'/transaction.json')
     $record=Get-Content -LiteralPath $recordPath -Raw -Encoding UTF8|ConvertFrom-Json
-    if ($record.Schema -ne 1 -or $record.PluginSHA256 -cne $script:DDPresetPlugin -or $record.Diagnostic -isnot [bool] -or
+    if ($record.Schema -ne 1 -or ($record.PluginSHA256 -cne $script:DDPresetPlugin -and (-not $script:DDPresetPreviousPlugin -or $record.PluginSHA256 -cne $script:DDPresetPreviousPlugin)) -or $record.Diagnostic -isnot [bool] -or
         $record.BeforeExists -isnot [bool] -or $record.BeforeHash -cnotmatch '^(absent|[A-F0-9]{64})$' -or
         $record.AfterHash -cnotmatch '^[A-F0-9]{64}$' -or $record.NativeHash -cnotmatch '^[A-F0-9]{64}$') { throw 'preset-journal-invalid' }
     $allowed=@('transaction.json','before.cfg','after.cfg','native.cfg','pending.cfg','displaced.cfg')

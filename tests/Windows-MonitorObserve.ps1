@@ -154,8 +154,10 @@ try{
                     $val=$v.$key
                     if($null -eq $val){$row[$key]=$null;continue}
                     $max=if($key -match 'Percent$'){100}else{1e12}
-                    if(-not(Test-Num $val $max)){$invalid++;$row[$key]=$null}else{$row[$key]=$val}
+                    if(-not(Test-Num $val $max) -or ($key -in @('privateMiB','workingSetMiB') -and $val -le 0)){$invalid++;$row[$key]=$null}else{$row[$key]=$val}
                 }
+                $row.MemoryReason=if($null -ne $row.privateMiB -and $null -ne $row.workingSetMiB){'ok'}elseif($v.memoryReason -cin @('counter-unavailable','invalid-zero')){$v.memoryReason}elseif($v.privateMiB -eq 0 -or $v.workingSetMiB -eq 0){'invalid-zero'}else{'unavailable'}
+                $row.MemorySource=if($v.memorySource -ceq 'PSAPI'){'PSAPI'}else{'legacy'}
                 if(-not $row.GPUValid){$row.dedicatedMiB=$null;$row.sharedMiB=$null}
                 elseif($null -eq $row.dedicatedMiB -or $null -eq $row.sharedMiB -or $v.gpuInstances -lt 1 -or $v.gpuSource -cne 'PDH'){$row.GPUValid=$false;$row.dedicatedMiB=$null;$row.sharedMiB=$null;$invalid++}
                 if(-not $row.UnityFresh){$row.unityFps=$null;$row.mainCaptureMs=$null}

@@ -109,7 +109,7 @@ internal sealed class SessionMonitor
                     double cpu = proc.TotalProcessorTime.TotalSeconds;
                     double? cpuRate = Rate(cpu - lastCpu, interval, logical);
                     lastCpu = cpu;
-                    long priv = proc.PrivateMemorySize64, working = proc.WorkingSet64;
+                    NativeCounters.ProcessMemorySample memory = NativeCounters.ReadProcessMemory();
                     NativeCounters.SystemSample system = NativeCounters.ReadSystem();
                     double? sysCpu = NativeCounters.SystemRate(previousSystem, system);
                     previousSystem = system;
@@ -133,8 +133,7 @@ internal sealed class SessionMonitor
                     lastThread = thread;
                     double workMs = (Stopwatch.GetTimestamp() - start) * 1000.0 / Stopwatch.Frequency;
                     string payload = ",\"seq\":" + (++sequence) + ",\"elapsedSeconds\":" + Num(elapsed) +
-                        ",\"intervalSeconds\":" + Num(interval) + ",\"privateMiB\":" + Num(priv / 1048576.0) +
-                        ",\"workingSetMiB\":" + Num(working / 1048576.0) + ",\"cpuPercent\":" + Num(cpuRate) +
+                        ",\"intervalSeconds\":" + Num(interval) + memory.Fields() + ",\"cpuPercent\":" + Num(cpuRate) +
                         ",\"cpuReason\":" + Text(cpuRate.HasValue ? "ok" : "invalid-delta") +
                         ",\"systemAvailableMiB\":" + Num(system.Available) + ",\"systemCpuPercent\":" + Num(sysCpu) +
                         ",\"systemReason\":" + Text(system.Available.HasValue && sysCpu.HasValue ? "ok" : "counter-unavailable") +
@@ -373,6 +372,42 @@ internal sealed class SessionMonitor
         [DllImport("kernel32.dll")] private static extern bool GlobalMemoryStatusEx(ref MEM mem);
         [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentThread();
         [DllImport("kernel32.dll")] private static extern bool GetThreadTimes(IntPtr thread,out FT creation,out FT exit,out FT kernel,out FT user);
+        // PROCESS_MEMORY_COUNTERS_EX: two DWORDs followed by nine SIZE_Ts.
+        // PrivateUsage is private committed bytes, not resident RAM.
+        [StructLayout(LayoutKind.Sequential)] internal struct ProcessMemoryCountersEx {
+            public uint Size, PageFaultCount;
+            public UIntPtr PeakWorkingSet, WorkingSet, QuotaPeakPagedPool, QuotaPagedPool,
+                QuotaPeakNonPagedPool, QuotaNonPagedPool, PagefileUsage, PeakPagefileUsage, PrivateUsage;
+        }
+        [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
+        [DllImport("psapi.dll", SetLastError=true, ExactSpelling=true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetProcessMemoryInfo(IntPtr process, ref ProcessMemoryCountersEx counters, uint size);
+        internal sealed class ProcessMemorySample {
+            internal double? PrivateMiB, WorkingSetMiB;
+            internal string Reason;
+            internal string Fields() {
+                return ",\"privateMiB\":" + Num(PrivateMiB) + ",\"workingSetMiB\":" + Num(WorkingSetMiB) +
+                    ",\"memoryReason\":" + Text(Reason) + ",\"memorySource\":\"PSAPI\"";
+            }
+        }
+        internal static ProcessMemorySample ReadProcessMemory() {
+            try { return ReadProcessMemory(GetCurrentProcess()); }
+            catch { return new ProcessMemorySample { Reason="counter-unavailable" }; }
+        }
+        internal static ProcessMemorySample ReadProcessMemory(IntPtr process) {
+            var result = new ProcessMemorySample { Reason="counter-unavailable" };
+            try {
+                uint size=(uint)Marshal.SizeOf(typeof(ProcessMemoryCountersEx));
+                var counters=new ProcessMemoryCountersEx { Size=size };
+                if (!GetProcessMemoryInfo(process,ref counters,size)) return result;
+                ulong priv=counters.PrivateUsage.ToUInt64(), working=counters.WorkingSet.ToUInt64();
+                if (priv==0 || working==0) { result.Reason="invalid-zero"; return result; }
+                result.PrivateMiB=priv/1048576.0; result.WorkingSetMiB=working/1048576.0;
+                result.Reason="ok";
+            } catch { }
+            return result;
+        }
         internal sealed class SystemSample {internal double? Available;internal ulong Idle,Total;internal bool Valid;}
         internal static double ThreadSeconds()
         {
