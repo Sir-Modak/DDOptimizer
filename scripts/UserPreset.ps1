@@ -2,14 +2,25 @@
 $script:DDPresetPlugin='C3DF8F3B0C2EFA65D7F8C91FDD75717D661AE5F223BC122E775B056275B87206'
 $script:DDPresetRelative='BepInEx/config/org.ddoptimizer.core.cfg'
 $script:DDPresetJournal='DDOptimizer-0.2-preset'
+$script:DDPresetMonitor=$false
+$monitorPin=Join-Path $PSScriptRoot 'MonitorPackage.psd1'
+if (Test-Path -LiteralPath $monitorPin -PathType Leaf) {
+    $pin=Import-PowerShellDataFile -LiteralPath $monitorPin
+    if ($pin.PluginSHA256 -cnotmatch '^[A-F0-9]{64}$' -or $pin.Schema -ne 1) { throw 'monitor-package-pin-invalid' }
+    $script:DDPresetPlugin=$pin.PluginSHA256
+    $script:DDPresetJournal='DDOptimizer-0.2-monitor-preset'
+    $script:DDPresetMonitor=$true
+}
 function Get-DDPresetValues([bool]$Diagnostic) {
-    [ordered]@{
+    $values=[ordered]@{
         General=[ordered]@{Enabled='true'}
         Thumbnails=[ordered]@{ExperimentalReleaseCpuCopy='true';ExperimentalReleasePooledDecoder='true';ExperimentalDirectAllocation='true';MinimumEdgeToReleaseCpuCopy='512'}
         Catalog=[ordered]@{ExperimentalDeferredLayout='true';ExperimentalLazyVideoThumbnails='true'}
         Performance=[ordered]@{MaxFPS='0';OverrideVSync='false'}
         Diagnostics=[ordered]@{Enabled=if($Diagnostic){'true'}else{'false'}}
     }
+    if ($script:DDPresetMonitor) { $values.SessionMonitor=[ordered]@{Enabled='true'} }
+    $values
 }
 function Get-DDPresetHash([byte[]]$Bytes) {
     $sha=[Security.Cryptography.SHA256]::Create()

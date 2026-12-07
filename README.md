@@ -15,3 +15,7 @@
 [План и checkpoints](docs/DEVELOPMENT_PLAN_RU.md), [карта R1](docs/research/R1_ARCHITECTURE_RU.md), [протокол эталона](docs/REFERENCE_BENCHMARK_RU.md), [аудит](docs/AUDIT_0.2.0_RU.md). Старые тестовые пакеты не являются пользовательским релизом. Не запускать isolated import на обычном профиле и не повторять P4 без нового задания.
 
 Воспроизведение измеренного runtime: checkout точного измеренного коммита, на соответствующей Windows x64 Steam-установке выполнить scripts/Build.ps1 -VerifyReproducible с закреплёнными архивами зависимостей из scripts/Dependencies.psd1, сверить SHA256 DLL и все входные hashes с исходным build.json. Оригинальные DLL игры не входят в пакет.
+
+## P5.M — автоматический дорелизный мониторинг
+
+[Активное задание](docs/CHAT_DEVELOPER_TASK_PRERELEASE_MONITOR_RU.md) · [Инструкция](docs/USER_PRESET_RU.md). Отдельный пользовательский кандидат с локальным SessionMonitor.Enabled=true, Diagnostics=false, пять прежних hooks без изменений, 10 s JSONL, PDH вне render thread, отдельный Collect CMD и Disable CMD. Измеренный архив P4/P5.0 не заменяется. Статус подтверждать receipt Windows QA; не объявлять выпуск принятым до практической проверки.

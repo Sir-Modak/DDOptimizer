@@ -1,14 +1,15 @@
 [CmdletBinding()]
 param([string]$GameRoot, [string]$BepInExZip, [string]$ResultsDirectory = (Join-Path $PSScriptRoot '..'),
-    [switch]$Full, [switch]$RecoverPreviousTrial, [switch]$PrepareReference, [switch]$OptimizedDiagnostic, [switch]$ReferenceSmoke, [switch]$ImportProbe, [switch]$ExternalImport, [switch]$UserPresetSmoke, [switch]$Residual)
-if($Residual){$UserPresetSmoke=$true}
+    [switch]$Full, [switch]$RecoverPreviousTrial, [switch]$PrepareReference, [switch]$OptimizedDiagnostic, [switch]$ReferenceSmoke, [switch]$ImportProbe, [switch]$ExternalImport, [switch]$UserPresetSmoke, [switch]$Residual, [switch]$MonitorSmoke)
+if($Residual -or $MonitorSmoke){$UserPresetSmoke=$true}
 $p4 = -not ($Full -or $PrepareReference -or $ReferenceSmoke -or $ImportProbe -or $ExternalImport -or $OptimizedDiagnostic -or $UserPresetSmoke)
-$scenarioName = if ($Residual) { 'residual' } elseif ($UserPresetSmoke) { 'user-preset' } elseif ($ExternalImport) { 'external-import' } elseif ($PrepareReference) { 'reference' } elseif ($Full) { 'auto' } else { 'reference-ab' }
+$scenarioName = if ($MonitorSmoke) {'monitor-smoke'} elseif ($Residual) { 'residual' } elseif ($UserPresetSmoke) { 'user-preset' } elseif ($ExternalImport) { 'external-import' } elseif ($PrepareReference) { 'reference' } elseif ($Full) { 'auto' } else { 'reference-ab' }
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Deployment.ps1')
 . (Join-Path $PSScriptRoot '../tools/benchmark/LaunchEvidence.ps1')
 . (Join-Path $PSScriptRoot '../tools/benchmark/Protocol.ps1')
 if ($UserPresetSmoke) { . (Join-Path $PSScriptRoot 'UserPreset.ps1') }
+if($MonitorSmoke){. (Join-Path $PSScriptRoot '../tools/benchmark/MonitorProtocol.ps1');if(-not $script:DDPresetMonitor){throw 'monitor-package-pin-missing'}}
 if($Residual){. (Join-Path $PSScriptRoot '../tools/benchmark/ResidualProtocol.ps1');. (Join-Path $PSScriptRoot '../tools/benchmark/GPU.ps1')}
 if ($ExternalImport) { . (Join-Path $PSScriptRoot '../tools/benchmark/ImportProtocol.ps1') }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -431,7 +432,8 @@ try {
     if ($ExternalImport) { Assert-DDImportFresh $importGate }
     $adapterPath = Get-DDSafePath $installation.Root 'BepInEx/plugins/DDScenario.dll'
     $build = Get-Content -LiteralPath (Join-Path $package 'build/build.json') -Raw | ConvertFrom-Json
-    if (($p4 -or $UserPresetSmoke) -and ($build.PluginSHA256 -cne 'C3DF8F3B0C2EFA65D7F8C91FDD75717D661AE5F223BC122E775B056275B87206' -or $reference.ManifestSHA256 -cne 'F0B0A8313DFD01DC29616C842C62F9175E4BC91470334CC28DA6A878A30DEE63')) { throw 'p4-input-identity-mismatch' }
+    $expectedRuntime=if($MonitorSmoke){$script:DDPresetPlugin}else{'C3DF8F3B0C2EFA65D7F8C91FDD75717D661AE5F223BC122E775B056275B87206'}
+    if (($p4 -or $UserPresetSmoke) -and ($build.PluginSHA256 -cne $expectedRuntime -or $reference.ManifestSHA256 -cne 'F0B0A8313DFD01DC29616C842C62F9175E4BC91470334CC28DA6A878A30DEE63')) { throw 'p4-input-identity-mismatch' }
     try {
         & (Join-Path $PSScriptRoot 'Setup.ps1') -GameRoot $installation.Root -BepInExZip $BepInExZip
         $installed = $true
@@ -451,9 +453,9 @@ try {
         try {
             if (Test-Path -LiteralPath (Get-DDSafePath $installation.Root $script:DDPresetJournal)) { throw 'existing-preset-transaction' }
             $presetAttempted=$true
-            $txn=Invoke-DDPresetApply $installation.Root (Get-DDSafePath $installation.Root 'BepInEx/core') (Join-Path $installation.Root $script:DDManaged) $true
+            $txn=Invoke-DDPresetApply $installation.Root (Get-DDSafePath $installation.Root 'BepInEx/core') (Join-Path $installation.Root $script:DDManaged) (-not $MonitorSmoke)
             $presetReceipt=$txn.Record
-            [ordered]@{PresetSHA256=$presetReceipt.AfterHash;NativeConfigSHA256=$presetReceipt.NativeHash;Diagnostics=$true;MinEdge=512;FPSCap=0;OverrideVSync=$false;ExistingConfig=$presetReceipt.BeforeExists} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $output 'preset-test.json') -Encoding UTF8
+            [ordered]@{PresetSHA256=$presetReceipt.AfterHash;NativeConfigSHA256=$presetReceipt.NativeHash;Diagnostics=(-not $MonitorSmoke);MinEdge=512;FPSCap=0;OverrideVSync=$false;ExistingConfig=$presetReceipt.BeforeExists} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $output 'preset-test.json') -Encoding UTF8
             Trace-DD 'preset' 'applied'
         } finally { $lock.Dispose() }
     }
@@ -581,13 +583,15 @@ try {
                 if ($ImportProbe) { [IO.File]::WriteAllText((Join-Path $arm 'import-probe'), '') }
                 if ($UserPresetSmoke) { [IO.File]::WriteAllText((Join-Path $arm 'user-preset'), '') }
                 if ($Residual) { [IO.File]::WriteAllText((Join-Path $arm 'residual'), '') }
+                if ($MonitorSmoke) { [IO.File]::WriteAllText((Join-Path $arm 'monitor-smoke'), '') }
             }
-            $readySignal = if ($UserPresetSmoke) { 'steady-ready' } elseif ($ExternalImport) { 'import-ready' } elseif ($ImportProbe) { 'probe-ready' } else { 'steady-ready' }
+            $readySignal = if ($MonitorSmoke) {'monitor-ready'} elseif ($UserPresetSmoke) { 'steady-ready' } elseif ($ExternalImport) { 'import-ready' } elseif ($ImportProbe) { 'probe-ready' } else { 'steady-ready' }
             $stage = 'smoke-launch-' + $phase
             $idle = Wait-DDSteamIdle $installation.Root
             if ($UserPresetSmoke) { Assert-DDP4RecoveryClear }
             $observation = New-DDLaunchObservation $arm $installation.Root $steam
             $request = [ordered]@{ Status = 'not-requested'; Returned = $false }
+            $monitorOwnedPid=0; $monitorReady=$false; $monitorOrdinary=$false
             $launch = [DateTime]::UtcNow
             $launchEvidence = Join-Path $output ('launch-' + $phase + '.json')
             try {
@@ -604,16 +608,21 @@ try {
                 $launcher = Start-Process -FilePath $steam -ArgumentList $args -PassThru
                 try { $request.Returned = $true } finally { $launcher.Dispose() }
                 Trace-DD $stage 'started'
-                $deadline = $launch.AddSeconds($(if ($Residual) { 480 } elseif ($ExternalImport) { 360 } else { 240 }))
+                $deadline = $launch.AddSeconds($(if ($MonitorSmoke) { 240 } elseif ($Residual) { 480 } elseif ($ExternalImport) { 360 } else { 240 }))
                 $processDeadline = $launch.AddSeconds(60)
                 $settleDeadline = $null
                 while ([DateTime]::UtcNow -lt $deadline) {
                     Update-DDLaunchObservation $observation $arm $token $launch $installation $session
                     if ($observation.ForeignObserved -or $observation.Exited) { break }
+                    if($MonitorSmoke -and $observation.Handle -and -not $observation.IdentityUnknown){$monitorOwnedPid=$observation.Handle.Id}
                     if($Residual){Receive-DDResidual $arm $output $observation $launch $installation $session}
                     if (-not $observation.CandidateObserved -and [DateTime]::UtcNow -ge $processDeadline) { break }
                     if (Test-Path -LiteralPath (Join-Path $arm 'error') -PathType Leaf) { break }
                     if (Test-Path -LiteralPath (Join-Path $arm $readySignal) -PathType Leaf) {
+                        if($MonitorSmoke){
+                            if($monitorOwnedPid){$ev=Get-DDOwnedMonitor $monitorOwnedPid $launch $build.PluginSHA256; $monitorReport=Test-DDMonitorObservation $ev $false; if($monitorReport.Status -eq 'valid'){break}}
+                            Start-Sleep -Milliseconds 500;continue
+                        }
                         $report = if ($ExternalImport) { Get-DDExternalImportEvidence $arm $phase $launch } else { Get-DDReferenceSmokeEvidence $arm $phase $launch }
                         if ($report.Status -eq 'valid') { break }
                         if ($null -eq $settleDeadline) {
@@ -627,11 +636,19 @@ try {
                     }
                     Start-Sleep -Milliseconds 500
                 }
+                if($MonitorSmoke){
+                    $monitorReady=Test-Path -LiteralPath (Join-Path $arm 'monitor-ready') -PathType Leaf
+                    $monitorOrdinary=$false
+                    if($monitorOwnedPid -and $observation.Handle){
+                        try{$command=(Get-CimInstance Win32_Process -Filter ('ProcessId='+$monitorOwnedPid) -ErrorAction Stop).CommandLine;$monitorOrdinary=$command -match ('(?:^|\s)-ddoptimizer-scenario\s+["]?'+$token+'(?:["\s]|$)') -and $command -notmatch '(?i)-ddoptimizer-(?:trial|control)(?:\s|$)'}catch{}
+                    }
+                }else{
                 $report = if ($ExternalImport) { Get-DDExternalImportEvidence $arm $phase $launch } else { Get-DDReferenceSmokeEvidence $arm $phase $launch }
                 $smokeReports += $report
                 $report | ConvertTo-Json -Depth 14 | Set-Content -LiteralPath (Join-Path $output ($(if ($ExternalImport) { 'import-' } else { 'smoke-' }) + $phase + '.json')) -Encoding UTF8
                 Trace-DD $stage $report.Status
                 if ($report.Status -ne 'valid' -and -not $UserPresetSmoke) { throw 'functional-smoke-invalid' }
+                }
             } finally {
                 # Save launch evidence before closing/deleting anything. Keep
                 # rollback independent of diagnostic errors and preserve status.
@@ -646,6 +663,16 @@ try {
                     Stop-DDTrial @owned
                     $owned = $null
                     $rollbackStage = $null
+                }
+                if($MonitorSmoke){
+                    $ev=if($monitorOwnedPid){Get-DDOwnedMonitor $monitorOwnedPid $launch $build.PluginSHA256}else{$null}
+                    $monitorReport=Test-DDMonitorObservation $ev $true
+                    if($ev){[IO.File]::Copy($ev.Path,(Join-Path $output ([IO.Path]::GetFileName($ev.Path))),$false)}
+                    if(Test-Path -LiteralPath (Join-Path $arm 'error') -PathType Leaf){$monitorReport.Status='invalid';$monitorReport.Issues+=@('adapter-error')}
+                    $monitorReport|Add-Member -NotePropertyName OrdinaryArgumentsVerified -NotePropertyValue $monitorOrdinary
+                    $monitorReport|Add-Member -NotePropertyName ReferenceReady -NotePropertyValue $monitorReady
+                    if(-not $monitorOrdinary -or -not $monitorReady){$monitorReport.Status='invalid';$monitorReport.Issues+=@('ordinary-reference-unverified')}
+                    $smokeReports+=@($monitorReport)
                 }
                 if ($ExternalImport) {
                     $rollbackStage = 'external-profile'
@@ -806,9 +833,14 @@ try {
         $afterReference=Read-DDReferencePlan $package $installation
         if ($afterReference.ManifestSHA256 -cne $reference.ManifestSHA256 -or (Get-DDHash $sourceStory) -cne $storyHash) { throw 'user-reference-changed' }
         Trace-DD 'reference-source' 'verified'
+        if($MonitorSmoke){
+            $status=if($report.Status -eq 'valid'){'monitor-passed'}else{'invalid'}
+            [ordered]@{Status=$status;Monitor=$report;PluginSHA256=$build.PluginSHA256;ReferenceSHA256=$storyHash;WorkloadSHA256=$reference.ManifestSHA256;Diagnostics=$false;ExternalImport='not-tested';PerformanceMeasured=$false;ProfileRollback='not-verified'}|ConvertTo-Json -Depth 8|Set-Content -LiteralPath (Join-Path $output 'comparison.json') -Encoding UTF8
+        }else{
         $residualCompletion=if($Residual){Get-DDResidualCompletion $output}else{$null}
         $status=if($report.Status -eq 'valid' -and (-not $Residual -or $residualCompletion.Status -eq 'observed')){'user-preset-passed'}else{'invalid'}
         [ordered]@{Status=$status;Issues=$report.Issues;OrdinaryArgumentsVerified=$report.OrdinaryArgumentsVerified;PluginSHA256=$build.PluginSHA256;ScenarioSHA256=$proof.ScenarioSHA256;ReferenceSHA256=$storyHash;WorkloadSHA256=$reference.ManifestSHA256;DiagnosticPresetSHA256=$presetReceipt.AfterHash;NativeConfigSHA256=$presetReceipt.NativeHash;Diagnostics=$true;Ledger='unavailable-without-trial';CompletionBoundary='ordinary-steady-ready-without-trial-only-ledger';PerformanceMeasured=$false;FunctionalAcceptance=$false;ExternalImport='not-tested';ProfileRollback='not-verified';Residual=$residualCompletion} | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $output 'comparison.json') -Encoding UTF8
+        }
     } elseif ($ReferenceSmoke) {
         $stage = 'smoke-comparison'
         $a = $smokeReports[0]
@@ -963,4 +995,4 @@ try {
     Write-Host ('Result: ' + $status + ' - ' + $zip)
 }
 if ($status -eq 'blocked') { throw ('Automatic scenario blocked at ' + $failure + '. See execution.json in the result ZIP.') }
-if ($status -notin @('provisional','reference-prepared','reference-verified','smoke-passed','import-probe-complete','external-import-passed','user-preset-passed') -and ($Full -or $status -ne 'partial' -or $failure)) { throw ('Automatic scenario ' + $status + '. See the result ZIP.') }
+if ($status -notin @('provisional','reference-prepared','reference-verified','smoke-passed','import-probe-complete','external-import-passed','user-preset-passed','monitor-passed') -and ($Full -or $status -ne 'partial' -or $failure)) { throw ('Automatic scenario ' + $status + '. See the result ZIP.') }

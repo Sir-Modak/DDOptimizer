@@ -16,7 +16,8 @@ if ($build.PluginSHA256 -cne $script:DDPresetPlugin -or (Get-DDHash $plugin) -cn
 $path=Get-DDSafePath $installation.Root $script:DDPresetRelative
 $observed=Read-DDPresetBytes $path
 if ($Choice -eq 'Ask') {
-    Write-Host 'Experimental P5.0 user preset: five measured optimizations; FPS cap disabled.'
+    Write-Host 'Experimental user preset: five measured optimizations; FPS cap disabled.'
+    if ($script:DDPresetMonitor) { Write-Host 'Local session monitor enabled by default; no network uploads.' }
     Write-Host 'External import and pixel-level quality are not accepted yet. Restart required.'
     if($observed.Exists) {
         Write-Host 'Existing DDOptimizer config found. A = apply preset with byte-exact backup; K = keep existing config; C = cancel.'
@@ -47,8 +48,8 @@ try {
             $bytes=Convert-DDPresetBytes $observed.Bytes $false
             [void](Get-DDPresetNativeBytes $bytes (Join-Path $loader 'BepInEx/core') (Join-Path $installation.Root $script:DDManaged) $false)
         }
-        if (-not $existing) { Invoke-DDInstall $installation.Root $plugin $loader $script:DDPresetPlugin }
         try {
+            if (-not $existing) { Invoke-DDInstall $installation.Root $plugin $loader $script:DDPresetPlugin }
             if ($Choice -eq 'Apply') {
                 $txn=Invoke-DDPresetApply $installation.Root (Join-Path $loader 'BepInEx/core') (Join-Path $installation.Root $script:DDManaged) $false
                 Write-Host 'User preset applied. Previous config backup retained. Run editor normally from Steam.'
@@ -56,7 +57,13 @@ try {
         } catch {
             if (-not $existing) {
                 try { if ($Choice -eq 'Apply' -and -not $existingPreset) { [void](Restore-DDPreset $installation.Root) } }
-                finally { Undo-DDInstall $installation.Root }
+                finally {
+                    $journalPath=Get-DDSafePath $installation.Root $script:DDJournal
+                    if (Test-Path -LiteralPath $journalPath -PathType Leaf) {
+                        $own=Read-DDJournal $installation.Root
+                        if ($own.PluginSHA256 -ceq $script:DDPresetPlugin) { Undo-DDInstall $installation.Root }
+                    }
+                }
             }
             throw
         }

@@ -14,7 +14,7 @@ using System.Reflection;
 using System.Globalization;
 public static class DDPresetParser
 {
-    public static void Read(string core, string scratch, string input, string output, bool diagnostic)
+    public static void Read(string core, string scratch, string input, string output, bool diagnostic, bool monitor)
     {
         string stage = "load";
         try
@@ -51,6 +51,7 @@ public static class DDPresetParser
                 new object[] { "Performance", "OverrideVSync", false, "Opt in to replacing VSync with the FPS cap.", false },
                 new object[] { "Diagnostics", "Enabled", false, "Write structured local benchmark markers.", diagnostic }
             };
+            if (monitor) specs = specs.Concat(new[] { new object[] { "SessionMonitor", "Enabled", true, "Record local prerelease load samples every ten seconds; restart to change.", true } }).ToArray();
             foreach (object[] spec in specs)
             {
                 stage = "bind-" + (string)spec[1];
@@ -84,7 +85,7 @@ try {
     $file=Join-Path $Core 'BepInEx.dll'
     if ((Get-DDHash $file) -cne 'A64AC503266928D4A939821FBA912B0510BA4AF50A9649072F0C408146ABAD63') { throw 'preset-native-parser-hash' }
     Add-Type -TypeDefinition $code -Language CSharp -ErrorAction Stop
-    [DDPresetParser]::Read($Core,$work,$InputFile,$OutputFile,($Mode -eq 'Diagnostic'))
+    [DDPresetParser]::Read($Core,$work,$InputFile,$OutputFile,($Mode -eq 'Diagnostic'),$script:DDPresetMonitor)
     exit 0
 } catch {
     $ex=$_.Exception

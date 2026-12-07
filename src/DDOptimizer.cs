@@ -26,6 +26,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
     private string pluginHash, gameHash, patchState = "disabled";
     private float nextReport;
     private readonly Stopwatch frameTimer = Stopwatch.StartNew();
+    private SessionMonitor sessionMonitor;
     private double lastFrameTime;
     private int lastFrameCount;
 
@@ -166,7 +167,43 @@ public sealed class DDOptimizer : BaseUnityPlugin
                 nextReport = Time.realtimeSinceStartup + 5f;
             }
             else report = false;
+            // Independent local monitor. It must never activate the import observer,
+            // and must not run when the whole mod is disabled or in trial/control.
+            if (enabled && !trial && !control) TryStartSessionMonitor(edge, fps, overrideVsync, direct, lazy, layout);
         }
+    }
+
+    private void TryStartSessionMonitor(int edge, int fps, bool overrideVsync, bool direct, bool lazy, bool layout)
+    {
+        try {
+            if (!Config.Bind("SessionMonitor", "Enabled", true, "Record local prerelease load samples every ten seconds; restart to change.").Value) return;
+            if (gameHash == null) return;
+            if (pluginHash == null) pluginHash = HashFile(typeof(DDOptimizer).Assembly.Location);
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (!Path.IsPathRooted(local)) return;
+            string fields = ",\"gameSHA256\":" + SessionMonitor.Text(gameHash) +
+                ",\"pluginSHA256\":" + SessionMonitor.Text(pluginHash) + ",\"version\":" + SessionMonitor.Text(Version) +
+                ",\"pinnedSteamBuild\":\"26266074\",\"gameHashMatched\":" + SessionMonitor.Bool(gameHash == GameHash) +
+                ",\"config\":{\"enabled\":true,\"monitor\":true,\"diagnostics\":" + SessionMonitor.Bool(report) +
+                ",\"cpuCopy\":" + SessionMonitor.Bool(previews) + ",\"decoder\":" + SessionMonitor.Bool(decoders) +
+                ",\"direct\":" + SessionMonitor.Bool(direct) + ",\"lazy\":" + SessionMonitor.Bool(lazy) +
+                ",\"layout\":" + SessionMonitor.Bool(layout) + ",\"edge\":" + edge + ",\"maxFPS\":" + fps +
+                ",\"overrideVSync\":" + SessionMonitor.Bool(overrideVsync) + "}";
+            sessionMonitor = new SessionMonitor(Path.Combine(local,"DDOptimizer","SessionMonitor"), fields, CaptureSessionFrame);
+            sessionMonitor.Start();
+        } catch { sessionMonitor = null; Logger.LogWarning("Session monitor unavailable; editor unaffected."); }
+    }
+
+    private SessionMonitor.Frame CaptureSessionFrame()
+    {
+        // Only this method runs on Unity's main thread, at most once per sample.
+        string cpu = previews ? (ThumbnailPatch.IsEnabled ? "active" : patchState == "rejected" || patchState == "unsupported" ? patchState : "fallback") : "disabled";
+        string decoder = decoders ? (ThumbnailPatch.DecoderEnabled ? "active" : patchState == "rejected" || patchState == "unsupported" ? patchState : "fallback") : "disabled";
+        string allocation = allocationState == "active" && !ThumbnailPatch.DirectEnabled ? "fallback" : allocationState;
+        string lazy = lazyState == "active" && !CatalogTexturePatch.Active ? "fallback" : lazyState;
+        string layout = layoutState == "active" && !CatalogLayoutPatch.Active ? "fallback" : layoutState;
+        return new SessionMonitor.Frame { Count = Time.frameCount, Fields = FormattableString.Invariant(
+            $"\"frameCount\":{Time.frameCount},\"focused\":{SessionMonitor.Bool(Application.isFocused)},\"vSync\":{QualitySettings.vSyncCount},\"targetFPS\":{Application.targetFrameRate},\"capApplied\":{SessionMonitor.Bool(fpsChanged && Application.targetFrameRate == appliedFps && QualitySettings.vSyncCount == 0)},\"cpuCopy\":\"{cpu}\",\"decoder\":\"{decoder}\",\"direct\":\"{allocation}\",\"lazy\":\"{lazy}\",\"layout\":\"{layout}\",\"released\":{ThumbnailPatch.Released},\"decoderReleased\":{ThumbnailPatch.DecodersReleased},\"directAllocations\":{ThumbnailPatch.DirectAllocations},\"deferred\":{CatalogTexturePatch.DeferredCount},\"started\":{CatalogTexturePatch.Started},\"completed\":{CatalogTexturePatch.Completed},\"cancelled\":{CatalogTexturePatch.Cancelled},\"failed\":{CatalogTexturePatch.Failed},\"pending\":{CatalogTexturePatch.Pending},\"waiting\":{CatalogTexturePatch.Waiting},\"evicted\":{CatalogTexturePatch.Evicted},\"refreshFailures\":{CatalogTexturePatch.RefreshCallbackFailures},\"layoutCalls\":{CatalogLayoutPatch.Calls},\"layoutQueued\":{CatalogLayoutPatch.Queued},\"importsStarted\":{(report ? CatalogTexturePatch.ImportsStarted.ToString(CultureInfo.InvariantCulture) : "null")},\"importsCompleted\":{(report ? CatalogTexturePatch.ImportsCompleted.ToString(CultureInfo.InvariantCulture) : "null")},\"importsFailed\":{(report ? CatalogTexturePatch.ImportsFailed.ToString(CultureInfo.InvariantCulture) : "null")},\"importsPending\":{(report ? CatalogTexturePatch.ImportsPending.ToString(CultureInfo.InvariantCulture) : "null")}") };
     }
 
     private bool Feature(string section, string name, bool trial, string disable)
@@ -178,6 +215,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
     private void Update()
     {
         if (lazyState == "active") CatalogTexturePatch.Tick();
+        if (sessionMonitor != null) sessionMonitor.Poll();
         if (!report || Time.realtimeSinceStartup < nextReport) return;
         nextReport = Time.realtimeSinceStartup + 5f;
         double now = frameTimer.Elapsed.TotalSeconds;
@@ -249,11 +287,12 @@ public sealed class DDOptimizer : BaseUnityPlugin
         fpsChanged = vsyncChanged = false;
     }
 
-    private void OnApplicationQuit() { quitting = true; }
+    private void OnApplicationQuit() { quitting = true; if (sessionMonitor != null) sessionMonitor.Stop(true); }
 
     private void OnDestroy()
     {
         measurement = null;
+        if (sessionMonitor != null) { if (!quitting) sessionMonitor.Stop(false); sessionMonitor = null; }
         ThumbnailPatch.Disable();
         RemovePatch();
         if (importHarmony != null)

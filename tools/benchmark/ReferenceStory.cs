@@ -879,6 +879,17 @@ internal sealed partial class EditorScenario
             Write("display", FormattableString.Invariant($"{Screen.width} {Screen.height} {Display.displays.Length}"));
             Write("settings", FormattableString.Invariant($"{QualitySettings.vSyncCount} {Application.targetFrameRate} {(expectedFocus ? 1 : 0)}"));
             Step("startup-end");
+            if (File.Exists(Path.Combine(root,"monitor-smoke")))
+            {
+                foreach(var frame in VerifySmokeRender("static"))yield return frame;
+                foreach(var frame in ReturnReference(storage))yield return frame;
+                foreach(var frame in ObserveReferenceScene(storage,0,animated))yield return frame;
+                foreach(var frame in VerifySmokeRender("animated"))yield return frame;
+                Step("monitor-ready");
+                // No catalog repeat, no measurement comparison. Wait for the
+                // ordinary built-in monitor to collect several real samples.
+                while(true)yield return null;
+            }
             foreach (var frame in Wait("start-catalog", () => File.Exists(Path.Combine(root, "catalog")), 60f)) yield return frame;
             var targets = new[] { "lightning", "dragon-purple", "crows" }
                 .Select(id => entries.Single(a => a.Id == id)).ToArray();

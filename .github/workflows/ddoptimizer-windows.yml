@@ -199,6 +199,7 @@ jobs:
           DD_P5_TOKEN: ${{ github.token }}
           DD_P5_ORDINARY_RETRY: ${{ contains(github.event.head_commit.message, '[ordinary-scroll-retry]') }}
           DD_P5_RESIDUAL: ${{ contains(github.event.head_commit.message, '[p5.1]') }}
+          DD_P5_MONITOR: ${{ contains(github.event.head_commit.message, '[p5.m]') }}
         run: |
           $ErrorActionPreference = 'Stop'
           $checkout = Join-Path $env:GITHUB_WORKSPACE $env:DD_QA_CHECKOUT
@@ -207,13 +208,14 @@ jobs:
           $changes = @(git -C $checkout status --porcelain --untracked-files=all --ignored 2>$null)
           if ($LASTEXITCODE -ne 0 -or $changes.Count) { throw 'P5 checkout is not clean.' }
           try {
-            & (Join-Path $checkout 'tests/Windows-P5.ps1') -RunDirectory (Join-Path $env:RUNNER_TEMP $env:DD_QA_CHECKOUT) -PackageDirectory (Join-Path $env:GITHUB_WORKSPACE ($env:DD_QA_CHECKOUT + '-package'))
+            $testScript=if($env:DD_P5_MONITOR -eq 'true'){'tests/Windows-Monitor.ps1'}else{'tests/Windows-P5.ps1'}
+            & (Join-Path $checkout $testScript) -RunDirectory (Join-Path $env:RUNNER_TEMP $env:DD_QA_CHECKOUT) -PackageDirectory (Join-Path $env:GITHUB_WORKSPACE ($env:DD_QA_CHECKOUT + '-package'))
           } catch { throw 'P5 validation failed; see receipt.' }
       - name: Publish P5 user candidate and separate evidence
         if: always() && env.DD_QA_CHECKOUT != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ${{ contains(github.event.head_commit.message, '[p5.1]') && 'DDOptimizer-P5.1-residual-evidence' || 'DDOptimizer-P5.0-user-candidate' }}
+          name: ${{ contains(github.event.head_commit.message, '[p5.m]') && 'DDOptimizer-P5.M-monitor-candidate' || contains(github.event.head_commit.message, '[p5.1]') && 'DDOptimizer-P5.1-residual-evidence' || 'DDOptimizer-P5.0-user-candidate' }}
           path: ${{ env.DD_QA_CHECKOUT }}-package
           if-no-files-found: warn
           retention-days: 30
