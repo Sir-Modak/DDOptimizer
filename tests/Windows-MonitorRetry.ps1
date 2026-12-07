@@ -23,7 +23,7 @@ function Get-DDCleanOutput([string]$Raw) {
     $codes=[Collections.Generic.List[string]]::new()
     foreach($line in ($Raw -split '\r?\n')){
         if($codes.Count -ge 30){break}
-        if($line -cmatch '^\s*(?:\+\s*)?(preset-[a-zA-Z0-9-]{2,130}|monitor-[a-zA-Z0-9-]{2,130})\s*$'){$codes.Add($Matches[1]);continue}
+        if($line -cmatch '^\s*(?:\+\s*)?(preset-[a-zA-Z0-9_-]{2,130}|monitor-[a-zA-Z0-9-]{2,130})\s*$'){$codes.Add($Matches[1]);continue}
         if($line -match '^\s*\+\s*FullyQualifiedErrorId\s*:\s*([A-Za-z0-9_.-]{1,120})(?:,|$)'){$codes.Add('ErrorId='+$Matches[1]);continue}
         if($line -match '^\s*\+\s*CategoryInfo\s*:.*\[([A-Za-z0-9_.-]{1,80})\]\s*,\s*([A-Za-z0-9_.-]{1,80})\s*$'){$codes.Add('Category='+$Matches[1]+';'+$Matches[2]);continue}
         if($line -match '^\s*(?:At|at)\s+.*[\\/](Install-UserPreset|UserPreset|Deployment|Common|Test-PresetParser|Restore-UserPreset|Uninstall)\.ps1:(\d{1,5})\s+char:\d+'){$codes.Add('Source='+$Matches[1]+':'+$Matches[2]);continue}
@@ -105,16 +105,22 @@ try{
         $managed=Join-Path $game $script:DDManaged;[void][IO.Directory]::CreateDirectory($managed)
         [IO.File]::WriteAllText((Join-Path $apps 'appmanifest_1694430.acf'),('"AppState"'+[Environment]::NewLine+'{'+[Environment]::NewLine+'"appid" "1694430"'+[Environment]::NewLine+'"installdir" "DDOptimizer Monitor Fixture"'+[Environment]::NewLine+'"buildid" "26266074"'+[Environment]::NewLine+'}'))
         [IO.File]::WriteAllText((Join-Path $game "$script:DDEditor.exe"),'Not executable')
-        foreach($name in @('Assembly-CSharp.dll','UnityEngine.dll','UnityEngine.CoreModule.dll')){[IO.File]::Copy((Join-Path (Split-Path -Parent $installation.Assembly) $name),(Join-Path $managed $name),$false)}
+        # The real-managed parser passed the exact same config while the
+        # three-DLL fixture failed before installation. Preserve the actual
+        # managed dependency environment, only DLLs, only in disposable scratch.
+        # Nothing from this directory is included in user ZIP or evidence.
+        $originalManaged=Split-Path -Parent $installation.Assembly
+        $managedDlls=@(Get-ChildItem -LiteralPath $originalManaged -File -Filter '*.dll')
+        if(-not $managedDlls.Count -or $managedDlls.Count -gt 1000){throw 'monitor-fixture-managed-count'}
+        foreach($dll in $managedDlls){
+            if($dll.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'monitor-fixture-managed-link'}
+            [IO.File]::Copy($dll.FullName,(Join-Path $managed $dll.Name),$false)
+        }
+        $receipt.ManagedFixtureDllCount=$managedDlls.Count
         $cfg=Get-DDSafePath $game $script:DDPresetRelative
         [void][IO.Directory]::CreateDirectory((Split-Path -Parent $cfg))
         $old=[Text.UTF8Encoding]::new($false).GetBytes(('[General]','Enabled = false','[SessionMonitor]','Enabled = false','# prior setting')-join [Environment]::NewLine)
         [IO.File]::WriteAllBytes($cfg,$old);$oldHash=Get-DDHash $cfg
-        # Same fixture config through actual native parser using the real managed directory,
-        # without touching the installation. Separates dependency environment from config.
-        $probe=[ordered]@{Label='real-managed-parser-probe';Status='unknown'}
-        try{[void](Get-DDPresetNativeBytes (Convert-DDPresetBytes $old $false) (Join-Path $loader 'BepInEx/core') (Split-Path -Parent $installation.Assembly) $false);$probe.Status='passed'}catch{$probe.Status='failed';$probe.Error=Get-DDCleanOutput $_.Exception.Message}
-        $observations.Add([pscustomobject]$probe)
         Push-Location $RunDirectory
         try{
             $prefix='""'+(Join-Path $user 'Install-DDOptimizer.cmd')+'" -GameRoot "'+$game+'" -BepInExZip "'+$loaderZip+'" -Choice '
@@ -124,6 +130,9 @@ try{
             try{$failedCode=Invoke-DDFixtureCmd ($prefix+'Apply < nul"') $RunDirectory 'locked-apply'}finally{$held.Dispose()}
             if($failedCode -eq 0 -or (Get-DDHash $cfg) -cne $oldHash -or (Test-Path -LiteralPath (Get-DDSafePath $game $script:DDPlugin)) -or (Test-Path -LiteralPath (Get-DDSafePath $game $script:DDJournal))){throw 'monitor-failed-install-rollback'}
             Observe-DDInstall $game 'after-locked-apply'
+            $lockedResult=@($observations|Where-Object Label -eq 'locked-apply')[0]
+            $lockedState=@($observations|Where-Object Label -eq 'after-locked-apply')[0]
+            if($lockedState.ArchivedPresets -ne 1 -or $lockedState.PresetJournal -or $lockedState.Loader -ne 'Absent' -or 'ExceptionCalling=Replace' -notin @($lockedResult.Stderr.Codes)){throw 'monitor-locked-replace-not-observed'}
             $receipt.FailedInstallRollback='passed-reproduced'
             $code=Invoke-DDFixtureCmd ($prefix+'Apply < nul"') $RunDirectory 'retry-apply'
             Observe-DDInstall $game 'after-retry-apply'

@@ -99,7 +99,7 @@ function Get-DDPresetNativeBytes([byte[]]$Bytes,[string]$Core,[string]$Managed,[
         Write-DDPresetNew $inputPath $Bytes
         $result=@(& "$PSHOME/powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Test-PresetParser.ps1') -InputFile $inputPath -OutputFile $output -Core $Core -Managed $Managed -Mode $(if($Diagnostic){'Diagnostic'}else{'User'}) 2>&1)
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $output -PathType Leaf)) {
-            $code=@($result|ForEach-Object{[string]$_}|Where-Object{$_ -cmatch '^preset-native-[a-zA-Z0-9-]{2,100}$'}|Select-Object -Last 1)
+            $code=@($result|ForEach-Object{[string]$_}|Where-Object{$_ -cmatch '^preset-native-[a-zA-Z0-9_-]{2,100}$'}|Select-Object -Last 1)
             throw ('preset-native-parser-failed'+$(if($code.Count){'-'+$code[0]}else{''}))
         }
         return ,([IO.File]::ReadAllBytes($output))
