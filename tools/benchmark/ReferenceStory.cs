@@ -1070,19 +1070,164 @@ internal sealed partial class EditorScenario
     private static string EditNumbers(EditPropState p) => FormattableString.Invariant(
         $"{p.Id} {p.Position.x:F5} {p.Position.y:F5} {p.Position.z:F5} {p.Size.x:F5} {p.Size.y:F5} {p.Size.z:F5}");
 
-    private IEnumerable EditCheckProps(SaveFileStorage storage, EditPropState[] states)
+    private static string EditLabel(EditPropState state) => state.Asset.Id+"-"+state.Id.ToString(CultureInfo.InvariantCulture);
+
+    // Use the native scene's background owner and Story.GetProps independently
+    // of Unity's active-only enumeration. No remap or substitute object.
+    private static Prop[] EditNativeProps(Story story)
     {
-        if (!OwnsCampaign(storage)) throw new InvalidOperationException("edit-foreign");
-        foreach (var state in states)
-        {
-            foreach (var frame in Wait("edit-bound-prop", () => Find<Prop>().Any(candidate => candidate.PropId==state.Id && candidate.MainAsset!=null), 60f))
-                yield return frame;
-            var p=Find<Prop>().Single(x=>x.PropId==state.Id);
-            VerifyReferenceContent(p,state.Asset,"edit");
-            if (!(p is PropSprite sprite) || sprite.Sprite==null || sprite.Sprite.texture==null ||
-                !EditNear(p.Position.Value,state.Position) || !EditNear(p.WorldSize.Value,state.Size))
-                throw new InvalidOperationException("edit-persisted-geometry");
+        var getter=typeof(Story).GetMethod("GetProps",Members,null,Type.EmptyTypes,null);
+        var values=getter?.Invoke(story,null) as IEnumerable<Prop>;
+        if(values==null)throw new MissingMethodException("edit-native-props");
+        return values.Where(p=>p!=null).ToArray();
+    }
+
+    private void EditSceneEvidence(SaveFileStorage storage, EditPropState[] states, string phase)
+    {
+        if(!OwnsCampaign(storage))return;
+        var story=Find<Story>().Single();
+        var manager=Find<StoryBackgroundManager>().Single();
+        var native=EditNativeProps(story);
+        var active=Find<Prop>();
+        var all=UnityEngine.Object.FindObjectsByType<Prop>(FindObjectsInactive.Include,FindObjectsSortMode.None);
+        // Only numeric IDs/counts/flags, never names, paths, or raw object data.
+        Write("edit-live-"+phase,FormattableString.Invariant(
+            $"native {native.Length} active {active.Length} all {all.Length} background {(manager.BackgroundProp!=null?manager.BackgroundProp.PropId:-1)}"));
+        foreach(var st in states){
+            var candidates=st.Asset.Role=="background" ?
+                (manager.BackgroundProp!=null?new[]{manager.BackgroundProp}:Array.Empty<Prop>()) :
+                native.Where(x=>x.PropId==st.Id).ToArray();
+            int bound=candidates.Count(x=>x.MainAsset!=null&&!string.IsNullOrEmpty(x.MainAsset.Path));
+            int sprites=candidates.Count(x=>x is PropSprite sp&&sp.Sprite!=null&&sp.Sprite.texture!=null);
+            int matching=candidates.Count(x=>SameAsset(x.MainAsset,st.Asset));
+            Write("edit-live-"+phase+"-"+EditLabel(st),FormattableString.Invariant(
+                $"expected {st.Id} native {candidates.Length} active {active.Count(x=>x.PropId==st.Id)} all {all.Count(x=>x.PropId==st.Id)} bound {bound} sprite {sprites} original-path {matching} other-same-asset {native.Count(x=>x.PropId!=st.Id&&SameAsset(x.MainAsset,st.Asset))}"));
         }
+        Write("edit-native-ids-"+phase,string.Join(" ",native.Select(x=>x.PropId).OrderBy(x=>x)));
+    }
+
+    private IEnumerable EditCheckProps(SaveFileStorage storage, EditPropState[] states, string phase)
+    {
+        if(!OwnsCampaign(storage))throw new InvalidOperationException("edit-foreign");
+        bool complete=false;
+        try{
+            var manager=Find<StoryBackgroundManager>().Single();
+            var mapState=states.Single(x=>x.Asset.Role=="background");
+            foreach(var frame in Wait("edit-"+phase+"-background-object",
+                ()=>manager!=null&&manager.HasBackground&&manager.BackgroundProp!=null,60f))yield return frame;
+            var map=manager.BackgroundProp;
+            if(map.PropId!=mapState.Id)throw new InvalidOperationException("edit-background-id");
+            var story=Find<Story>().Single();
+            foreach(var state in states.OrderBy(x=>x.Asset.Role=="background"?0:1)){
+                string label=EditLabel(state);
+                Prop prop;
+                if(state.Asset.Role=="background")prop=map;
+                else{
+                    Func<Prop[]> find=()=>EditNativeProps(story).Where(x=>x!=map&&x.PropId==state.Id).ToArray();
+                    foreach(var frame in Wait("edit-"+phase+"-object-"+label,()=>find().Length==1,60f))yield return frame;
+                    prop=find().Single();
+                }
+                foreach(var frame in Wait("edit-"+phase+"-binding-"+label,
+                    ()=>prop!=null&&prop.MainAsset!=null&&!string.IsNullOrEmpty(prop.MainAsset.Path),60f))yield return frame;
+                if(!OwnsCampaign(storage))throw new InvalidOperationException("edit-foreign");
+                VerifyReferenceContent(prop,state.Asset,phase+"-"+state.Id);
+                foreach(var frame in Wait("edit-"+phase+"-sprite-"+label,
+                    ()=>prop is PropSprite sp&&sp.Sprite!=null&&sp.Sprite.texture!=null&&
+                        sp.Sprite.texture.width>0&&sp.Sprite.texture.height>0,60f))yield return frame;
+                stage="edit-"+phase+"-geometry-"+label;
+                if(!EditNear(prop.Position.Value,state.Position)||!EditNear(prop.WorldSize.Value,state.Size))
+                    throw new InvalidOperationException("edit-persisted-geometry");
+                Write("edit-verified-"+phase+"-"+label,EditNumbers(EditState(prop,state.Asset)));
+            }
+            stage="edit-"+phase+"-native-structure";
+            var native=EditNativeProps(story);
+            var expected=new HashSet<int>(states.Where(x=>x.Asset.Role!="background").Select(x=>x.Id));
+            var actual=native.Where(x=>x!=map).ToArray();
+            if(actual.Length!=expected.Count||!expected.SetEquals(actual.Select(x=>x.PropId)))
+                throw new InvalidOperationException("edit-native-structure");
+            complete=true;
+        }finally{
+            try{EditSceneEvidence(storage,states,phase+(complete?"-ok":"-failed"));}catch{}
+        }
+    }
+
+    private sealed class EditSerializedState
+    {
+        public string Geometry, Path;
+    }
+
+    // Only native PropData fields whose names explicitly identify geometry.
+    // Refuse an unknown schema instead of treating metadata as verified.
+    private static string EditGeometryStamp(PropData data)
+    {
+        var fields=data.GetType().GetFields(BindingFlags.Instance|BindingFlags.Public)
+            .Where(f=>System.Text.RegularExpressions.Regex.IsMatch(f.Name,"position|size|scale|rotation",System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            .OrderBy(f=>f.Name,StringComparer.Ordinal).ToArray();
+        if(!fields.Any(f=>f.Name.IndexOf("position",StringComparison.OrdinalIgnoreCase)>=0)||
+            !fields.Any(f=>f.Name.IndexOf("size",StringComparison.OrdinalIgnoreCase)>=0||f.Name.IndexOf("scale",StringComparison.OrdinalIgnoreCase)>=0))
+            throw new InvalidOperationException("edit-serialized-geometry-schema");
+        var values=new List<string>();
+        foreach(var field in fields){
+            object v=field.GetValue(data);
+            string value;
+            if(v is Vector2 a)value=FormattableString.Invariant($"{a.x:R} {a.y:R}");
+            else if(v is Vector3 b)value=FormattableString.Invariant($"{b.x:R} {b.y:R} {b.z:R}");
+            else if(v is Quaternion q)value=FormattableString.Invariant($"{q.x:R} {q.y:R} {q.z:R} {q.w:R}");
+            else if(v is Vector4 c)value=FormattableString.Invariant($"{c.x:R} {c.y:R} {c.z:R} {c.w:R}");
+            else if(v is float f)value=f.ToString("R",CultureInfo.InvariantCulture);
+            else if(v is int i)value=i.ToString(CultureInfo.InvariantCulture);
+            else if(v is bool flag)value=flag?"1":"0";
+            else throw new InvalidOperationException("edit-serialized-geometry-type");
+            values.Add(field.Name+" "+value);
+        }
+        return string.Join(" | ",values);
+    }
+
+    private Dictionary<int,EditSerializedState> EditStored(StoryData data, EditPropState[] states,string phase,
+        Dictionary<int,EditSerializedState> before=null)
+    {
+        if(data==null||data.props==null||data.backgroundProp==null||data.backgroundProp.propData==null||
+            data.props.Length!=states.Length-1||
+            !new HashSet<int>(states.Where(x=>x.Asset.Role!="background").Select(x=>x.Id)).SetEquals(data.props.Select(x=>x.propId)))
+            throw new InvalidOperationException("edit-serialized-structure");
+        var result=new Dictionary<int,EditSerializedState>();
+        foreach(var state in states){
+            var d=state.Asset.Role=="background"?data.backgroundProp.propData:data.props.Single(x=>x.propId==state.Id);
+            if(!(d is PropSpriteData image)||d.propId!=state.Id||string.IsNullOrEmpty(image.pathToImage))
+                throw new InvalidOperationException("edit-serialized-reference");
+            var geometry=EditGeometryStamp(d);
+            string kind=Path.IsPathRooted(image.pathToImage)?
+                (EqualPath(image.pathToImage,state.Asset.Path)?"original":"native-resolved"):"relative";
+            if(before!=null&&before[state.Id].Geometry!=geometry)
+                throw new InvalidOperationException("edit-serialized-geometry-changed");
+            // Native archive extraction can rewrite references. Report relation;
+            // actual content is independently hashed from each live binding.
+            string relation=before==null?"first":(before[state.Id].Path==image.pathToImage?"same":"rewritten");
+            Write("edit-serialized-"+phase+"-"+EditLabel(state),FormattableString.Invariant(
+                $"{d.propId} {d.GetType().Name} {kind} {relation} {geometry}"));
+            result.Add(state.Id,new EditSerializedState{Geometry=geometry,Path=image.pathToImage});
+        }
+        return result;
+    }
+
+    private IEnumerable EditRender(SaveFileStorage storage, EditPropState[] states)
+    {
+        if(!OwnsCampaign(storage))throw new InvalidOperationException("edit-render-foreign");
+        var cam=Camera.main;
+        var manager=Find<StoryBackgroundManager>().Single();
+        var story=Find<Story>().Single();
+        var props=states.Select(x=>x.Asset.Role=="background"?manager.BackgroundProp:
+            EditNativeProps(story).Single(p=>p.PropId==x.Id)).ToArray();
+        var frames=new HashSet<int>();
+        Camera.CameraCallback callback=c=>{if(c==cam)frames.Add(Time.frameCount);};
+        Action<UnityEngine.Rendering.ScriptableRenderContext,Camera> srp=(ctx,c)=>callback(c);
+        Camera.onPostRender+=callback;
+        UnityEngine.Rendering.RenderPipelineManager.endCameraRendering+=srp;
+        string view=null;
+        try{
+            foreach(var frame in Wait("edit-reopen-render",()=>frames.Count>=3&&(view=SmokeView(cam,props))!=null,12f))yield return frame;
+        }finally{Camera.onPostRender-=callback;UnityEngine.Rendering.RenderPipelineManager.endCameraRendering-=srp;}
+        Write("edit-render",FormattableString.Invariant($"{frames.Count} {props.Length} {view}"));
     }
 
     private static GridData EditReadGrid(object manager)
@@ -1217,7 +1362,7 @@ internal sealed partial class EditorScenario
             Write("edit-after",EditNumbers(after));
             Write("edit-geometry-initial",ImportGeometry(cam,added,assetToPlace));
             var states=original.Concat(new[]{after}).ToArray();
-            foreach(var frame in EditCheckProps(storage,states))yield return frame;
+            foreach(var frame in EditCheckProps(storage,states,"before"))yield return frame;
             stage="edit-grid-config";
             var manager=Find<DynamicDungeons.Grid.GridManager>().Single();
             string expectedGrid=null;
@@ -1239,25 +1384,37 @@ internal sealed partial class EditorScenario
             if(data==null||data.UID!=uid||data.props==null||data.props.Length!=3||
                 !expectedIds.SetEquals(data.props.Select(x=>x.propId))||
                 data.backgroundProp==null||data.backgroundProp.propData==null||
-                data.backgroundProp.propData.propId!=original.Single(x=>x.Asset.Id=="static-background").Id||
-                !storage.SaveStoryData(data,false))throw new InvalidOperationException("edit-story-save");
+                data.backgroundProp.propData.propId!=original.Single(x=>x.Asset.Id=="static-background").Id)
+                throw new InvalidOperationException("edit-story-save-structure");
+            var serializedBefore=EditStored(data,states,"before");
+            if(!storage.SaveStoryData(data,false))throw new InvalidOperationException("edit-story-save");
+            var savedBefore=storage.LoadStoryData(uid);
+            if(savedBefore==null||savedBefore.UID!=uid)throw new InvalidOperationException("edit-preclose-uid");
+            var serializedSaved=EditStored(savedBefore,states,"saved",serializedBefore);
             Write("edit-story-saved","native");
             foreach(var frame in ReturnReference(storage))yield return frame;
             if(!OwnsCampaign(storage)||!storage.SaveCampaignData(Find<Campaign>().Single().ToDataClass()))
                 throw new InvalidOperationException("edit-campaign-save");
             storage.CloseCurrentSaveFile(null,null);
             if(storage.IsSaveFileOpen||!File.Exists(CampaignPath))throw new InvalidOperationException("edit-close-copy");
-            Write("edit-archive-sha256",HashFile(CampaignPath));
+            string archiveHash=HashFile(CampaignPath);
+            Write("edit-archive-sha256",archiveHash);
+            // Closed archive copy owned by this test; retain locally on failure.
+            string evidenceArchive=Path.Combine(root,"saved-edit.ddstory");
+            File.Copy(CampaignPath,evidenceArchive,false);
+            if(HashFile(evidenceArchive)!=archiveHash)throw new InvalidOperationException("edit-archive-copy");
             Write("edit-campaign-saved","native-closed");
             stage="edit-reopen-modified-copy";
             storage.OpenSaveFile(CampaignPath,null,null);
             foreach(var frame in ReferenceHeader(storage,1))yield return frame;
             if(Find<Story>().Single().UID!=uid||!OwnsCampaign(storage))throw new InvalidOperationException("edit-reopen-id");
             var saved=storage.LoadStoryData(uid);
-            if(saved==null||saved.props==null||saved.props.Length!=3||!expectedIds.SetEquals(saved.props.Select(x=>x.propId)))
+            if(saved==null||saved.UID!=uid||saved.props==null||saved.props.Length!=3||!expectedIds.SetEquals(saved.props.Select(x=>x.propId)))
                 throw new InvalidOperationException("edit-reopened-ids");
-            foreach(var frame in EditCheckProps(storage,states))yield return frame;
-            added=Find<Prop>().Single(x=>x.PropId==after.Id);
+            EditStored(saved,states,"reopened",serializedSaved);
+            foreach(var frame in EditCheckProps(storage,states,"reopened"))yield return frame;
+            added=EditNativeProps(Find<Story>().Single()).Single(x=>x.PropId==after.Id);
+            foreach(var frame in EditRender(storage,states))yield return frame;
             Write("edit-reopened",EditNumbers(EditState(added,assetToPlace)));
             Write("edit-geometry-reopened",ImportGeometry(Camera.main,added,assetToPlace));
             Write("edit-persisted","ids-content-geometry-verified");
