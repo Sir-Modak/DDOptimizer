@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$RunDirectory,[string]$PackageDirectory)
+param([string]$RunDirectory,[string]$PackageDirectory,[switch]$Edit)
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '../scripts/Deployment.ps1')
 . (Join-Path $PSScriptRoot '../tools/benchmark/ReferencePlan.ps1')
@@ -14,6 +14,7 @@ $workloadHash='F0B0A8313DFD01DC29616C842C62F9175E4BC91470334CC28DA6A878A30DEE63'
 [void][IO.Directory]::CreateDirectory($PackageDirectory)
 $r=[ordered]@{Schema=1;Status='blocked';Stage='preflight';Requested=$false;RuntimeSHA256=$pluginHash;AdapterSHA256=$adapterHash;RuntimeRebuilt=$false;AdapterRebuilt=$false;AdapterInstalled=$false;AdapterRemoved=$false;ProfileRollback='not-claimed';Scope='owned-reference-copy';ExternalImport='not-run';PixelAlpha='not-tested';Grid='not-tested';NewSaveReopen='not-tested';CloseOutcome='not-requested';Issues=@();Signals=[ordered]@{};ReferenceEvidence=@()}
 $arm=$null;$adapter=$null;$job=$null;$observation=$null;$launch=$null;$ownedPid=0;$adapterInstalled=$false;$root=$null;$dataRoot=$null;$idle=$null;$request=[ordered]@{Status='not-requested';Returned=$false}
+if($Edit){$r.Scope='owned-reference-edit';$r.ExternalImport='not-tested-shared-write-set';$r.RegisteredDrag='not-tested';$r.Transform='not-tested'}
 $cleanupSafe=$false;$scopeHealthy=$false;$cfgHash=$null;$sourceStory=$null
 function Assert-ReferenceRecoveryClear {
     Assert-DDDirectoryTree $dataRoot
@@ -48,6 +49,7 @@ function Test-OwnedCommand {
 function Read-ReferenceSignals {
     $names=@('startup-end','catalog-start','catalog-ready','scroll-away-1','offscreen-1','scroll-return-1','scroll-away-2','offscreen-2','scroll-return-2','catalog-end','static-ready','static-end','animated-transition-1','animated-verified-1','animated-ready','animated-end','static-transition-1','static-verified-1','animated-transition-2','animated-verified-2','static-transition-2','static-verified-2','recovery-ready','recovery-end','steady-ready','catalog-manifest','catalog-viewport','catalog-focus','catalog-scope','cycle-1','cycle-2','display','settings','focus-gate','smoke-manifest','error','error-stack')
     $names+=@(foreach($n in @('catalog','static','animated','recovery')){'smoke-render-'+$n;'smoke-view-'+$n;'p4-window-'+$n;'p4-fps-'+$n})
+    if($Edit){$names=@('startup-end','error','error-stack','edit-drag','edit-before','edit-after','edit-geometry-initial','edit-story-saved','edit-campaign-saved','edit-archive-sha256','edit-reopened','edit-geometry-reopened','edit-grid-initial','edit-grid-reopened','edit-grid-pixels','edit-grid-error','edit-persisted','edit-ready')}
     foreach($name in $names){
         $p=Join-Path $arm $name
         if(-not(Test-Path -LiteralPath $p -PathType Leaf)){continue}
@@ -135,9 +137,9 @@ try{
     if((Get-DDHash $copy) -cne $storyHash){throw 'reference-copy-hash'}
     [IO.File]::WriteAllLines((Join-Path $arm 'reference-plan'),[string[]]$reference.Lines,[Text.UTF8Encoding]::new($false))
     [IO.File]::WriteAllText((Join-Path $arm 'manifest-key'),[guid]::NewGuid().ToString('N')+[guid]::NewGuid().ToString('N'))
-    [IO.File]::WriteAllText((Join-Path $arm 'permit'),'reference-benchmark')
-    # Existing ordinary catalog path; P4 camera observation and 12 x 5s OS windows.
-    foreach($name in @('user-preset','smoke','performance')){[IO.File]::Open((Join-Path $arm $name),[IO.FileMode]::CreateNew).Dispose()}
+    [IO.File]::WriteAllText((Join-Path $arm 'permit'),$(if($Edit){'p6-edit'}else{'reference-benchmark'}))
+    # No benchmark or repeated scene workload in edit mode.
+    if(-not $Edit){foreach($name in @('user-preset','smoke','performance')){[IO.File]::Open((Join-Path $arm $name),[IO.FileMode]::CreateNew).Dispose()}}
     $adapter=Get-DDSafePath $root 'BepInEx/plugins/DDScenario.dll'
     Assert-ReferenceInstall $false
     $lock=Enter-DDDeploymentLock $root
@@ -151,6 +153,7 @@ try{
         [IO.File]::Move($stageAdapter,$adapter)
         $adapterInstalled=$true;$r.AdapterInstalled=$true
     }finally{$lock.Dispose()}
+    if(-not $Edit){
     $r.Stage='arm-existing-sampler'
     $params=@{GameRoot=$root;Run=1;Scenario='reference-ab';Profile='Thumbnail';VSync=1;TargetFPS=-1;OutputDirectory=$PackageDirectory;AutomationDirectory=$arm;ScenarioHash=$adapterHash;SameWorkloadConfirmed=$true;ReferenceSHA256=$storyHash;ReferenceWorkloadSHA256=$workloadHash}
     $job=Start-Job -ArgumentList (Join-Path $repo 'tools/benchmark/Benchmark.ps1'),$params -ScriptBlock {
@@ -167,18 +170,19 @@ try{
     $armDeadline=[datetime]::UtcNow.AddSeconds(35)
     while($job.State -in @('Running','NotStarted') -and -not(Test-Path -LiteralPath (Join-Path $arm 'sampler')) -and [datetime]::UtcNow -lt $armDeadline){Start-Sleep -Milliseconds 100}
     if(-not(Test-Path -LiteralPath (Join-Path $arm 'sampler'))){throw 'reference-sampler-not-armed'}
+    }
     Assert-ReferenceInstall $true
     Assert-ReferenceRecoveryClear
     if((Get-DDHash $cfg) -cne $cfgHash){throw 'reference-config-changed'}
     $observation=New-DDLaunchObservation $arm $root $steam
     $launch=[datetime]::UtcNow
     [IO.File]::WriteAllText((Join-Path $arm 'launch'),$launch.ToString('O'))
-    $request.Status='requested';$r.Requested=$true;$r.Stage='reference-workload'
+    $request.Status='requested';$r.Requested=$true;$r.Stage=if($Edit){'edit-workload'}else{'reference-workload'}
     $launcher=Start-Process -FilePath $steam -ArgumentList @('-applaunch','1694430','-ddoptimizer-scenario',$token,'-logFile',('"'+(Join-Path $arm 'unity.log')+'"')) -PassThru
     try{$request.Returned=$true}finally{$launcher.Dispose()}
     # A single bounded content run; three original 60-second windows, plus
     # native loading, catalog cycles and switching. No new focus requirement.
-    $deadline=$launch.AddSeconds(660)
+    $deadline=$launch.AddSeconds($(if($Edit){360}else{660}))
     $ordinaryVerified=$false
     while([datetime]::UtcNow -lt $deadline){
         Update-DDLaunchObservation $observation $arm $token $launch $installation $session
@@ -190,17 +194,31 @@ try{
             }
         }elseif(-not $observation.CandidateObserved -and [datetime]::UtcNow -ge $launch.AddSeconds(60)){break}
         if(Test-Path -LiteralPath (Join-Path $arm 'error') -PathType Leaf){break}
+        if($Edit){
+            if(Test-Path -LiteralPath (Join-Path $arm 'edit-ready') -PathType Leaf){break}
+            Start-Sleep -Milliseconds 500;continue
+        }
         if(Test-Path -LiteralPath (Join-Path $arm 'sampler-error') -PathType Leaf){break}
         if($job.State -notin @('Running','NotStarted') -and (Test-Path -LiteralPath (Join-Path $arm 'steady-ready') -PathType Leaf)){break}
         if($job.State -notin @('Running','NotStarted')){break}
         [void](Wait-Job $job -Timeout 2)
     }
-    $r.SamplerJobState=[string]$job.State
+    if(-not $Edit){$r.SamplerJobState=[string]$job.State}
     Read-ReferenceSignals
-    $r.ScenarioComplete=$r.Signals.Contains('steady-ready')
-    $r.Stage='evaluate-reference'
+    $r.ScenarioComplete=$r.Signals.Contains($(if($Edit){'edit-ready'}else{'steady-ready'}))
+    $r.Stage=if($Edit){'evaluate-edit'}else{'evaluate-reference'}
     if(-not $ordinaryVerified -or $observation.ForeignObserved -or $observation.IdentityUnknown){$r.Issues+=@('identity-unverified')}
     if(-not $r.ScenarioComplete -or $r.Signals.Contains('error')){$r.Issues+=@('native-scenario-incomplete')}
+    if($Edit){
+        $r.RegisteredDrag=if($r.Signals['edit-drag'] -ceq 'native-catalog-registered-resource'){'passed'}else{'not-confirmed'}
+        $r.Transform=if($r.Signals.Contains('edit-before') -and $r.Signals.Contains('edit-after') -and $r.Signals['edit-before'] -cne $r.Signals['edit-after']){'passed'}else{'not-confirmed'}
+        $r.NewSaveReopen=if($r.Signals['edit-persisted'] -ceq 'ids-content-geometry-grid-verified' -and
+            $r.Signals['edit-story-saved'] -ceq 'native' -and $r.Signals['edit-campaign-saved'] -ceq 'native-closed' -and
+            $r.Signals['edit-archive-sha256'] -cmatch '^[A-F0-9]{64}$' -and $r.Signals['edit-archive-sha256'] -cne $storyHash){'passed'}else{'not-confirmed'}
+        $r.Grid=if($r.Signals['edit-grid-pixels'] -cmatch '^\d+\.\d+ \d+ \d+$' -and $r.NewSaveReopen -eq 'passed'){'pixels-and-persistence-passed'}elseif($r.NewSaveReopen -eq 'passed'){'persistence-passed-pixels-unverified'}else{'not-confirmed'}
+        foreach($key in @('RegisteredDrag','Transform','NewSaveReopen')){if($r[$key] -ne 'passed'){$r.Issues+=@('edit-'+$key+'-unverified')}}
+        if($r.Grid -ne 'pixels-and-persistence-passed'){$r.Issues+=@('edit-grid-pixels-unverified')}
+    }else{
     $sampleFile=Join-Path $PackageDirectory 'reference-ab-Thumbnail-1-B.json'
     if(Test-Path -LiteralPath $sampleFile -PathType Leaf){
         $b=Get-Content -LiteralPath $sampleFile -Raw|ConvertFrom-Json
@@ -220,6 +238,7 @@ try{
     }
     foreach($name in @('animated-verified-1','animated-verified-2','static-verified-1','static-verified-2')){if(-not $r.Signals.Contains($name)){$r.Issues+=@('missing-'+$name)}}
     if(@($r.ReferenceEvidence|Where-Object {$_ -ceq 'reopen-background=verified-videos-8-assets-11'}).Count -ne 2 -or @($r.ReferenceEvidence|Where-Object {$_ -ceq 'reopen-static-background=verified-videos-0-assets-3'}).Count -ne 3){$r.Issues+=@('reference-bindings-incomplete')}
+    }
     $r.Status='observed'
 }catch{
     $msg=$_.Exception.Message
@@ -257,7 +276,8 @@ try{
             $r.Monitor=Test-DDMonitorObservation $ev $true
             $cleanupSafe=$observation.Exited -and -not $observation.ForeignObserved -and -not $observation.IdentityUnknown
             if(-not $cleanupSafe -or -not $r.CloseAccepted -or $r.ExitCode -ne 0){$r.Issues+=@('normal-close-unverified')}
-            if($r.Monitor.Status -cne 'valid'){$r.Issues+=@('monitor-invalid')}
+            # Existing monitor is contextual in edit mode, not a repeated acceptance gate.
+            if(-not $Edit -and $r.Monitor.Status -cne 'valid'){$r.Issues+=@('monitor-invalid')}
         }catch{$r.Issues+=@('final-evidence-unavailable')}
         finally{if($observation.Handle){$observation.Handle.Dispose()}}
     }else{$cleanupSafe=-not $r.Requested}
@@ -286,6 +306,15 @@ try{
         }catch{}
     }elseif(-not $adapterInstalled){$r.AdapterRemoved=$true}
     if($arm){
+        # Revoke the edit permit if exit/ownership is unconfirmed; never delete a
+        # loaded adapter or native recovery directory. Keep owned scratch on failure.
+        if($Edit -and -not $cleanupSafe){
+            try{
+                $permit=Join-Path $arm 'permit'
+                $pi=Get-Item -LiteralPath $permit -Force -ErrorAction Stop
+                if(-not $pi.PSIsContainer -and -not($pi.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $pi.Length -eq 7 -and [IO.File]::ReadAllText($permit) -ceq 'p6-edit'){[IO.File]::Delete($permit);$r.PermitRevoked=$true}
+            }catch{}
+        }
         $r.CleanupDeferred=$true
         if($cleanupSafe -and ($scopeHealthy -or -not $r.Requested) -and $r.AdapterRemoved){
             try{Remove-ReferenceArm;$r.CleanupDeferred=$false}catch{}
@@ -293,9 +322,10 @@ try{
     }
     if(-not $r.AdapterRemoved -or $r.CleanupDeferred){$r.Issues+=@('owned-cleanup-deferred')}
     if($r.Requested -and (-not $r.ConfigUnchanged -or -not $r.RuntimeUnchanged -or -not $r.ReferenceUnchanged)){$r.Issues+=@('source-or-installation-unverified')}
-    if($r.Status -eq 'observed' -and -not $r.Issues.Count){$r.Status='reference-workload-passed'}elseif($r.Requested){$r.Status='reference-workload-incomplete'}
-    $r|ConvertTo-Json -Depth 14|Set-Content -LiteralPath (Join-Path $PackageDirectory 'reference-receipt.json') -Encoding UTF8
+    $passed=if($Edit){'edit-workload-passed'}else{'reference-workload-passed'}
+    if($r.Status -eq 'observed' -and -not $r.Issues.Count){$r.Status=$passed}elseif($r.Requested){$r.Status=if($Edit){'edit-workload-incomplete'}else{'reference-workload-incomplete'}}
+    $r|ConvertTo-Json -Depth 14|Set-Content -LiteralPath (Join-Path $PackageDirectory $(if($Edit){'edit-receipt.json'}else{'reference-receipt.json'})) -Encoding UTF8
     # Existing read-only, bounded, sanitized JSONL collection; no raw Unity log.
     & (Join-Path $PSScriptRoot 'Windows-MonitorObserve.ps1') -RunDirectory $RunDirectory -PackageDirectory $PackageDirectory
 }
-if($r.Status -cne 'reference-workload-passed'){throw 'reference-workload-incomplete'}
+if($r.Status -cne $passed){throw 'reference-workload-incomplete'}

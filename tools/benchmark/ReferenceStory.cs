@@ -1049,6 +1049,219 @@ internal sealed partial class EditorScenario
         finally { ResidualEnd(); Application.runInBackground = oldBackground; }
     }
 
+
+    // P6: edit only the already verified copy of the reference. No new import,
+    // cache refresh, external registration, profile reset or trial/control.
+    private sealed class EditPropState
+    {
+        public int Id;
+        public ReferenceAsset Asset;
+        public Vector3 Position, Size;
+    }
+
+    private static EditPropState EditState(Prop p, ReferenceAsset a)
+    {
+        return new EditPropState { Id=p.PropId, Asset=a, Position=p.Position.Value, Size=p.WorldSize.Value };
+    }
+
+    private static bool EditNear(Vector3 a, Vector3 b) =>
+        Vector3.Distance(a,b) <= Mathf.Max(.001f, b.magnitude*.001f);
+
+    private static string EditNumbers(EditPropState p) => FormattableString.Invariant(
+        $"{p.Id} {p.Position.x:F5} {p.Position.y:F5} {p.Position.z:F5} {p.Size.x:F5} {p.Size.y:F5} {p.Size.z:F5}");
+
+    private IEnumerable EditCheckProps(SaveFileStorage storage, EditPropState[] states)
+    {
+        if (!OwnsCampaign(storage)) throw new InvalidOperationException("edit-foreign");
+        foreach (var state in states)
+        {
+            foreach (var frame in Wait("edit-bound-prop", () => Find<Prop>().Any(p => p.PropId==state.Id && p.MainAsset!=null), 60f))
+                yield return frame;
+            var p=Find<Prop>().Single(x=>x.PropId==state.Id);
+            VerifyReferenceContent(p,state.Asset,"edit");
+            if (!(p is PropSprite sprite) || sprite.Sprite==null || sprite.Sprite.texture==null ||
+                !EditNear(p.Position.Value,state.Position) || !EditNear(p.WorldSize.Value,state.Size))
+                throw new InvalidOperationException("edit-persisted-geometry");
+        }
+    }
+
+    private static GridData EditReadGrid(object manager)
+    {
+        var getter=manager.GetType().GetMethod("ToDataClass",Members,null,Type.EmptyTypes,null);
+        if(getter==null)throw new MissingMethodException("edit-grid-getter");
+        return (GridData)getter.Invoke(manager,null);
+    }
+
+    private static void EditApplyGrid(object manager, GridData data)
+    {
+        var setter=manager.GetType().GetMethod("FromDataClass",Members,null,new[]{typeof(GridData),typeof(bool)},null);
+        if(setter==null)throw new MissingMethodException("edit-grid-setter");
+        setter.Invoke(manager,new object[]{data,false});
+    }
+
+    private static string EditGridStamp(GridData grid) => FormattableString.Invariant(
+        $"{grid.type} {grid.size:F5} {grid.offset.x:F5} {grid.offset.y:F5} {grid.color.r:F3} {grid.color.g:F3} {grid.color.b:F3} {grid.color.a:F3} {(grid.isFixed?1:0)}");
+
+    private IEnumerable EditGridRender(SaveFileStorage storage, Prop p)
+    {
+        if(!OwnsCampaign(storage))throw new InvalidOperationException("edit-grid-ownership");
+        var manager=Find<DynamicDungeons.Grid.GridManager>().Single();
+        var original=EditReadGrid(manager);
+        var cam=Camera.main;
+        var rect=ImportRect(cam,p);
+        try{
+            using(var frames=new ImportCameraFrames(cam)){
+                Color32[] off=null,on=null;
+                frames.Color(Color.black);
+                EditApplyGrid(manager,ControlledGrid(original,false));
+                foreach(var f in ReadImportFrame(frames,x=>off=x))yield return f;
+                EditApplyGrid(manager,original);
+                foreach(var f in ReadImportFrame(frames,x=>on=x))yield return f;
+                Write("edit-grid-pixels",GridPixels(off,on,frames.Width,frames.Height,rect,Vector4.zero));
+            }
+        }finally{if(OwnsCampaign(storage))EditApplyGrid(manager,original);}
+    }
+
+    private IEnumerator RunP6Edit()
+    {
+        bool old=Application.runInBackground;
+        Application.runInBackground=true;
+        try{
+            var plan=ReadReferencePlan();
+            var still=plan.Where(a=>a.Id=="static-background"||a.Id=="ship"||a.Id=="leviathan").ToArray();
+            foreach(var frame in Wait("edit-storage",()=>Find<SaveFileStorage>().Length==1,90f))yield return frame;
+            var storage=Find<SaveFileStorage>().Single();
+            stage="edit-open-owned-copy";
+            if(storage.IsSaveFileOpen||!File.Exists(CampaignPath)||Find<StoryMainUI>().Length!=0)
+                throw new InvalidOperationException("edit-copy-not-owned");
+            storage.OpenSaveFile(CampaignPath,null,null);
+            foreach(var frame in ReferenceHeader(storage,1))yield return frame;
+            var story=Find<Story>().Single();
+            var uid=story.UID;
+            if(string.IsNullOrEmpty(uid))throw new InvalidOperationException("edit-story-id");
+            var original=new List<EditPropState>();
+            foreach(var asset in still){
+                foreach(var frame in Wait("edit-existing-binding-"+asset.Id,()=>MatchingProps(asset).Length==1 &&
+                    MatchingProps(asset)[0] is PropSprite sp && sp.Sprite!=null,60f))yield return frame;
+                var prop=MatchingProps(asset).Single();
+                VerifyReferenceContent(prop,asset,"edit-original");
+                original.Add(EditState(prop,asset));
+            }
+            if(original.Select(x=>x.Id).Distinct().Count()!=3)throw new InvalidOperationException("edit-original-id");
+            Step("startup-end");
+            var loader=Find<OpenFileHandler>().Single();
+            var assetToPlace=still.Single(a=>a.Id=="leviathan");
+            var assetLoaded=loader.LoadAllFromCache().Select(x=>x.LoadedFile).FirstOrDefault(a=>SameAsset(a,assetToPlace));
+            if(!(assetLoaded is LoadedSprite))throw new InvalidOperationException("edit-registered-asset-missing");
+            if(!OwnsCampaign(storage))throw new InvalidOperationException("edit-foreign");
+            // Native catalog drag path. Only an already registered fixed resource;
+            // PointerEventData is delivered to its own UI handlers, never OS input.
+            var ui=Find<StoryMainUI>().Single();
+            ui.OpenLibrary();
+            DragableLoadedFile row=null;
+            foreach(var frame in Wait("edit-native-row",()=> (row=Row(assetToPlace.Path))!=null &&
+                row.isActiveAndEnabled && ReferenceEquals(row.LoadedFile,assetLoaded),45f))yield return frame;
+            var viewport=row.GetComponentInParent<ScrollRect>(true);
+            if(viewport==null||!CatalogViewport(viewport))throw new InvalidOperationException("edit-drag-viewport");
+            ScrollTo(row,viewport);
+            foreach(var frame in Wait("edit-row-visible",()=>Visible(row,viewport),12f))yield return frame;
+            var ids=new HashSet<int>(original.Select(x=>x.Id));
+            var pointer=new PointerEventData(EventSystem.current){pointerId=-1,position=new Vector2(Screen.width*.50f,Screen.height*.55f),delta=new Vector2(16,0)};
+            stage="edit-native-drag";
+            if(!OwnsCampaign(storage))throw new InvalidOperationException("edit-foreign");
+            row.OnBeginDrag(pointer);row.OnDrag(pointer);row.OnEndDrag(pointer);
+            foreach(var frame in Wait("edit-native-placement",()=>MatchingProps(assetToPlace).Count(x=>!ids.Contains(x.PropId))==1,45f))yield return frame;
+            var added=MatchingProps(assetToPlace).Single(x=>!ids.Contains(x.PropId));
+            foreach(var frame in Wait("edit-placed-sprite",()=>added is PropSprite sp && sp.Sprite!=null,45f))yield return frame;
+            var cam=Camera.main;
+            var placed=cam.WorldToViewportPoint(added.Position.Value);
+            if(Mathf.Abs(placed.x-.50f)>.12f||Mathf.Abs(placed.y-.55f)>.12f)throw new InvalidOperationException("edit-drag-position");
+            Write("edit-drag","native-catalog-registered-resource");
+            var before=EditState(added,assetToPlace);
+            Write("edit-before",EditNumbers(before));
+            stage="edit-transform";
+            var map=Find<StoryBackgroundManager>().Single();
+            if(!map.PropBounds.HasValue)throw new InvalidOperationException("edit-map-bounds");
+            var z=cam.WorldToViewportPoint(added.Position.Value).z;
+            if(z<=0)throw new InvalidOperationException("edit-depth");
+            var center=cam.ViewportToWorldPoint(new Vector3(.50f,.43f,z));
+            var l=cam.ViewportToWorldPoint(new Vector3(.43f,.43f,z));
+            var q=cam.ViewportToWorldPoint(new Vector3(.57f,.43f,z));
+            float width=Vector3.Distance(l,q);
+            if(width<=0)throw new InvalidOperationException("edit-width");
+            added.Position.Value=new Vector3(center.x,center.y,before.Position.z);
+            added.WorldSize.Value=new Vector3(width,width*assetToPlace.Height/assetToPlace.Width,before.Size.z);
+            yield return null;
+            var after=EditState(added,assetToPlace);
+            if(EditNear(after.Position,before.Position)||EditNear(after.Size,before.Size) ||
+                Mathf.Abs(added.Bounds.size.x-width)>Mathf.Max(.01f,width*.02f))
+                throw new InvalidOperationException("edit-transform-not-applied");
+            Write("edit-after",EditNumbers(after));
+            Write("edit-geometry-initial",ImportGeometry(cam,added,assetToPlace));
+            var states=original.Concat(new[]{after}).ToArray();
+            foreach(var frame in EditCheckProps(storage,states))yield return frame;
+            stage="edit-grid-config";
+            var manager=Find<DynamicDungeons.Grid.GridManager>().Single();
+            var configured=ControlledGrid(EditReadGrid(manager),true);
+            configured.size=Vector3.Distance(cam.ViewportToWorldPoint(new Vector3(0,.5f,z)),
+                cam.ViewportToWorldPoint(new Vector3(1,.5f,z)))/12f;
+            EditApplyGrid(manager,configured);
+            var expectedGrid=EditGridStamp(EditReadGrid(manager));
+            Write("edit-grid-initial",expectedGrid);
+            stage="edit-native-save";
+            if(!OwnsCampaign(storage))throw new InvalidOperationException("edit-foreign");
+            var data=story.ToDataClass();
+            var expectedIds=new HashSet<int>(states.Where(x=>x.Asset.Id!="static-background").Select(x=>x.Id));
+            if(data==null||data.UID!=uid||data.props==null||data.props.Length!=3||
+                !expectedIds.SetEquals(data.props.Select(x=>x.propId))||
+                data.backgroundProp==null||data.backgroundProp.propData==null||
+                data.backgroundProp.propData.propId!=original.Single(x=>x.Asset.Id=="static-background").Id||
+                !storage.SaveStoryData(data,false))throw new InvalidOperationException("edit-story-save");
+            Write("edit-story-saved","native");
+            foreach(var frame in ReturnReference(storage))yield return frame;
+            if(!OwnsCampaign(storage)||!storage.SaveCampaignData(Find<Campaign>().Single().ToDataClass()))
+                throw new InvalidOperationException("edit-campaign-save");
+            storage.CloseCurrentSaveFile(null,null);
+            if(storage.IsSaveFileOpen||!File.Exists(CampaignPath))throw new InvalidOperationException("edit-close-copy");
+            Write("edit-archive-sha256",HashFile(CampaignPath));
+            Write("edit-campaign-saved","native-closed");
+            stage="edit-reopen-modified-copy";
+            storage.OpenSaveFile(CampaignPath,null,null);
+            foreach(var frame in ReferenceHeader(storage,1))yield return frame;
+            if(Find<Story>().Single().UID!=uid||!OwnsCampaign(storage))throw new InvalidOperationException("edit-reopen-id");
+            var saved=storage.LoadStoryData(uid);
+            if(saved==null||saved.props==null||saved.props.Length!=3||!expectedIds.SetEquals(saved.props.Select(x=>x.propId)))
+                throw new InvalidOperationException("edit-reopened-ids");
+            foreach(var frame in EditCheckProps(storage,states))yield return frame;
+            added=Find<Prop>().Single(x=>x.PropId==after.Id);
+            Write("edit-reopened",EditNumbers(EditState(added,assetToPlace)));
+            Write("edit-geometry-reopened",ImportGeometry(Camera.main,added,assetToPlace));
+            manager=Find<DynamicDungeons.Grid.GridManager>().Single();
+            if(EditGridStamp(EditReadGrid(manager))!=expectedGrid)throw new InvalidOperationException("edit-grid-persistence");
+            Write("edit-grid-reopened",expectedGrid);
+            Write("edit-persisted","ids-content-geometry-grid-verified");
+            // Pixel verification is independent of native save/reopen; preserve
+            // successful editing evidence if camera target is unavailable.
+            stage="edit-grid-pixel-render";
+            var pixels=EditGridRender(storage,added).GetEnumerator();
+            try{
+                while(true){
+                    bool more;
+                    try{more=pixels.MoveNext();}
+                    catch(Exception ex){Write("edit-grid-error",ex.GetType().Name);break;}
+                    if(!more)break;
+                    yield return pixels.Current;
+                }
+            }finally{(pixels as IDisposable)?.Dispose();}
+            foreach(var frame in ReturnReference(storage))yield return frame;
+            if(!OwnsCampaign(storage))throw new InvalidOperationException("edit-foreign");
+            storage.CloseCurrentSaveFile(null,null);
+            if(storage.IsSaveFileOpen||!File.Exists(CampaignPath))throw new InvalidOperationException("edit-final-close");
+            Write("edit-ready","native-edit-save-reopen-complete");
+            while(true)yield return null;
+        }finally{Application.runInBackground=old;}
+    }
+
     private IEnumerator RunReference()
     {
         bool oldBackground = Application.runInBackground;
