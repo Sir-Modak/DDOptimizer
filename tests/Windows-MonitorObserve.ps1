@@ -184,3 +184,5 @@ try{
 }finally{
     $report|ConvertTo-Json -Depth 12 -Compress|Set-Content -LiteralPath (Join-Path $PackageDirectory 'operational-evidence.json') -Encoding UTF8
 }
+
+# P6: collect new evidence only, with existing checkpoint.
