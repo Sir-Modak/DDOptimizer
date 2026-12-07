@@ -209,6 +209,7 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $changes.Count) { throw 'P5 checkout is not clean.' }
           try {
             $testScript=if($env:DD_P5_MONITOR -eq 'true'){'tests/Windows-Monitor.ps1'}else{'tests/Windows-P5.ps1'}
+            if ($env:DD_P5_MONITOR -eq 'true' -and '${{ contains(github.event.head_commit.message, '[monitor-retry]') }}' -eq 'true') { $testScript='tests/Windows-MonitorRetry.ps1' }
             & (Join-Path $checkout $testScript) -RunDirectory (Join-Path $env:RUNNER_TEMP $env:DD_QA_CHECKOUT) -PackageDirectory (Join-Path $env:GITHUB_WORKSPACE ($env:DD_QA_CHECKOUT + '-package'))
           } catch { throw 'P5 validation failed; see receipt.' }
       - name: Publish P5 user candidate and separate evidence
