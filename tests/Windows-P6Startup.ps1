@@ -1,18 +1,19 @@
 [CmdletBinding()]
-param([string]$RunDirectory,[string]$PackageDirectory)
+param([string]$RunDirectory,[string]$PackageDirectory,[string]$ScenarioDll,[string]$ScenarioSHA256)
 # Launch only after explicit owner consent to this scenario.
-# No adapter, installs, trial/control, input simulation, or campaign operations.
+# Requires separate owner consent for the exact close-only adapter and candidate runtime.
+# No trial/control, input simulation, scene or campaign operations.
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '../scripts/Deployment.ps1')
 . (Join-Path $PSScriptRoot '../tools/benchmark/LaunchEvidence.ps1')
 . (Join-Path $PSScriptRoot '../tools/benchmark/MonitorProtocol.ps1')
 $env:DD_P5_TOKEN=$null
-$pluginHash='66B51AC54E8ABB3C0D5BFDEC905731071C16149A472327FDD85871D03BB4D1B3'
+$pluginHash='00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36'
 [void][IO.Directory]::CreateDirectory($PackageDirectory)
 [void][IO.Directory]::CreateDirectory($RunDirectory)
 $receipt=[ordered]@{Schema=1;Status='blocked';Stage='preflight';Requested=$false;OwnerInstallationModifiedByTest=$false;AdapterInstalled=$false;SceneOperations='not-run';ProfileRollback='not-claimed'}
 $observation=$null;$launch=$null;$idle=$null;$request=@{Status='not-requested';Returned=$false}
-$ownedPid=0;$monitor=$null;$launchDir=$null;$lastCompared=0
+$ownedPid=0;$monitor=$null;$launchDir=$null;$lastCompared=0;$scenarioRoot=$null;$adapter=$null;$adapterInstalled=$false
 $receipt.OSComparisons=@()
 $receipt.CloseOutcome='not-requested';$receipt.CleanupDeferred=$false
 # Metadata only. SaveFile2.IsThereUnsavedOnDisk returns directories with .lock
@@ -45,75 +46,6 @@ function Assert-DDStartupRecoveryClear([string]$Data,[string]$ReceiptKey) {
     $recovery.Complete=$true
     if($recovery.PrefixDirectories -gt 0){throw 'startup-existing-recovery-directory'}
 }
-# Windows close is a window-manager request, not input injection.
-# Read only the test process's top-level window metadata, never titles or UI contents.
-function Initialize-DDCloseProbe {
-    if ('DDP6CloseProbe' -as [type]) {return}
-    Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-using System.Text;
-public static class DDP6CloseProbe {
-    private delegate bool EnumCallback(IntPtr hwnd,IntPtr data);
-    [DllImport("user32.dll")] [return:MarshalAs(UnmanagedType.Bool)]
-    private static extern bool EnumWindows(EnumCallback callback,IntPtr data);
-    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
-    [DllImport("user32.dll")] [return:MarshalAs(UnmanagedType.Bool)]
-    private static extern bool IsWindowVisible(IntPtr hwnd);
-    [DllImport("user32.dll")] [return:MarshalAs(UnmanagedType.Bool)]
-    private static extern bool IsWindowEnabled(IntPtr hwnd);
-    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd,uint command);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd,StringBuilder name,int count);
-    [DllImport("user32.dll",EntryPoint="PostMessageW",ExactSpelling=true,SetLastError=true)]
-    [return:MarshalAs(UnmanagedType.Bool)]
-    private static extern bool PostMessage(IntPtr hwnd,uint message,IntPtr wparam,IntPtr lparam);
-    public sealed class Snapshot {
-        public int Visible, UnityRoots, EnabledUnityRoots, VisibleOwned, VisibleDialogs;
-        public bool Enumerated, MainMatches;
-        public IntPtr Candidate;
-    }
-    private static string ClassName(IntPtr hwnd) {
-        var sb=new StringBuilder(128);return GetClassName(hwnd,sb,sb.Capacity)>0?sb.ToString():"";
-    }
-    private static bool IsOwnedUnityRoot(IntPtr hwnd,int pid) {
-        uint p;return hwnd!=IntPtr.Zero && GetWindowThreadProcessId(hwnd,out p)!=0 && p==(uint)pid &&
-            IsWindowVisible(hwnd) && IsWindowEnabled(hwnd) && GetWindow(hwnd,4)==IntPtr.Zero && ClassName(hwnd)=="UnityWndClass";
-    }
-    public static Snapshot Inspect(int pid,IntPtr main) {
-        var s=new Snapshot();
-        s.Enumerated=EnumWindows(delegate(IntPtr hwnd,IntPtr data) {
-            uint p;if(GetWindowThreadProcessId(hwnd,out p)==0 || p!=(uint)pid || !IsWindowVisible(hwnd))return true;
-            s.Visible++;
-            string c=ClassName(hwnd);
-            bool owned=GetWindow(hwnd,4)!=IntPtr.Zero;
-            if(owned)s.VisibleOwned++;
-            if(c=="#32770")s.VisibleDialogs++;
-            if(c=="UnityWndClass" && !owned){
-                s.UnityRoots++;
-                if(IsWindowEnabled(hwnd)){s.EnabledUnityRoots++;s.Candidate=hwnd;}
-            }
-            return true;
-        },IntPtr.Zero);
-        if(!s.Enumerated || s.UnityRoots!=1 || s.EnabledUnityRoots!=1 || s.VisibleOwned!=0 || s.VisibleDialogs!=0)s.Candidate=IntPtr.Zero;
-        s.MainMatches=s.Candidate!=IntPtr.Zero && s.Candidate==main;
-        return s;
-    }
-    public static bool RequestClose(int pid,IntPtr hwnd) {
-        // Recheck the same unique candidate immediately before a single WM_CLOSE.
-        var s=Inspect(pid,hwnd);
-        return s.MainMatches && IsOwnedUnityRoot(hwnd,pid) && PostMessage(hwnd,0x0010,IntPtr.Zero,IntPtr.Zero);
-    }
-}
-'@ -ErrorAction Stop
-}
-function Get-DDCloseState($Process) {
-    $Process.Refresh()
-    $v=[DDP6CloseProbe]::Inspect($Process.Id,$Process.MainWindowHandle)
-    [pscustomobject]@{
-        Probe=$v
-        Evidence=[ordered]@{Utc=[datetime]::UtcNow.ToString('O');Enumerated=$v.Enumerated;Visible=$v.Visible;UnityRoots=$v.UnityRoots;EnabledUnityRoots=$v.EnabledUnityRoots;VisibleOwned=$v.VisibleOwned;VisibleDialogs=$v.VisibleDialogs;MainMatches=$v.MainMatches;CandidateAvailable=$v.Candidate -ne [IntPtr]::Zero;Responding=$Process.Responding}
-    }
-}
 function Get-DDMemoryComparison($Evidence,$Process) {
     if(-not $Evidence -or -not $Evidence.Log.Samples.Count){return $null}
     $sample=$Evidence.Log.Samples[-1]
@@ -137,7 +69,7 @@ function Get-DDMemoryComparison($Evidence,$Process) {
 }
 try{
     Assert-DDWindows
-    Initialize-DDCloseProbe
+    if($ScenarioSHA256 -cnotmatch '^[A-F0-9]{64}$' -or -not $ScenarioDll -or (Get-DDHash $ScenarioDll) -cne $ScenarioSHA256){throw 'startup-scenario-pin'}
     if(-not [Environment]::UserInteractive){throw 'startup-interactive-required'}
     $principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
     if($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'startup-non-elevated-required'}
@@ -175,6 +107,22 @@ try{
     $idle=Wait-DDSteamIdle $root
     if($idle.Status -ne 'ready'){throw 'startup-steam-busy'}
     $token=[guid]::NewGuid().ToString('N')
+    $scenarioRoot=Join-Path ([IO.Path]::GetTempPath()) ('ddoptimizer-ab-'+$token)
+    Assert-DDDirectoryTree (Split-Path -Parent $scenarioRoot)
+    if(Test-Path -LiteralPath $scenarioRoot){throw 'startup-scenario-root-conflict'}
+    [void][IO.Directory]::CreateDirectory($scenarioRoot)
+    [IO.File]::WriteAllText((Join-Path $scenarioRoot 'permit'),'p6-idle')
+    $receipt.LocalScenarioDirectoryId=Split-Path -Leaf $scenarioRoot
+    $adapter=Get-DDSafePath $root 'BepInEx/plugins/DDScenario.dll'
+    $lock=Enter-DDDeploymentLock $root
+    try{
+        Assert-DDEditorClosed $root
+        if(@(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue).Count -or (Test-DDOtherExtensions $root) -or (Test-Path -LiteralPath $adapter)){throw 'startup-adapter-conflict'}
+        [IO.File]::Copy($ScenarioDll,$adapter,$false)
+        $adapterInstalled=$true
+        $receipt.AdapterInstalled=$true;$receipt.OwnerInstallationModifiedByTest=$true;$receipt.AdapterSHA256=$ScenarioSHA256
+        if((Get-DDHash $adapter) -cne $ScenarioSHA256){throw 'startup-adapter-hash'}
+    }finally{$lock.Dispose()}
     # Keep Unity's raw log outside workflow-owned scratch cleanup until a proven exit.
     $launchDir=New-DDWorkDirectory
     $receipt.LocalLogDirectoryId=Split-Path -Leaf $launchDir
@@ -184,7 +132,7 @@ try{
     Assert-DDStartupRecoveryClear $data 'RecoveryBeforeLaunch'
     $launch=[datetime]::UtcNow
     $receipt.Stage='launch';$request.Status='requested';$receipt.Requested=$true
-    # The unique token only establishes ownership; no adapter is installed.
+    # The command-line token establishes ownership independently of the adapter pid marker.
     $launcher=Start-Process -FilePath $steam -ArgumentList @('-applaunch','1694430','-ddoptimizer-scenario',$token,'-logFile',('"'+(Join-Path $launchDir 'unity.log')+'"')) -PassThru
     try{$request.Returned=$true}finally{$launcher.Dispose()}
     $deadline=$launch.AddSeconds(150)
@@ -207,7 +155,7 @@ try{
     $receipt.Reason=if($_.Exception.Message -cmatch '^startup-[a-z-]+$'){$_.Exception.Message}else{$_.Exception.GetType().Name}
 }finally{
     if($observation -and $launch){
-        # Request only normal window close of the proven owned process.
+        # Request only native orderly exit of the proven owned idle process.
         # No force kill, input injection, or handling of a save/recovery dialog.
         try{
             if($ownedPid -and $observation.Handle -and -not $observation.Handle.HasExited -and -not $observation.ForeignObserved -and -not $observation.IdentityUnknown){
@@ -217,22 +165,27 @@ try{
                 if($closeAllowed){
                     Update-DDLaunchObservation $observation $launchDir $token $launch $installation $session
                     if(-not $observation.ForeignObserved -and -not $observation.IdentityUnknown -and -not $observation.Handle.HasExited){
-                        $win=Get-DDCloseState $observation.Handle
-                        $receipt.CloseBefore=$win.Evidence
-                        if($win.Probe.Candidate -eq [IntPtr]::Zero){$receipt.CloseOutcome='window-ambiguous-or-modal'}
-                        else{
-                            $receipt.CloseMethod=if($win.Probe.MainMatches){'WM_CLOSE-confirmed-main'}else{'WM_CLOSE-corrected-unity-root'}
-                            $receipt.CloseRequested=[DDP6CloseProbe]::RequestClose($ownedPid,$win.Probe.Candidate)
-                            $receipt.CloseOutcome=if($receipt.CloseRequested){'requested-no-exit'}else{'request-rejected'}
-                            if($receipt.CloseRequested){
-                                $receipt.CloseTimeline=@()
-                                $closeDeadline=[datetime]::UtcNow.AddSeconds(20)
-                                while([datetime]::UtcNow -lt $closeDeadline -and -not $observation.Handle.HasExited){
-                                    if($observation.Handle.WaitForExit(2000)){break}
-                                    try{$receipt.CloseTimeline+=@((Get-DDCloseState $observation.Handle).Evidence)}catch{}
-                                }
-                                if($observation.Handle.HasExited){$receipt.CloseOutcome='exited'}
-                            }
+                        $pidFile=Join-Path $scenarioRoot 'pid'
+                        $marker=Get-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
+                        $claim=0
+                        if(-not $marker -or $marker.PSIsContainer -or ($marker.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $marker.Length -gt 16 -or -not [int]::TryParse([IO.File]::ReadAllText($pidFile),[ref]$claim) -or $claim -ne $ownedPid){
+                            $receipt.CloseOutcome='adapter-identity-unconfirmed'
+                        }else{
+                            $permit=Join-Path $scenarioRoot 'permit'
+                            if([IO.File]::ReadAllText($permit) -cne 'p6-idle'){throw 'startup-permit-conflict'}
+                            $quit=Join-Path $scenarioRoot 'quit'
+                            [IO.File]::Open($quit,[IO.FileMode]::CreateNew).Dispose()
+                            $receipt.CloseMethod='native-confirm-exit-owned-idle'
+                            $receipt.CloseRequested=$true;$receipt.CloseOutcome='requested-no-exit'
+                            [void]$observation.Handle.WaitForExit(20000)
+                            $accepted=Join-Path $scenarioRoot 'quit-accepted'
+                            $refused=Join-Path $scenarioRoot 'quit-refused'
+                            $receipt.CloseAccepted=(Test-Path -LiteralPath $accepted -PathType Leaf) -and ([IO.File]::ReadAllText($accepted) -ceq 'native-force-quit')
+                            if(Test-Path -LiteralPath $refused -PathType Leaf){
+                                $receipt.CloseOutcome='native-close-refused'
+                                $code=[IO.File]::ReadAllText($refused)
+                                if($code -cin @('p6-not-idle','p6-close-exception')){$receipt.CloseRefusal=$code}
+                            }elseif($observation.Handle.HasExited){$receipt.CloseOutcome='exited'}
                         }
                     }
                 }
@@ -244,9 +197,44 @@ try{
             $activeMonitor=($receipt.Monitor.FreshActive -ge 3)
             Save-DDLaunchObservation $observation $launch (Join-Path $PackageDirectory 'launch.json') $idle $request $activeMonitor
             $receipt.RAMVerified=(@($receipt.OSComparisons|Where-Object Status -eq 'matched').Count -ge 3 -and -not @($receipt.OSComparisons|Where-Object Status -eq 'mismatch').Count)
-            if($receipt.Monitor.Status -eq 'valid' -and $receipt.RAMVerified -and $receipt.CloseRequested -and $receipt.CloseOutcome -ceq 'exited' -and $receipt.Exited -and $observation.ExitCode -eq 0 -and -not $observation.ForeignObserved -and -not $observation.IdentityUnknown){$receipt.Status='startup-monitor-passed'}
+            if($receipt.Monitor.Status -eq 'valid' -and $receipt.RAMVerified -and $receipt.CloseRequested -and $receipt.CloseAccepted -and $receipt.CloseOutcome -ceq 'exited' -and $receipt.Exited -and $observation.ExitCode -eq 0 -and -not $observation.ForeignObserved -and -not $observation.IdentityUnknown){$receipt.Status='startup-monitor-passed'}
         }catch{$receipt.FinalEvidence='unavailable'}finally{if($observation.Handle){$observation.Handle.Dispose()}}
     }
+    # Revoke the unique permit even if the native close failed. Never delete
+    # a loaded adapter or its raw log; preserve the owned paths for recovery.
+    $receipt.AdapterRemoved=(-not $adapterInstalled)
+    $safeCleanup=(-not $receipt.Requested) -or ($observation.Exited -and -not $observation.ForeignObserved -and -not $observation.IdentityUnknown)
+    if($scenarioRoot){
+        try{
+            Assert-DDDirectoryTree $scenarioRoot
+            $permit=Join-Path $scenarioRoot 'permit'
+            if(Test-Path -LiteralPath $permit -PathType Leaf){
+                $pi=Get-Item -LiteralPath $permit -Force
+                if(-not ($pi.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $pi.Length -eq 7 -and [IO.File]::ReadAllText($permit) -ceq 'p6-idle'){[IO.File]::Delete($permit);$receipt.PermitRevoked=$true}
+            }
+        }catch{}
+        if($safeCleanup){
+            try{
+                $items=@(Get-ChildItem -LiteralPath $scenarioRoot -Force)
+                if(-not @($items|Where-Object {$_.Name -cnotin @('pid','quit','quit-accepted','quit-refused') -or $_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)}).Count){
+                    foreach($item in $items){[IO.File]::Delete($item.FullName)}
+                    [IO.Directory]::Delete($scenarioRoot)
+                }else{$receipt.ScenarioCleanupDeferred=$true}
+            }catch{$receipt.ScenarioCleanupDeferred=$true}
+        }else{$receipt.ScenarioCleanupDeferred=$true}
+    }
+    if($adapterInstalled -and $safeCleanup){
+        try{
+            $lock=Enter-DDDeploymentLock $root
+            try{
+                Assert-DDEditorClosed $root
+                if(-not @(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue).Count -and (Get-DDHash $adapter) -ceq $ScenarioSHA256){
+                    [IO.File]::Delete($adapter);$receipt.AdapterRemoved=$true
+                }
+            }finally{$lock.Dispose()}
+        }catch{}
+    }
+    if($receipt.Status -ceq 'startup-monitor-passed' -and -not $receipt.AdapterRemoved){$receipt.Status='startup-monitor-adapter-cleanup-incomplete'}
     if($launchDir){
         $receipt.CleanupDeferred=$true
         if(-not $receipt.Requested -or ($observation.Exited -and -not $observation.ForeignObserved -and -not $observation.IdentityUnknown)){
@@ -270,6 +258,7 @@ try{
 if($receipt.Status -cne 'startup-monitor-passed'){throw 'startup-test-incomplete'}
 
 # Owner consent received 2026-12-07 in developer chat: «Разрешаю сейчас и впредь.»
-# Scope: this installed-editor Steam startup, bounded observation, normal close
-# of the proven owned process only. No consent to imports, adapters or profile changes.
-# Retain the active-editor and ownership guards; this record is not a launch trigger.
+# Scope of earlier consent: installed-editor Steam startup, bounded observation
+# and normal close of the proven owned process. This revised scenario additionally
+# requires separate owner consent to runtime replacement and the temporary close-only
+# QA adapter. No imports, campaign operations, profile changes or input simulation.

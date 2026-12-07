@@ -22,7 +22,8 @@ using UIMisc;
 internal sealed partial class EditorScenario : BaseUnityPlugin
 {
     private string root, stage = "boot";
-    private bool quitRequested, watchFocus, expectedFocus, referenceMeasurement;
+    private bool quitRequested, watchFocus, expectedFocus, referenceMeasurement, p6Idle;
+    private float p6NextPoll;
     private int focusEpoch;
     private uint ownPid;
     private ReferenceWindowWatch p4Watch;
@@ -43,10 +44,13 @@ internal sealed partial class EditorScenario : BaseUnityPlugin
         string permit = Path.Combine(root, "permit");
         if (!File.Exists(permit)) { root = null; return; }
         string mode = File.ReadAllText(permit);
-        if (mode != "catalog" && mode != "synthetic" && mode != "reference" && mode != "reference-benchmark" && mode != "external-import") { root = null; return; }
+        if (mode != "catalog" && mode != "synthetic" && mode != "reference" && mode != "reference-benchmark" && mode != "external-import" && mode != "p6-idle") { root = null; return; }
+        p6Idle = mode == "p6-idle";
         referenceMeasurement = mode == "reference-benchmark";
         if (referenceMeasurement) RecordFocus(Application.isFocused);
         using (var process = System.Diagnostics.Process.GetCurrentProcess()) { ownPid = (uint)process.Id; Write("pid", process.Id.ToString()); }
+        // No campaign, scene, library, focus or optimizer control operations in this mode.
+        if (p6Idle) return;
         p4Measure = referenceMeasurement && File.Exists(Path.Combine(root, "performance"));
         scenario = mode == "reference" ? RunReference() : mode == "reference-benchmark" ? RunReferenceBenchmark() :
             mode == "external-import" ? RunExternalImport() : mode == "catalog" ? RunCatalog() : RunSynthetic();
@@ -55,6 +59,7 @@ internal sealed partial class EditorScenario : BaseUnityPlugin
     private void Update()
     {
         if (root == null) return;
+        if (p6Idle) { PollP6IdleClose(); return; }
         if (referenceMeasurement && !quitRequested && Application.isFocused != expectedFocus)
             RecordFocus(Application.isFocused);
         if (!quitRequested && File.Exists(Path.Combine(root, "quit")))
@@ -94,6 +99,32 @@ internal sealed partial class EditorScenario : BaseUnityPlugin
                 System.Text.RegularExpressions.Regex.IsMatch(ex.Message, "^external-[a-z-]{2,100}$") ? "-" + ex.Message : "";
             Write("error", stage + "-" + ex.GetType().Name + safeReason);
             FinishScenario();
+        }
+    }
+
+    private void PollP6IdleClose()
+    {
+        if (quitRequested || Time.realtimeSinceStartup < p6NextPoll) return;
+        p6NextPoll = Time.realtimeSinceStartup + 0.25f;
+        try {
+            string permit = Path.Combine(root, "permit");
+            if (!File.Exists(permit) || File.ReadAllText(permit) != "p6-idle") { root=null; return; }
+            if (!File.Exists(Path.Combine(root, "quit"))) return;
+            quitRequested=true;
+            var storage=Find<SaveFileStorage>();
+            var manager=Find<DynamicDungeons.SaveLoadSystem.SceneHandling.DDSceneManager>();
+            // Unlike the existing scenario path, even a test campaign is not allowed.
+            if (storage.Length!=1 || storage[0].IsSaveFileOpen || manager.Length!=1 ||
+                manager[0].IsCurrentSceneCampaign || manager[0].IsCurrentSceneStory ||
+                manager[0].IsTransitioningToStory || Find<StoryMainUI>().Length!=0 || Find<Campaign>().Length!=0) {
+                Write("quit-refused","p6-not-idle");return;
+            }
+            // Native orderly exit; retains original Application.quitting and OnQuit subscribers.
+            Write("quit-accepted","native-force-quit");
+            ConfirmExitOnApplication.ForceQuit();
+        } catch {
+            quitRequested=true;
+            try { Write("quit-refused","p6-close-exception"); } catch { }
         }
     }
 
