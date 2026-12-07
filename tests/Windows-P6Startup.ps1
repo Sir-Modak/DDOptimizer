@@ -99,3 +99,5 @@ try{
     # Existing collector projects only sanitized session evidence.
     & (Join-Path $PSScriptRoot 'Windows-MonitorObserve.ps1') -RunDirectory $RunDirectory -PackageDirectory $PackageDirectory
 }
+
+# Owner explicitly authorized this startup/observation/normal close test.
