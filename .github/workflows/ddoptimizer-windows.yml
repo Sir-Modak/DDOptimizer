@@ -221,13 +221,14 @@ jobs:
             if ('${{ contains(github.event.head_commit.message, '[p6-binding-native]') }}' -eq 'true') { $testScript='tests/Windows-P6EditBinding.ps1' }
             if ('${{ contains(github.event.head_commit.message, '[p6-binding-compare]') }}' -eq 'true') { $testScript='tests/Windows-P6EditBindingCompare.ps1' }
             if ('${{ contains(github.event.head_commit.message, '[p6-binding-cold]') }}' -eq 'true') { $testScript='tests/Windows-P6EditBindingCold.ps1' }
+            if ('${{ contains(github.event.head_commit.message, '[p7-package]') }}' -eq 'true') { $testScript='scripts/Package-P7.ps1' }
             & (Join-Path $checkout $testScript) -RunDirectory (Join-Path $env:RUNNER_TEMP $env:DD_QA_CHECKOUT) -PackageDirectory (Join-Path $env:GITHUB_WORKSPACE ($env:DD_QA_CHECKOUT + '-package'))
           } catch { throw 'P5 validation failed; see receipt.' }
       - name: Publish P5 user candidate and separate evidence
         if: always() && env.DD_QA_CHECKOUT != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ${{ contains(github.event.head_commit.message, '[p5.m]') && 'DDOptimizer-P5.M-monitor-candidate' || contains(github.event.head_commit.message, '[p5.1]') && 'DDOptimizer-P5.1-residual-evidence' || 'DDOptimizer-P5.0-user-candidate' }}
+          name: ${{ contains(github.event.head_commit.message, '[p7-package]') && 'DDOptimizer-0.2.0-release-candidate' || contains(github.event.head_commit.message, '[p5.m]') && 'DDOptimizer-P5.M-monitor-candidate' || contains(github.event.head_commit.message, '[p5.1]') && 'DDOptimizer-P5.1-residual-evidence' || 'DDOptimizer-P5.0-user-candidate' }}
           path: ${{ env.DD_QA_CHECKOUT }}-package
           if-no-files-found: warn
           retention-days: 30
