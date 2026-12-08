@@ -4,7 +4,6 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
-using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -29,7 +28,6 @@ namespace DDOptimizerSetup
         internal const string GameHash = "A3416F140BE5EEF52E235E877E0D95219189B62C1CE3135D4461BD9D8900FE2A";
         internal const string PluginHash = "00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36";
         internal const string BepInExName = "BepInEx_win_x64_5.4.23.4.zip";
-        internal const string BepInExUrl = "https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.4/BepInEx_win_x64_5.4.23.4.zip";
         internal const string BepInExHash = "F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7";
         internal const string JournalName = "DDOptimizer-0.2-install.json";
         internal const string PluginRelative = @"BepInEx\plugins\DDOptimizer.dll";
@@ -73,7 +71,8 @@ namespace DDOptimizerSetup
             new PayloadItem("DDOptimizer.Payload.TestPresetParser.ps1", @"scripts\Test-PresetParser.ps1"),
             new PayloadItem("DDOptimizer.Payload.InstallUserPreset.ps1", @"scripts\Install-UserPreset.ps1"),
             new PayloadItem("DDOptimizer.Payload.RestoreUserPreset.ps1", @"scripts\Restore-UserPreset.ps1"),
-            new PayloadItem("DDOptimizer.Payload.Uninstall.ps1", @"scripts\Uninstall.ps1")
+            new PayloadItem("DDOptimizer.Payload.Uninstall.ps1", @"scripts\Uninstall.ps1"),
+            new PayloadItem("DDOptimizer.Payload.BepInEx.zip", @"dependencies\BepInEx_win_x64_5.4.23.4.zip")
         };
 
         internal static string Extract()
@@ -100,6 +99,9 @@ namespace DDOptimizerSetup
                 string plugin = Path.Combine(root, @"build\DDOptimizer.dll");
                 if (!String.Equals(HashUtil.Sha256(plugin), Constants.PluginHash, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("Встроенная DDOptimizer.dll не совпадает с принятой 0.2.0.");
+                string bepInEx = Path.Combine(root, @"dependencies\BepInEx_win_x64_5.4.23.4.zip");
+                if (!String.Equals(HashUtil.Sha256(bepInEx), Constants.BepInExHash, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Встроенный BepInEx 5.4.23.4 не прошёл проверку SHA256.");
                 string preset = File.ReadAllText(Path.Combine(root, @"scripts\UserPreset.ps1"), Encoding.UTF8);
                 if (preset.IndexOf("SessionMonitor=[ordered]@{Enabled='false'}", StringComparison.Ordinal) < 0)
                     throw new InvalidDataException("Встроенный пользовательский preset не отключает мониторинг.");
@@ -374,56 +376,6 @@ namespace DDOptimizerSetup
         }
     }
 
-    internal static class DependencyCache
-    {
-        internal static string Ensure(string selected)
-        {
-            if (!String.IsNullOrWhiteSpace(selected))
-            {
-                string local = Path.GetFullPath(selected);
-                if (!File.Exists(local)) throw new FileNotFoundException("Выбранный архив BepInEx не найден.", local);
-                Verify(local);
-                return local;
-            }
-
-            string cacheDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DDOptimizer", "cache");
-            Directory.CreateDirectory(cacheDir);
-            string archive = Path.Combine(cacheDir, Constants.BepInExName);
-            if (File.Exists(archive))
-            {
-                try { Verify(archive); return archive; }
-                catch { try { File.Delete(archive); } catch { } }
-            }
-
-            string temp = archive + "." + Guid.NewGuid().ToString("N") + ".download";
-            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
-            try
-            {
-                using (WebClient client = new WebClient())
-                {
-                    client.Headers[HttpRequestHeader.UserAgent] = "DDOptimizer-Setup/0.2.0";
-                    client.DownloadFile(Constants.BepInExUrl, temp);
-                }
-                Verify(temp);
-                if (File.Exists(archive)) File.Delete(archive);
-                File.Move(temp, archive);
-                return archive;
-            }
-            catch
-            {
-                try { if (File.Exists(temp)) File.Delete(temp); } catch { }
-                throw;
-            }
-        }
-
-        private static void Verify(string path)
-        {
-            string hash = HashUtil.Sha256(path);
-            if (!String.Equals(hash, Constants.BepInExHash, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("SHA256 архива BepInEx не совпадает с закреплённой версией 5.4.23.4.");
-        }
-    }
-
     internal static class RegistryIntegration
     {
         internal static string ReadInstallLocation()
@@ -491,7 +443,6 @@ namespace DDOptimizerSetup
     {
         internal bool Install;
         internal string Root;
-        internal string BepInExZip;
         internal bool RestoreConfig;
     }
 
@@ -516,12 +467,9 @@ namespace DDOptimizerSetup
                 string scripts = Path.Combine(payload, "scripts");
                 if (request.Install)
                 {
-                    string archive;
-                    try { archive = DependencyCache.Ensure(request.BepInExZip); }
-                    catch (Exception ex)
-                    {
-                        return Fail("Не удалось получить проверенный BepInEx 5.4.23.4. Можно выбрать официальный ZIP вручную.", ex.Message);
-                    }
+                    string archive = Path.Combine(payload, @"dependencies\BepInEx_win_x64_5.4.23.4.zip");
+                    if (!File.Exists(archive) || !String.Equals(HashUtil.Sha256(archive), Constants.BepInExHash, StringComparison.OrdinalIgnoreCase))
+                        return Fail("Встроенный BepInEx 5.4.23.4 повреждён или отсутствует.", null);
 
                     ProcessResult result = PowerShellRunner.Run(
                         Path.Combine(scripts, "Install-UserPreset.ps1"),
@@ -614,13 +562,11 @@ namespace DDOptimizerSetup
     internal sealed class MainForm : Form
     {
         private readonly ComboBox installations = new ComboBox();
-        private readonly TextBox bepZip = new TextBox();
         private readonly Label status = new Label();
         private readonly TextBox log = new TextBox();
         private readonly Button install = new Button();
         private readonly Button uninstall = new Button();
         private readonly Button browse = new Button();
-        private readonly Button browseBep = new Button();
         private readonly Button refresh = new Button();
         private readonly CheckBox restoreConfig = new CheckBox();
         private readonly ProgressBar progress = new ProgressBar();
@@ -663,7 +609,7 @@ namespace DDOptimizerSetup
 
             Label intro = new Label();
             intro.Text = "Графический установщик стабильной версии. Поддерживается только проверенная Steam build 26266074. " +
-                "Инструменты разработки и сбора телеметрии не устанавливаются; SessionMonitor и Diagnostics будут выключены.";
+                "Инструменты разработки и сбора телеметрии не устанавливаются; SessionMonitor и Diagnostics будут выключены. Пакет полностью автономный.";
             intro.AutoSize = true;
             intro.MaximumSize = new Size(720, 0);
             intro.Margin = new Padding(0, 0, 0, 14);
@@ -697,23 +643,13 @@ namespace DDOptimizerSetup
             status.Margin = new Padding(0, 8, 0, 12);
             root.Controls.Add(status);
 
-            TableLayoutPanel bepRow = new TableLayoutPanel();
-            bepRow.Dock = DockStyle.Top;
-            bepRow.AutoSize = true;
-            bepRow.ColumnCount = 3;
-            bepRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            bepRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            bepRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            bepRow.Controls.Add(new Label { Text = "BepInEx ZIP:", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 6, 8, 0) }, 0, 0);
-            bepZip.Dock = DockStyle.Fill;
-            bepZip.ReadOnly = true;
-            bepZip.Text = "автоматически: официальный BepInEx 5.4.23.4 с проверкой SHA256";
-            bepRow.Controls.Add(bepZip, 1, 0);
-            browseBep.Text = "Локальный ZIP…";
-            browseBep.AutoSize = true;
-            browseBep.Click += BrowseBepInEx;
-            bepRow.Controls.Add(browseBep, 2, 0);
-            root.Controls.Add(bepRow);
+            Label dependency = new Label();
+            dependency.Text = "Автономный пакет: BepInEx 5.4.23.4 и все необходимые файлы установки встроены. Интернет не требуется.";
+            dependency.AutoSize = true;
+            dependency.MaximumSize = new Size(720, 0);
+            dependency.ForeColor = Color.DarkGreen;
+            dependency.Margin = new Padding(0, 0, 0, 10);
+            root.Controls.Add(dependency);
 
             restoreConfig.Text = "При удалении восстановить конфигурацию, сохранённую установщиком";
             restoreConfig.Checked = true;
@@ -759,7 +695,7 @@ namespace DDOptimizerSetup
             root.Controls.Add(log);
 
             Label footer = new Label();
-            footer.Text = "Принятая DDOptimizer.dll: SHA256 00569D1E…D3A36. Установщик не заменяет игровые DLL и не запускает редактор.";
+            footer.Text = "Принятая DDOptimizer.dll: SHA256 00569D1E…D3A36. BepInEx встроен; сеть не используется. Установщик не заменяет игровые DLL.";
             footer.AutoSize = true;
             footer.MaximumSize = new Size(720, 0);
             footer.Margin = new Padding(0, 10, 0, 0);
@@ -824,16 +760,6 @@ namespace DDOptimizerSetup
             }
         }
 
-        private void BrowseBepInEx(object sender, EventArgs e)
-        {
-            using (OpenFileDialog dialog = new OpenFileDialog())
-            {
-                dialog.Title = "Выберите официальный BepInEx_win_x64_5.4.23.4.zip";
-                dialog.Filter = "ZIP (*.zip)|*.zip|Все файлы (*.*)|*.*";
-                if (dialog.ShowDialog(this) == DialogResult.OK) bepZip.Text = dialog.FileName;
-            }
-        }
-
         private void UpdateStatus()
         {
             GameInstallation item = Selected;
@@ -878,9 +804,6 @@ namespace DDOptimizerSetup
                 if (answer != DialogResult.Yes) return;
             }
 
-            string selectedBep = bepZip.Text;
-            if (selectedBep.StartsWith("автоматически:", StringComparison.OrdinalIgnoreCase)) selectedBep = null;
-
             SetBusy(true);
             log.Clear();
             log.AppendText(installing ? "Установка запущена…\r\n" : "Удаление запущено…\r\n");
@@ -888,7 +811,6 @@ namespace DDOptimizerSetup
             {
                 Install = installing,
                 Root = item.Root,
-                BepInExZip = selectedBep,
                 RestoreConfig = restoreConfig.Checked
             };
             worker.RunWorkerAsync(request);
@@ -896,7 +818,7 @@ namespace DDOptimizerSetup
 
         private void SetBusy(bool busy)
         {
-            install.Enabled = uninstall.Enabled = browse.Enabled = browseBep.Enabled = refresh.Enabled = installations.Enabled = !busy;
+            install.Enabled = uninstall.Enabled = browse.Enabled = refresh.Enabled = installations.Enabled = !busy;
             restoreConfig.Enabled = !busy;
             progress.Visible = busy;
         }
@@ -945,6 +867,8 @@ namespace DDOptimizerSetup
                 if (!File.Exists(Path.Combine(root, @"scripts\Install-UserPreset.ps1"))) return 11;
                 if (!File.Exists(Path.Combine(root, @"scripts\Uninstall.ps1"))) return 12;
                 if (!File.Exists(Path.Combine(root, @"scripts\Restore-UserPreset.ps1"))) return 13;
+                string dependency = Path.Combine(root, @"dependencies\BepInEx_win_x64_5.4.23.4.zip");
+                if (!File.Exists(dependency) || !String.Equals(HashUtil.Sha256(dependency), Constants.BepInExHash, StringComparison.OrdinalIgnoreCase)) return 14;
                 return 0;
             }
             catch { return 20; }
