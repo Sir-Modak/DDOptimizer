@@ -23,7 +23,7 @@ internal static class CompatibilityGate
     internal const string BepInExSHA256 = "A64AC503266928D4A939821FBA912B0510BA4AF50A9649072F0C408146ABAD63";
     internal const string HarmonySHA256 = "1A21CC03424FC82C3DD1346905D16494536B9595AE4162228D99FB7C285C1031";
 
-    internal static CompatibilityResult Evaluate(string gameHash, string unityVersion, string dataPath,
+    internal static CompatibilityResult Evaluate(string gameHash, string unityVersion, string dataPath, string ownPluginPath,
         string coreHash, string videoHash, string unityUiHash, string uiModuleHash, string bepInExHash, string harmonyHash)
     {
         if (!String.Equals(gameHash, GameSHA256, StringComparison.Ordinal))
@@ -60,6 +60,10 @@ internal static class CompatibilityGate
             return Reject("game-root", "Не удалось подтвердить расположение Dynamic Dungeons Editor.");
 
         DirectoryInfo game = new DirectoryInfo(root);
+        string extensionProblem = FindForeignExtension(game.FullName, ownPluginPath);
+        if (extensionProblem != null)
+            return Reject("foreign-extension", "Обнаружено стороннее расширение BepInEx: " + extensionProblem + ". Наши патчи отключены.");
+
         DirectoryInfo common = game.Parent;
         DirectoryInfo steamapps = common == null ? null : common.Parent;
         bool steamLayout = common != null && steamapps != null &&
@@ -110,6 +114,27 @@ internal static class CompatibilityGate
         return new CompatibilityResult {
             Supported = false, SteamLayout = true, SteamBuild = build, Reason = reason, Detail = detail
         };
+    }
+
+    private static string FindForeignExtension(string gameRoot, string ownPluginPath)
+    {
+        try
+        {
+            string own = String.IsNullOrEmpty(ownPluginPath) ? null : Path.GetFullPath(ownPluginPath);
+            foreach (string relative in new[] { Path.Combine("BepInEx", "plugins"), Path.Combine("BepInEx", "patchers") })
+            {
+                string directory = Path.Combine(gameRoot, relative);
+                if (!Directory.Exists(directory)) continue;
+                foreach (string entry in Directory.GetFileSystemEntries(directory))
+                {
+                    string full = Path.GetFullPath(entry);
+                    if (own != null && String.Equals(full, own, StringComparison.OrdinalIgnoreCase)) continue;
+                    return Path.GetFileName(entry);
+                }
+            }
+        }
+        catch { return "не удалось проверить каталог расширений"; }
+        return null;
     }
 
     private static string Match(string text, string key, string valuePattern)
