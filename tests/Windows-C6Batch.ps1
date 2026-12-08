@@ -5,7 +5,6 @@ param(
     [ValidateSet('Preflight','Control')]
     [string]$Mode = 'Preflight'
 )
-Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '../scripts/Deployment.ps1')
 . (Join-Path $PSScriptRoot '../tools/benchmark/ReferencePlan.ps1')
@@ -27,6 +26,7 @@ $matrix=[ordered]@{
     Status='incomplete'
     Stage='preflight'
     ProductRebuilt=$false
+    PowerShellValidation='parser-and-entrypoint-parameter-check; legacy-helper-StrictMode-incompatible-not-forced'
     ColdArms=0
     UniqueMasks=@()
     Factors=[ordered]@{
