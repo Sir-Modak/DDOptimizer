@@ -84,7 +84,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
             string bepInExHash = HashAssembly(typeof(BaseUnityPlugin).Assembly);
             string harmonyHash = HashAssembly(typeof(Harmony).Assembly);
             compatibility = CompatibilityGate.Evaluate(gameHash, Application.unityVersion, Application.dataPath,
-                coreHash, videoHash, unityUiHash, uiModuleHash, bepInExHash, harmonyHash);
+                typeof(DDOptimizer).Assembly.Location, coreHash, videoHash, unityUiHash, uiModuleHash, bepInExHash, harmonyHash);
             if (!compatibility.Supported)
             {
                 patchState = "unsupported";
