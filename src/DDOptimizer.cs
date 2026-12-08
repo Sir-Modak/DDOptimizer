@@ -194,6 +194,8 @@ public sealed class DDOptimizer : BaseUnityPlugin
         finally
         {
             RefreshUserStatus(true);
+            if (statusOverlay != null && !statusOverlay.Available)
+                Logger.LogWarning("DDOptimizer status badge unavailable; runtime safety checks remain active.");
             Logger.LogInfo("Video preview patch: " + patchState);
             if (report && pluginHash != null && gameHash != null && pid > 0)
             {
