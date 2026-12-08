@@ -7,7 +7,9 @@
 Статус: COMPLETED — CURATOR PASS  
 Связанные issues: #2, #3
 
-> Финальная приёмка: `docs/CURATOR_AUDIT_0_2_1_COMPAT_RU.md`. Product source `e651cd79cd5a2e0ef977f49c4df68a9c36a6832c`; product CI `48122746191`; live acceptance `48125931084`; post-live verification `48126309891` — PASS. Новых действий по этому ТЗ без отдельного поручения не выполнять.\n\n## 1. Цель
+> Финальная приёмка: `docs/CURATOR_AUDIT_0_2_1_COMPAT_RU.md`. Product source `e651cd79cd5a2e0ef977f49c4df68a9c36a6832c`; product CI `48122746191`; live acceptance `48125931084`; post-live verification `48126309891` — PASS. Новых действий по этому ТЗ без отдельного поручения не выполнять.
+
+## 1. Цель
 
 Сделать пользовательскую 0.2.1 пригодной для установки и запуска на технически совместимых копиях Dynamic Dungeons Editor без требования побайтового совпадения с конкретной Steam-сборкой владельца.
 
