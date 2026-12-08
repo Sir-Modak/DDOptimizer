@@ -18,7 +18,7 @@ $runtimeOnlyUpgrade=$previousPlugins.Count -gt 0
 if($runtimeOnlyUpgrade){$newHash=$script:DDPresetPlugin}
 if($script:DDPresetPlugin -cne $newHash){throw 'upgrade-target-pin'}
 foreach($candidate in $previousPlugins){
-    if($candidate -cnotmatch '^[A-F0-9]{64}$' -or $candidate -ceq $newHash){throw 'upgrade-predecessor-pin'}
+    if($candidate.Length -ne 64 -or $candidate -match '[^A-F0-9]' -or $candidate -ceq $newHash){throw 'upgrade-predecessor-pin'}
 }
 $installation=Find-DDInstallation $GameRoot
 $root=$installation.Root
