@@ -790,48 +790,7 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Collect read-only 0.2.1 compatibility diagnostic
-        shell: powershell
-        run: |
-          $ErrorActionPreference='Stop'
-          $out=Join-Path $env:RUNNER_TEMP 'DDOptimizer-0.2.1-compat-diagnostic.json'
-          & .\tests\Windows-021CompatibilityDiagnostic.ps1 -OutputPath $out
-          if(-not(Test-Path -LiteralPath $out -PathType Leaf)){throw 'status-compat-diagnostic-missing'}
-          $d=Get-Content -LiteralPath $out -Raw|ConvertFrom-Json
-          if(-not $d.ReadOnly -or @($d.Assemblies).Count -ne 7){throw 'status-compat-diagnostic-invalid'}
-          Write-Host ('CORE_EXPECTED='+$d.CoreExpectedSHA256)
-          Write-Host ('CORE_ACTUAL='+$d.CoreActualSHA256)
-          Write-Host ('CORE_MISMATCH='+$d.CoreMismatch)
-          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD021_COMPAT_DIAG='+$out) -Encoding UTF8
-
-      - name: Upload read-only compatibility diagnostic
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: DDOptimizer-0.2.1-Compatibility-Diagnostic
-          path: ${{ env.DD021_COMPAT_DIAG }}
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Collect read-only main-menu lifecycle diagnostic
-        shell: powershell
-        run: |
-          $ErrorActionPreference='Stop'
-          $out=Join-Path $env:RUNNER_TEMP 'DDOptimizer-0.2.1-menu-lifecycle.json'
-          & .\tests\Windows-021MenuLifecycleDiagnostic.ps1 -OutputPath $out
-          if(-not(Test-Path -LiteralPath $out -PathType Leaf)){throw 'status-menu-diagnostic-missing'}
-          $d=Get-Content -LiteralPath $out -Raw|ConvertFrom-Json
-          if(-not $d.ReadOnly -or @($d.Candidates).Count -lt 1){throw 'status-menu-diagnostic-empty'}
-          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD021_MENU_DIAG='+$out) -Encoding UTF8
-
-      - name: Upload main-menu lifecycle diagnostic
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: DDOptimizer-0.2.1-Menu-Lifecycle-Diagnostic
-          path: ${{ env.DD021_MENU_DIAG }}
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Verify optimization core continuity and test source syntax
+      - name: Verify frozen optimization cores and compatibility policy
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
@@ -844,42 +803,71 @@ jobs:
             $blob=(git hash-object -- $path).Trim()
             if($LASTEXITCODE -ne 0 -or $blob -cne $expected[$path]){throw ('status-core-changed-'+$path)}
           }
-          foreach($scriptPath in @('scripts/Build.ps1','scripts/Install-UserPreset.ps1','scripts/Update-UserPreset.ps1','scripts/Restore-UserPreset.ps1','scripts/Uninstall.ps1','installer/payload/Common.ps1','installer/payload/UserPreset.ps1','installer/payload/Test-PresetParser.ps1')){
-            [void][scriptblock]::Create((Get-Content -LiteralPath $scriptPath -Raw))
+          foreach($scriptPath in @(
+            'scripts/Common.ps1','scripts/Build.ps1','scripts/Install-UserPreset.ps1','scripts/Update-UserPreset.ps1',
+            'scripts/Restore-UserPreset.ps1','scripts/Uninstall.ps1','installer/payload/Common.ps1',
+            'installer/payload/UserPreset.ps1','installer/payload/Test-PresetParser.ps1',
+            'tests/Windows-GuiInstallerMatrix.ps1','tests/Windows-StatusReleaseE2E.ps1')){
+            try{[void][scriptblock]::Create((Get-Content -LiteralPath $scriptPath -Raw))}
+            catch{throw ('status-powershell-syntax-'+$scriptPath)}
           }
           $statusSource=Get-Content -LiteralPath 'src/StatusOverlay.cs' -Raw
-          if($statusSource -notmatch [regex]::Escape('display != 0') -or
-             $statusSource -notmatch [regex]::Escape('GetForegroundWindow() != mainWindowHandle') -or
-             $statusSource -notmatch [regex]::Escape('TrySetMainWindowTitle()')){throw 'status-primary-editor-surface-guard'}
+          if($statusSource -notmatch [regex]::Escape('internal void Draw(bool mainMenu)') -or
+             $statusSource -notmatch [regex]::Escape('display != 0') -or
+             $statusSource -match 'GetForegroundWindow|SetWindowText|WindowMarker'){throw 'status-menu-only-surface-guard'}
           $runtimeSource=Get-Content -LiteralPath 'src/DDOptimizer.cs' -Raw
-          if($runtimeSource -notmatch [regex]::Escape('compatibility != null && compatibility.Supported && !initializationFailed') -or
-             $runtimeSource -notmatch [regex]::Escape('report = false;')){throw 'status-unsupported-hook-free-guard'}
+          if($runtimeSource -notmatch [regex]::Escape('menuGate = new MainMenuGate(game);') -or
+             $runtimeSource -notmatch [regex]::Escape('menuGate.IsMainMenu()') -or
+             $runtimeSource -notmatch [regex]::Escape('ThumbnailInstallPlan.Build(')){throw 'status-runtime-policy-guard'}
+          $gateSource=Get-Content -LiteralPath 'src/CompatibilityGate.cs' -Raw
+          if($gateSource -match 'FindForeignExtension|foreign-extension' -or
+             $gateSource -notmatch [regex]::Escape('structural-address-guarded')){throw 'status-compat-policy-guard'}
+          $common=Get-Content -LiteralPath 'scripts/Common.ps1' -Raw
+          if($common -notmatch [regex]::Escape('Get-DDStructuralInstallation') -or
+             $common -match [regex]::Escape("throw 'Unsupported Steam build or Assembly-CSharp hash.'")){throw 'status-discovery-policy-guard'}
+          $updateSource=Get-Content -LiteralPath 'installer/UpdateSource.cs' -Raw
+          if($updateSource -match 'WebClient|HttpClient|WebRequest|DownloadFile' -or
+             $updateSource -notmatch [regex]::Escape('RequiresExplicitRequest')){throw 'status-update-foundation-network-guard'}
           if($runtimeSource -notmatch [regex]::Escape('Config.Bind("Performance", "MaxFPS", 0') -or
              $runtimeSource -notmatch [regex]::Escape('Config.Bind("SessionMonitor", "Enabled", false')){throw 'status-inert-defaults-guard'}
           $parserSource=Get-Content -LiteralPath 'installer/payload/Test-PresetParser.ps1' -Raw
           if($parserSource -notmatch [regex]::Escape('new object[] { "Performance", "MaxFPS", 0') -or
              $parserSource -notmatch [regex]::Escape('new object[] { "SessionMonitor", "Enabled", false')){throw 'status-parser-defaults-guard'}
 
-      - name: Compile compatibility gate fixture
+      - name: Compile and run compatibility, isolation, menu and update fixtures
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
           $csc=Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
           if(-not(Test-Path -LiteralPath $csc -PathType Leaf)){throw 'status-framework-csc-missing'}
-          $out=Join-Path $env:RUNNER_TEMP 'DDOptimizer-CompatibilityGateTests.exe'
-          $gate=[IO.Path]::GetFullPath('src\CompatibilityGate.cs')
-          $tests=[IO.Path]::GetFullPath('tests\CompatibilityGateTests.cs')
-          & $csc /nologo /target:exe /platform:x64 /optimize+ /out:$out $gate $tests
-          if($LASTEXITCODE -ne 0 -or -not(Test-Path -LiteralPath $out -PathType Leaf)){throw 'status-compatibility-fixture-compile'}
-          & $out
-          if($LASTEXITCODE -ne 0){throw 'status-compatibility-fixture-failed'}
+          $work=Join-Path $env:RUNNER_TEMP ('ddoptimizer-021-fixtures-'+[guid]::NewGuid().ToString('N'))
+          [void][IO.Directory]::CreateDirectory($work)
+          function Compile-Run([string]$Name,[string[]]$Sources,[string[]]$References=@()){
+            $out=Join-Path $work ($Name+'.exe')
+            $args=@('/nologo','/target:exe','/platform:x64','/optimize+','/warn:4',('/out:'+$out))
+            $args+=@($References|ForEach-Object{'/reference:'+$_})
+            $args+=@($Sources|ForEach-Object{[IO.Path]::GetFullPath($_)})
+            $diag=@(& $csc @args 2>&1)
+            if($LASTEXITCODE -ne 0 -or -not(Test-Path -LiteralPath $out -PathType Leaf)){
+              $diag|ForEach-Object{Write-Host $_}
+              throw ('status-fixture-compile-'+$Name)
+            }
+            & $out
+            if($LASTEXITCODE -ne 0){throw ('status-fixture-failed-'+$Name)}
+          }
+          Compile-Run 'compat' @('src/CompatibilityGate.cs','tests/CompatibilityGateTests.cs')
+          Compile-Run 'isolation' @('src/ThumbnailInstallPlan.cs','tests/ThumbnailInstallPlanTests.cs')
+          Compile-Run 'menu' @('tests/MainMenuUnityFixture.cs','src/MainMenuGate.cs','tests/MainMenuGateTests.cs')
+          Compile-Run 'update' @('installer/UpdateSource.cs','tests/UpdateSourceTests.cs') @('System.Web.Extensions.dll')
+          Write-Host 'STATUS_POLICY_FIXTURES=PASS'
 
       - name: Build exact 0.2.1 runtime twice
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
           $out=Join-Path $env:RUNNER_TEMP ('ddoptimizer-021-'+[guid]::NewGuid().ToString('N'))
-          & .\scripts\Build.ps1 -OutputDirectory $out -VerifyReproducible
+          $sdk=Join-Path $env:RUNNER_TEMP ('ddoptimizer-021-sdk-'+[guid]::NewGuid().ToString('N'))
+          & .\scripts\Build.ps1 -OutputDirectory $out -VerifyReproducible -ExtractSdkTo $sdk
           $build=Get-Content -LiteralPath (Join-Path $out 'build.json') -Raw|ConvertFrom-Json
           if($build.Version -cne '0.2.1'){throw 'status-version'}
           if([string]$build.SteamBuildId -cne '26266074'){throw 'status-steam-build'}
@@ -889,6 +877,7 @@ jobs:
           if((Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash -cne $build.PluginSHA256){throw 'status-plugin-hash'}
           Write-Host ('DDOPTIMIZER_021_SHA256='+$build.PluginSHA256)
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_STATUS_OUT='+$out) -Encoding UTF8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_STATUS_SDK='+$sdk) -Encoding UTF8
 
       - name: Upload 0.2.1 runtime candidate
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -898,6 +887,38 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+
+      - name: Verify actual DD runtime bindings without launching editor
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          . .\scripts\Deployment.ps1
+          $installation=Find-DDInstallation ''
+          if(@(Get-Process -Name 'Dynamic Dungeons Editor' -ErrorAction SilentlyContinue).Count){throw 'status-realbinding-editor-active'}
+          $dotnet=Join-Path $env:DD_STATUS_SDK 'dotnet.exe'
+          $compiler=Join-Path $env:DD_STATUS_SDK 'sdk\8.0.415\Roslyn\bincore\csc.dll'
+          if(-not(Test-Path -LiteralPath $dotnet -PathType Leaf) -or -not(Test-Path -LiteralPath $compiler -PathType Leaf)){throw 'status-realbinding-sdk'}
+          $refPack=@(Get-ChildItem -LiteralPath (Join-Path $env:DD_STATUS_SDK 'packs\Microsoft.NETCore.App.Ref') -Directory | Where-Object Name -Like '8.0.*')
+          if($refPack.Count -ne 1){throw 'status-realbinding-refpack'}
+          $refs=@(Get-ChildItem -LiteralPath (Join-Path $refPack[0].FullName 'ref\net8.0') -File -Filter '*.dll'|Sort-Object Name|ForEach-Object{'/reference:'+ $_.FullName})
+          $loaderCore=Join-Path $installation.Root 'BepInEx\core'
+          $cecil=Join-Path $loaderCore 'Mono.Cecil.dll'
+          if(-not(Test-Path -LiteralPath $cecil -PathType Leaf)){throw 'status-realbinding-cecil'}
+          $work=Join-Path $env:RUNNER_TEMP ('ddoptimizer-realbinding-'+[guid]::NewGuid().ToString('N'))
+          [void][IO.Directory]::CreateDirectory($work)
+          Copy-Item -LiteralPath $cecil -Destination $work
+          $out=Join-Path $work 'RealBinding.dll'
+          $options=@('/nologo','/noconfig','/nostdlib+','/target:exe','/platform:x64','/langversion:latest','/optimize+','/debug-')+$refs+('/reference:'+(Join-Path $work 'Mono.Cecil.dll'))
+          $diag=@(& $dotnet $compiler @options ('/out:'+$out) ([IO.Path]::GetFullPath('tests/RealBinding.cs')) 2>&1)
+          if($LASTEXITCODE -ne 0 -or -not(Test-Path -LiteralPath $out -PathType Leaf)){
+            $codes=@([regex]::Matches(($diag -join [Environment]::NewLine),'\bCS\d{4}\b')|ForEach-Object Value|Select-Object -Unique)
+            throw ('status-realbinding-compile-'+($codes -join ','))
+          }
+          [IO.File]::WriteAllText((Join-Path $work 'RealBinding.runtimeconfig.json'),'{"runtimeOptions":{"tfm":"net8.0","framework":{"name":"Microsoft.NETCore.App","version":"8.0.0"}}}')
+          $unityCore=Join-Path (Split-Path -Parent $installation.Assembly) 'UnityEngine.CoreModule.dll'
+          & $dotnet $out $installation.Assembly $unityCore (Join-Path $env:DD_STATUS_OUT 'DDOptimizer.dll') $loaderCore
+          if($LASTEXITCODE -ne 0){throw 'status-realbinding-failed'}
+          Write-Host 'STATUS_REAL_BINDINGS=PASS'
 
       - name: Verify installer pins and materialize offline BepInEx
         shell: powershell
@@ -941,7 +962,7 @@ jobs:
             '/nologo','/target:winexe','/platform:x64','/optimize+','/debug-','/warn:4',
             ('/win32manifest:'+([IO.Path]::GetFullPath('installer/app.manifest'))),
             '/reference:System.dll','/reference:System.Core.dll','/reference:System.Drawing.dll','/reference:System.Windows.Forms.dll',
-            '/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll',
+            '/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll','/reference:System.Web.Extensions.dll',
             ('/out:'+$exe),
             ('/resource:'+(Join-Path $env:DD_STATUS_OUT 'DDOptimizer.dll')+',DDOptimizer.Payload.DDOptimizer.dll'),
             ('/resource:'+(Join-Path $env:DD_STATUS_OUT 'build.json')+',DDOptimizer.Payload.build.json'),
@@ -956,6 +977,7 @@ jobs:
             ('/resource:'+([IO.Path]::GetFullPath('scripts/Restore-UserPreset.ps1'))+',DDOptimizer.Payload.RestoreUserPreset.ps1'),
             ('/resource:'+([IO.Path]::GetFullPath('scripts/Uninstall.ps1'))+',DDOptimizer.Payload.Uninstall.ps1'),
             ('/resource:'+$env:DD_STATUS_BEP+',DDOptimizer.Payload.BepInEx.zip'),
+            ([IO.Path]::GetFullPath('installer/UpdateSource.cs')),
             ([IO.Path]::GetFullPath('installer/DDOptimizerSetup.cs'))
           )
           $diag=@(& $csc @args 2>&1)
@@ -966,6 +988,13 @@ jobs:
           $p=Start-Process -FilePath $exe -ArgumentList '/selftest' -PassThru -Wait -WindowStyle Hidden
           if($p.ExitCode -ne 0){throw ('status-installer-selftest-'+$p.ExitCode)}
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_STATUS_EXE='+$exe) -Encoding UTF8
+
+      - name: Run structural installer compatibility matrix
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          & .\tests\Windows-GuiInstallerMatrix.ps1 -SetupExe $env:DD_STATUS_EXE -BepInExZip $env:DD_STATUS_BEP
+          if(-not $?){throw 'status-installer-matrix-failed'}
 
       - name: Package clean offline 0.2.1 installer
         shell: powershell
