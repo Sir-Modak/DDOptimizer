@@ -42,6 +42,11 @@ $matrix=[ordered]@{
     }
     OriginalHashes=$null
     AdapterSHA256=$null
+    PreflightEvidence=[ordered]@{
+        Run=48042326160
+        ArtifactSHA256='1b1c41533e289f1520d1a2729d2d3aeb40b8a7fb8b62c04e0344a9fa037e617c'
+        AdapterSHA256='5CC840715D3D07C9F90267F279C494A0752D83BEF441BBFCCA2AB9086E3C727C'
+    }
     NegativeCleanupCheck=$null
     Arms=@()
     Errors=@()
@@ -271,6 +276,7 @@ try {
     & (Join-Path $PSScriptRoot '../scripts/Build.ps1') -GameRoot $i.Root -ScenarioOnly -ScenarioOutput $adapter -C6Scenario
     $matrix.AdapterSHA256=Get-DDHash $adapter
     if($matrix.AdapterSHA256 -cnotmatch '^[A-F0-9]{64}$'){throw 'c6f-adapter-hash'}
+    if($Mode -ceq 'Control' -and $matrix.AdapterSHA256 -cne $matrix.PreflightEvidence.AdapterSHA256){throw 'c6f-adapter-preflight-mismatch'}
     $matrix.Stage='post-compile'
     C6Unchanged
 
