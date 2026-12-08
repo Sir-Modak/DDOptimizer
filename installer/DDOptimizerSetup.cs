@@ -857,12 +857,21 @@ namespace DDOptimizerSetup
         internal static int Run()
         {
             GameInstallation target = null;
-            foreach (GameInstallation item in SteamLocator.Find())
+            string fixtureRoot = Environment.GetEnvironmentVariable("DDOPTIMIZER_E2E_ROOT");
+            if (!String.IsNullOrWhiteSpace(fixtureRoot))
             {
-                if (item.Supported) { target = item; break; }
+                target = SteamLocator.Validate(fixtureRoot, Constants.BuildId);
+                if (target == null || !target.Supported) return 40;
             }
-            if (target == null) return 40;
-            if (Process.GetProcessesByName("Dynamic Dungeons Editor").Length > 0) return 41;
+            else
+            {
+                foreach (GameInstallation item in SteamLocator.Find())
+                {
+                    if (item.Supported) { target = item; break; }
+                }
+                if (target == null) return 40;
+                if (Process.GetProcessesByName("Dynamic Dungeons Editor").Length > 0) return 41;
+            }
 
             string cfg = Path.Combine(target.Root, @"BepInEx\config\org.ddoptimizer.core.cfg");
             string plugin = Path.Combine(target.Root, Constants.PluginRelative);
