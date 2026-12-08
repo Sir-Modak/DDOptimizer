@@ -1,7 +1,7 @@
 # GUI installer preset: stable 0.2.0, monitoring disabled.
 $script:DDPresetPlugin='00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36'
 $script:DDPresetRelative='BepInEx/config/org.ddoptimizer.core.cfg'
-$script:DDPresetJournal='DDOptimizer-0.2-preset'
+$script:DDPresetJournal='DDOptimizer-0.2-gui-preset'
 $script:DDPresetMonitor=$false
 $script:DDPresetPreviousPlugin=$null
 function Get-DDPresetValues([bool]$Diagnostic) {
