@@ -1,5 +1,5 @@
 # GUI installer preset: DDOptimizer 0.2.1, monitoring disabled, visible status enabled.
-$script:DDPresetPlugin='4419394A15CF13000CD34520341C2E5E93D08EDCD11A2B23892C1B3BD87276B4'
+$script:DDPresetPlugin='B61296B90E04AF96D594355555013A9D7F9B07EB5A5CFB1FD89F8576BAADFBAB'
 $script:DDPresetRelative='BepInEx/config/org.ddoptimizer.core.cfg'
 $script:DDPresetJournal='DDOptimizer-0.2-gui-preset'
 $script:DDPresetMonitor=$false
