@@ -28,7 +28,7 @@ concurrency:
 
 jobs:
   validate:
-    if: github.repository == 'Sir-Modak/DDOptimizer' && github.event_name == 'push' && github.ref == 'refs/heads/codex/ddoptimizer-0.2.0' && !contains(github.event.head_commit.message, '[p5.0]') && !contains(github.event.head_commit.message, '[gui-installer]')
+    if: github.repository == 'Sir-Modak/DDOptimizer' && github.event_name == 'push' && github.ref == 'refs/heads/codex/ddoptimizer-0.2.0' && !contains(github.event.head_commit.message, '[p5.0]') && !contains(github.event.head_commit.message, '[gui-installer]') && !contains(github.event.head_commit.message, '[gui-diagnose]')
     runs-on: [self-hosted, Windows, X64, ddoptimizer]
     timeout-minutes: 40
     steps:
@@ -453,8 +453,18 @@ jobs:
             Copy-Item -LiteralPath '.\scripts\Common.ps1' -Destination (Join-Path $work 'Common.ps1')
             Copy-Item -LiteralPath '.\scripts\Dependencies.psd1' -Destination (Join-Path $work 'Dependencies.psd1')
             . (Join-Path $work 'UserPreset.ps1')
-            $empty=[byte[]]@()
-            $converted=Convert-DDPresetBytes $empty $false
+            $source=Read-DDPresetBytes $cfg
+            Write-Host ('CONFIG_EXISTS='+$source.Exists)
+            if($source.Exists){
+              $item=Get-Item -LiteralPath $cfg -Force
+              Write-Host ('CONFIG_ATTRIBUTES='+[string]$item.Attributes)
+              try{
+                $probe=[IO.File]::Open($cfg,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None)
+                try{Write-Host 'CONFIG_EXCLUSIVE_READ=PASS'}finally{$probe.Dispose()}
+              }catch{Write-Host ('CONFIG_EXCLUSIVE_READ=FAIL;TYPE='+$_.Exception.GetType().Name)}
+            }
+            $converted=Convert-DDPresetBytes $source.Bytes $false
+            Write-Host ('CONFIG_CONVERT=PASS;SHA256='+(Get-DDPresetHash $converted))
             $native=Get-DDPresetNativeBytes $converted (Join-Path $loader 'BepInEx/core') (Join-Path $root $script:DDManaged) $false
             Write-Host ('NATIVE_PARSER=PASS;SHA256='+(Get-DDPresetHash $native))
           }catch{
