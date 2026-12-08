@@ -22,6 +22,7 @@ internal sealed class StatusOverlay
     private string text;
     private string titleText;
     private OptimizerUserState state;
+    private IntPtr mainWindowHandle;
 
     private Func<Color> getBackgroundColor;
     private Action<Color> setBackgroundColor;
@@ -180,6 +181,9 @@ internal sealed class StatusOverlay
     {
         try
         {
+            EnsureMainWindow();
+            if (mainWindowHandle == IntPtr.Zero || GetForegroundWindow() != mainWindowHandle) return false;
+
             object evt = currentEvent.GetValue(null, null);
             if (evt == null) return false;
             int display = Convert.ToInt32(eventDisplayIndex.GetValue(evt, null));
@@ -194,32 +198,41 @@ internal sealed class StatusOverlay
         }
     }
 
+    private void EnsureMainWindow()
+    {
+        if (mainWindowHandle != IntPtr.Zero) return;
+        try
+        {
+            using (Process process = Process.GetCurrentProcess())
+                mainWindowHandle = process.MainWindowHandle;
+        }
+        catch { mainWindowHandle = IntPtr.Zero; }
+    }
+
     private void TrySetMainWindowTitle()
     {
         if (String.IsNullOrEmpty(titleText)) return;
         try
         {
-            using (Process process = Process.GetCurrentProcess())
-            {
-                IntPtr handle = process.MainWindowHandle;
-                if (handle == IntPtr.Zero) return;
+            EnsureMainWindow();
+            IntPtr handle = mainWindowHandle;
+            if (handle == IntPtr.Zero) return;
 
-                StringBuilder buffer = new StringBuilder(1024);
-                int length = GetWindowText(handle, buffer, buffer.Capacity);
-                string current = length > 0 ? buffer.ToString() : "Dynamic Dungeons Editor";
-                int marker = current.IndexOf(WindowMarker, StringComparison.Ordinal);
-                string baseTitle = marker >= 0 ? current.Substring(0, marker) : current;
-                if (String.IsNullOrWhiteSpace(baseTitle)) baseTitle = "Dynamic Dungeons Editor";
+            StringBuilder buffer = new StringBuilder(1024);
+            int length = GetWindowText(handle, buffer, buffer.Capacity);
+            string current = length > 0 ? buffer.ToString() : "Dynamic Dungeons Editor";
+            int marker = current.IndexOf(WindowMarker, StringComparison.Ordinal);
+            string baseTitle = marker >= 0 ? current.Substring(0, marker) : current;
+            if (String.IsNullOrWhiteSpace(baseTitle)) baseTitle = "Dynamic Dungeons Editor";
 
-                string compact = titleText;
-                const string prefix = "DDOptimizer 0.2.1 — ";
-                if (compact.StartsWith(prefix, StringComparison.Ordinal))
-                    compact = compact.Substring(prefix.Length);
+            string compact = titleText;
+            const string prefix = "DDOptimizer 0.2.1 — ";
+            if (compact.StartsWith(prefix, StringComparison.Ordinal))
+                compact = compact.Substring(prefix.Length);
 
-                string desired = baseTitle + WindowMarker + "0.2.1: " + compact;
-                if (!String.Equals(current, desired, StringComparison.Ordinal))
-                    SetWindowText(handle, desired);
-            }
+            string desired = baseTitle + WindowMarker + "0.2.1: " + compact;
+            if (!String.Equals(current, desired, StringComparison.Ordinal))
+                SetWindowText(handle, desired);
         }
         catch { }
     }
@@ -234,6 +247,9 @@ internal sealed class StatusOverlay
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = false)]
     private static extern int MessageBox(IntPtr hWnd, string text, string caption, uint type);
+
+    [DllImport("user32.dll", SetLastError = false)]
+    private static extern IntPtr GetForegroundWindow();
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = false)]
     private static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int maxCount);
