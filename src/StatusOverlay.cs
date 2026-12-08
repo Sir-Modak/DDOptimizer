@@ -1,4 +1,5 @@
 using System;
+using System.Reflection;
 using UnityEngine;
 
 internal enum OptimizerUserState
@@ -15,11 +16,18 @@ internal sealed class StatusOverlay
     private bool enabled;
     private string text;
     private OptimizerUserState state;
+    private bool reflectionReady;
+    private Type guiType;
+    private PropertyInfo backgroundColor, contentColor, depth;
+    private MethodInfo box;
 
     internal StatusOverlay(bool enabled)
     {
         this.enabled = enabled;
+        if (enabled) reflectionReady = Bind();
     }
+
+    internal bool Available { get { return enabled && reflectionReady; } }
 
     internal void Set(OptimizerUserState value, string title, string detail)
     {
@@ -34,7 +42,9 @@ internal sealed class StatusOverlay
 
     internal void Draw()
     {
-        if (!enabled || String.IsNullOrEmpty(text)) return;
+        if (!enabled || !reflectionReady || String.IsNullOrEmpty(text)) return;
+        object oldBackground = null, oldContent = null, oldDepth = null;
+        bool captured = false;
         try
         {
             int width = Screen.width;
@@ -45,21 +55,51 @@ internal sealed class StatusOverlay
             float boxHeight = text.IndexOf('\n') >= 0 ? 48f : 28f;
             Rect rect = new Rect(width - boxWidth - 12f, 10f, boxWidth, boxHeight);
 
-            Color oldBackground = GUI.backgroundColor;
-            Color oldContent = GUI.contentColor;
-            int oldDepth = GUI.depth;
-            GUI.depth = -10000;
-            GUI.backgroundColor = Background(state);
-            GUI.contentColor = Color.white;
-            GUI.Box(rect, text);
-            GUI.backgroundColor = oldBackground;
-            GUI.contentColor = oldContent;
-            GUI.depth = oldDepth;
+            oldBackground = backgroundColor.GetValue(null, null);
+            oldContent = contentColor.GetValue(null, null);
+            oldDepth = depth.GetValue(null, null);
+            captured = true;
+
+            depth.SetValue(null, -10000, null);
+            backgroundColor.SetValue(null, Background(state), null);
+            contentColor.SetValue(null, Color.white, null);
+            box.Invoke(null, new object[] { rect, text });
         }
         catch
         {
             enabled = false;
         }
+        finally
+        {
+            if (captured)
+            {
+                try
+                {
+                    backgroundColor.SetValue(null, oldBackground, null);
+                    contentColor.SetValue(null, oldContent, null);
+                    depth.SetValue(null, oldDepth, null);
+                }
+                catch { enabled = false; }
+            }
+        }
+    }
+
+    private bool Bind()
+    {
+        try
+        {
+            guiType = Type.GetType("UnityEngine.GUI, UnityEngine.IMGUIModule", false);
+            if (guiType == null) return false;
+            backgroundColor = guiType.GetProperty("backgroundColor", BindingFlags.Public | BindingFlags.Static);
+            contentColor = guiType.GetProperty("contentColor", BindingFlags.Public | BindingFlags.Static);
+            depth = guiType.GetProperty("depth", BindingFlags.Public | BindingFlags.Static);
+            box = guiType.GetMethod("Box", BindingFlags.Public | BindingFlags.Static, null,
+                new[] { typeof(Rect), typeof(string) }, null);
+            return backgroundColor != null && backgroundColor.CanRead && backgroundColor.CanWrite &&
+                contentColor != null && contentColor.CanRead && contentColor.CanWrite &&
+                depth != null && depth.CanRead && depth.CanWrite && box != null;
+        }
+        catch { return false; }
     }
 
     private static Color Background(OptimizerUserState value)
