@@ -1149,8 +1149,21 @@ jobs:
           [void][IO.Directory]::CreateDirectory($root)
           function Fetch-Artifact([long]$Id,[string]$Hash,[string]$Name){
             $zip=Join-Path $root ($Name+'.zip')
-            Invoke-WebRequest -UseBasicParsing -Headers $headers -Uri ('https://api.github.com/repos/Sir-Modak/DDOptimizer/actions/artifacts/'+$Id+'/zip') -OutFile $zip -TimeoutSec 120
-            if((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -cne $Hash){throw ('live-artifact-outer-'+$Name)}
+            $downloaded=$false
+            for($attempt=1;$attempt -le 3;$attempt++){
+              Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
+              try{
+                Invoke-WebRequest -UseBasicParsing -Headers $headers -Uri ('https://api.github.com/repos/Sir-Modak/DDOptimizer/actions/artifacts/'+$Id+'/zip') -OutFile $zip -TimeoutSec 120
+                if((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -cne $Hash){throw ('live-artifact-outer-'+$Name)}
+                $downloaded=$true
+                break
+              }catch{
+                Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
+                if($attempt -eq 3){throw}
+                Start-Sleep -Seconds (3*$attempt)
+              }
+            }
+            if(-not $downloaded){throw ('live-artifact-download-'+$Name)}
             $dir=Join-Path $root $Name
             [void][IO.Directory]::CreateDirectory($dir)
             Expand-Archive -LiteralPath $zip -DestinationPath $dir
