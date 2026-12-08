@@ -816,11 +816,24 @@ namespace DDOptimizerSetup
         private readonly CheckBox restoreConfig = new CheckBox();
         private readonly ProgressBar progress = new ProgressBar();
         private readonly BackgroundWorker worker = new BackgroundWorker();
+        private readonly BackgroundWorker updateWorker = new BackgroundWorker();
+        private readonly Button checkUpdates = new Button();
+        private readonly Button downloadUpdate = new Button();
+        private readonly TextBox directManifest = new TextBox();
+        private readonly Label updateStatus = new Label();
+        private readonly LinkLabel releaseNotes = new LinkLabel();
         private readonly bool uninstallRequested;
+        private readonly string preferredGameRoot;
+        private readonly bool applyUpdateOnShown;
+        private readonly string cleanupAfterExit;
+        private UpdateCheckResult checkedUpdate;
 
-        internal MainForm(bool uninstallMode)
+        internal MainForm(bool uninstallMode, string preferredRoot, bool autoApplyUpdate, string cleanupDirectory)
         {
             uninstallRequested = uninstallMode;
+            preferredGameRoot = preferredRoot;
+            applyUpdateOnShown = autoApplyUpdate;
+            cleanupAfterExit = cleanupDirectory;
             Text = uninstallMode ? "DDOptimizer 0.2.1 — удаление" : "DDOptimizer 0.2.1 — установка";
             Font = new Font("Segoe UI", 9F);
             StartPosition = FormStartPosition.CenterScreen;
@@ -832,7 +845,8 @@ namespace DDOptimizerSetup
             root.Dock = DockStyle.Fill;
             root.Padding = new Padding(18);
             root.ColumnCount = 1;
-            root.RowCount = 10;
+            root.RowCount = 11;
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -897,6 +911,57 @@ namespace DDOptimizerSetup
             dependency.Margin = new Padding(0, 0, 0, 10);
             root.Controls.Add(dependency);
 
+            GroupBox updateBox = new GroupBox();
+            updateBox.Text = "Обновления";
+            updateBox.Dock = DockStyle.Top;
+            updateBox.AutoSize = true;
+            updateBox.Padding = new Padding(10);
+            updateBox.Margin = new Padding(0, 4, 0, 8);
+            TableLayoutPanel updateLayout = new TableLayoutPanel();
+            updateLayout.Dock = DockStyle.Fill;
+            updateLayout.AutoSize = true;
+            updateLayout.ColumnCount = 3;
+            updateLayout.RowCount = 4;
+            updateLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            updateLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            updateLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            updateLayout.Controls.Add(new Label { Text = "Текущая версия:", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 6, 8, 0) }, 0, 0);
+            updateLayout.Controls.Add(new Label { Text = Constants.Version, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 6, 0, 0) }, 1, 0);
+            updateLayout.SetColumnSpan(updateLayout.GetControlFromPosition(1, 0), 2);
+            updateLayout.Controls.Add(new Label { Text = "Direct HTTPS manifest (необязательно):", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 8, 8, 0) }, 0, 1);
+            directManifest.Dock = DockStyle.Fill;
+            directManifest.Margin = new Padding(0, 4, 8, 0);
+            updateLayout.Controls.Add(directManifest, 1, 1);
+            checkUpdates.Text = "Проверить обновления";
+            checkUpdates.AutoSize = true;
+            checkUpdates.Margin = new Padding(0, 2, 0, 0);
+            checkUpdates.Click += BeginUpdateCheck;
+            updateLayout.Controls.Add(checkUpdates, 2, 1);
+            updateStatus.Text = "Проверка выполняется только по вашему нажатию. По умолчанию используется latest stable GitHub Release.";
+            updateStatus.AutoSize = true;
+            updateStatus.MaximumSize = new Size(690, 0);
+            updateStatus.Margin = new Padding(0, 8, 0, 0);
+            updateLayout.Controls.Add(updateStatus, 0, 2);
+            updateLayout.SetColumnSpan(updateStatus, 3);
+            FlowLayoutPanel updateActions = new FlowLayoutPanel();
+            updateActions.AutoSize = true;
+            updateActions.FlowDirection = FlowDirection.LeftToRight;
+            downloadUpdate.Text = "Скачать и установить";
+            downloadUpdate.AutoSize = true;
+            downloadUpdate.Enabled = false;
+            downloadUpdate.Click += BeginUpdateDownload;
+            updateActions.Controls.Add(downloadUpdate);
+            releaseNotes.Text = "Release notes";
+            releaseNotes.AutoSize = true;
+            releaseNotes.Visible = false;
+            releaseNotes.Margin = new Padding(12, 8, 0, 0);
+            releaseNotes.LinkClicked += OpenReleaseNotes;
+            updateActions.Controls.Add(releaseNotes);
+            updateLayout.Controls.Add(updateActions, 0, 3);
+            updateLayout.SetColumnSpan(updateActions, 3);
+            updateBox.Controls.Add(updateLayout);
+            root.Controls.Add(updateBox);
+
             restoreConfig.Text = "При удалении восстановить конфигурацию, сохранённую установщиком";
             restoreConfig.Checked = true;
             restoreConfig.AutoSize = true;
@@ -949,11 +1014,15 @@ namespace DDOptimizerSetup
 
             worker.DoWork += WorkerDoWork;
             worker.RunWorkerCompleted += WorkerCompleted;
+            updateWorker.DoWork += UpdateWorkerDoWork;
+            updateWorker.RunWorkerCompleted += UpdateWorkerCompleted;
 
+            FormClosed += delegate { UpdatePackage.TryCleanup(cleanupAfterExit); };
             Shown += delegate
             {
-                LoadInstallations();
+                LoadInstallations(preferredGameRoot);
                 if (uninstallRequested) uninstall.Focus();
+                else if (applyUpdateOnShown) BeginOperation(true);
             };
         }
 
@@ -962,11 +1031,22 @@ namespace DDOptimizerSetup
             get { return installations.SelectedItem as GameInstallation; }
         }
 
-        private void LoadInstallations()
+        private void LoadInstallations(string preferredRootOverride = null)
         {
-            string previous = Selected == null ? null : Selected.Root;
+            string previous = !String.IsNullOrEmpty(preferredRootOverride) ? preferredRootOverride : (Selected == null ? null : Selected.Root);
             installations.Items.Clear();
             List<GameInstallation> list = SteamLocator.Find();
+            if (!String.IsNullOrEmpty(preferredRootOverride))
+            {
+                GameInstallation preferred = SteamLocator.ValidateBrowsedRoot(preferredRootOverride);
+                if (preferred != null)
+                {
+                    bool exists = false;
+                    foreach (GameInstallation existing in list)
+                        if (String.Equals(existing.Root, preferred.Root, StringComparison.OrdinalIgnoreCase)) { exists = true; break; }
+                    if (!exists) list.Insert(0, preferred);
+                }
+            }
             foreach (GameInstallation item in list) installations.Items.Add(item);
             if (installations.Items.Count > 0)
             {
@@ -1081,7 +1161,125 @@ namespace DDOptimizerSetup
         {
             install.Enabled = uninstall.Enabled = browse.Enabled = refresh.Enabled = installations.Enabled = !busy;
             restoreConfig.Enabled = !busy;
+            checkUpdates.Enabled = !busy;
+            directManifest.Enabled = !busy;
+            downloadUpdate.Enabled = !busy && checkedUpdate != null && checkedUpdate.State == UpdateCheckState.Available;
             progress.Visible = busy;
+        }
+
+        private void BeginUpdateCheck(object sender, EventArgs e)
+        {
+            if (worker.IsBusy || updateWorker.IsBusy) return;
+            checkedUpdate = null;
+            releaseNotes.Visible = false;
+            downloadUpdate.Enabled = false;
+            updateStatus.ForeColor = SystemColors.ControlText;
+            updateStatus.Text = "Проверяю обновления…";
+            SetBusy(true);
+            updateWorker.RunWorkerAsync(new UpdateCheckRequest { DirectManifestUrl = directManifest.Text.Trim() });
+        }
+
+        private void BeginUpdateDownload(object sender, EventArgs e)
+        {
+            if (worker.IsBusy || updateWorker.IsBusy || checkedUpdate == null || checkedUpdate.State != UpdateCheckState.Available) return;
+            GameInstallation item = Selected;
+            if (item == null || !item.Supported || !item.HasJournal)
+            {
+                MessageBox.Show(this, "Для обновления выберите текущую установленную DDOptimizer.", "DDOptimizer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            DialogResult answer = MessageBox.Show(this,
+                "Скачать DDOptimizer " + checkedUpdate.Manifest.Version + ", проверить SHA256 и передать установку новому Setup?\n\nDynamic Dungeons Editor должен быть закрыт.",
+                "DDOptimizer — обновление", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (answer != DialogResult.Yes) return;
+
+            SetBusy(true);
+            updateStatus.ForeColor = SystemColors.ControlText;
+            updateStatus.Text = "Скачиваю и проверяю пакет…";
+            updateWorker.RunWorkerAsync(new UpdateDownloadRequest { Manifest = checkedUpdate.Manifest, GameRoot = item.Root });
+        }
+
+        private void OpenReleaseNotes(object sender, LinkLabelLinkClickedEventArgs e)
+        {
+            if (checkedUpdate == null || checkedUpdate.Manifest == null || checkedUpdate.Manifest.ReleaseNotesUri == null) return;
+            try
+            {
+                Process.Start(new ProcessStartInfo { FileName = checkedUpdate.Manifest.ReleaseNotesUri.AbsoluteUri, UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "Не удалось открыть release notes: " + ex.Message, "DDOptimizer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        private void UpdateWorkerDoWork(object sender, DoWorkEventArgs e)
+        {
+            UpdateCheckRequest check = e.Argument as UpdateCheckRequest;
+            if (check != null)
+            {
+                IUpdateSource source = String.IsNullOrWhiteSpace(check.DirectManifestUrl)
+                    ? (IUpdateSource)new GitHubReleaseUpdateSource(false)
+                    : new DirectUrlUpdateSource(check.DirectManifestUrl);
+                e.Result = UpdateClient.Check(source, new HttpsUpdateTransport(), Constants.Version, Constants.Version);
+                return;
+            }
+
+            UpdateDownloadRequest download = e.Argument as UpdateDownloadRequest;
+            if (download == null) throw new InvalidOperationException("Unknown update operation.");
+            string temporary = Path.Combine(Path.GetTempPath(), "DDOptimizer-Update-Download-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(temporary);
+            try
+            {
+                string package = UpdateClient.DownloadVerified(download.Manifest, new HttpsUpdateTransport(), temporary);
+                PreparedUpdate prepared = UpdatePackage.Prepare(package);
+                e.Result = new UpdateDownloadResult { Prepared = prepared, GameRoot = download.GameRoot };
+            }
+            finally
+            {
+                try { Directory.Delete(temporary, true); } catch { }
+            }
+        }
+
+        private void UpdateWorkerCompleted(object sender, RunWorkerCompletedEventArgs e)
+        {
+            SetBusy(false);
+            if (e.Error != null)
+            {
+                updateStatus.ForeColor = Color.DarkRed;
+                updateStatus.Text = "Обновление не применялось: " + e.Error.Message;
+                log.AppendText("\r\nUpdater: " + e.Error.ToString() + "\r\n");
+                return;
+            }
+
+            UpdateCheckResult check = e.Result as UpdateCheckResult;
+            if (check != null)
+            {
+                checkedUpdate = check;
+                updateStatus.Text = check.Message;
+                updateStatus.ForeColor = check.State == UpdateCheckState.Available ? Color.DarkGreen :
+                    (check.State == UpdateCheckState.InstallerTooOld ? Color.DarkOrange : SystemColors.ControlText);
+                downloadUpdate.Enabled = check.State == UpdateCheckState.Available;
+                releaseNotes.Visible = check.Manifest != null && check.Manifest.ReleaseNotesUri != null;
+                return;
+            }
+
+            UpdateDownloadResult download = e.Result as UpdateDownloadResult;
+            if (download == null) return;
+            try
+            {
+                using (Process process = UpdatePackage.Launch(download.Prepared, download.GameRoot))
+                {
+                    updateStatus.ForeColor = Color.DarkGreen;
+                    updateStatus.Text = "Проверенный Setup запущен. Передаю ему обновление…";
+                }
+                Close();
+            }
+            catch (Exception ex)
+            {
+                UpdatePackage.TryCleanup(download.Prepared == null ? null : download.Prepared.Directory);
+                updateStatus.ForeColor = Color.DarkRed;
+                updateStatus.Text = "Новый Setup не запущен; текущая версия не изменена: " + ex.Message;
+            }
         }
 
         private void WorkerDoWork(object sender, DoWorkEventArgs e)
@@ -1302,6 +1500,7 @@ namespace DDOptimizerSetup
                 string dependency = Path.Combine(root, @"dependencies\BepInEx_win_x64_5.4.23.4.zip");
                 if (!File.Exists(dependency) || !String.Equals(HashUtil.Sha256(dependency), Constants.BepInExHash, StringComparison.OrdinalIgnoreCase)) return 14;
                 if (!UpdateManifestParser.SelfTest()) return 16;
+                if (!CommandLineOptions.SelfTest()) return 17;
                 return 0;
             }
             catch { return 20; }
@@ -1325,12 +1524,13 @@ namespace DDOptimizerSetup
                 if (String.Equals(arg, "/uninstall-only-e2e", StringComparison.OrdinalIgnoreCase)) return OfflineE2E.RunSingleOperation(false);
 
             bool uninstall = false;
-            foreach (string arg in args)
-                if (String.Equals(arg, "/uninstall", StringComparison.OrdinalIgnoreCase)) uninstall = true;
+            CommandLineOptions options;
+            try { options = CommandLineOptions.Parse(args); }
+            catch { return 31; }
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new MainForm(uninstall));
+            Application.Run(new MainForm(options.Uninstall, options.UpdateRoot, options.ApplyUpdate, options.UpdateCleanup));
             return 0;
         }
     }
