@@ -877,6 +877,24 @@ namespace DDOptimizerSetup
             return File.Exists(path) ? HashUtil.Sha256(path) : "absent";
         }
 
+        internal static int RunSingleOperation(bool install)
+        {
+            string root = Environment.GetEnvironmentVariable("DDOPTIMIZER_E2E_ROOT");
+            if (String.IsNullOrWhiteSpace(root)) return 60;
+            GameInstallation target = SteamLocator.ValidateBrowsedRoot(root);
+            if (target == null || !target.Supported) return 61;
+            OperationResult result = InstallerEngine.Execute(new OperationRequest
+            {
+                Install = install,
+                Root = target.Root,
+                RestoreConfig = true,
+                IgnoreUnrelatedEditorProcesses = true
+            });
+            Receipt((install ? "SINGLE_INSTALL: " : "SINGLE_UNINSTALL: ") + result.Summary);
+            Receipt(result.Details ?? "");
+            return result.Success ? 0 : 62;
+        }
+
         internal static int Run()
         {
             GameInstallation target = null;
@@ -1050,6 +1068,10 @@ namespace DDOptimizerSetup
                 if (String.Equals(arg, "/selftest", StringComparison.OrdinalIgnoreCase)) return SelfTest.Run();
             foreach (string arg in args)
                 if (String.Equals(arg, "/offline-e2e", StringComparison.OrdinalIgnoreCase)) return OfflineE2E.Run();
+            foreach (string arg in args)
+                if (String.Equals(arg, "/install-only-e2e", StringComparison.OrdinalIgnoreCase)) return OfflineE2E.RunSingleOperation(true);
+            foreach (string arg in args)
+                if (String.Equals(arg, "/uninstall-only-e2e", StringComparison.OrdinalIgnoreCase)) return OfflineE2E.RunSingleOperation(false);
 
             bool uninstall = false;
             foreach (string arg in args)
