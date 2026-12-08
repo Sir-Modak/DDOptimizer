@@ -398,19 +398,30 @@ namespace DDOptimizerSetup
         InstallerTooOld
     }
 
-    internal sealed class UpdateCheckResult
+    internal enum UpdateCheckState
     {
-        internal UpdateCheckStatus Status;
-        internal UpdateManifest Manifest;
-        internal string Message;
+        NoUpdate,
+        Available,
+        InstallerTooOld
     }
 
-    internal sealed class PreparedUpdate
+    internal sealed class UpdateCheckResult
     {
+        private UpdateCheckState state;
         internal UpdateManifest Manifest;
-        internal string TempDirectory;
-        internal string PackagePath;
-        internal string SetupPath;
+        internal string Message;
+
+        internal UpdateCheckState State
+        {
+            get { return state; }
+            set { state = value; }
+        }
+
+        internal UpdateCheckStatus Status
+        {
+            get { return (UpdateCheckStatus)state; }
+            set { state = (UpdateCheckState)value; }
+        }
     }
 
     internal sealed class UpdateClient
@@ -421,6 +432,32 @@ namespace DDOptimizerSetup
         {
             if (updateTransport == null) throw new ArgumentNullException("updateTransport");
             transport = updateTransport;
+        }
+
+        internal static UpdateCheckResult Check(IUpdateSource source, IUpdateTransport transport, string currentVersion, string installerVersion)
+        {
+            return new UpdateClient(transport).Check(source, currentVersion, installerVersion);
+        }
+
+        internal static string DownloadVerified(UpdateManifest manifest, IUpdateTransport transport, string directory)
+        {
+            if (manifest == null) throw new ArgumentNullException("manifest");
+            if (transport == null) throw new ArgumentNullException("transport");
+            if (String.IsNullOrWhiteSpace(directory)) throw new ArgumentException("Download directory is missing.");
+            Directory.CreateDirectory(directory);
+            string package = Path.Combine(directory, "DDOptimizer-update.zip");
+            try
+            {
+                transport.Download(manifest.PackageUri, package);
+                if (!UpdateManifestParser.VerifyPackageFile(package, manifest))
+                    throw new InvalidDataException("Скачанный пакет не прошёл проверку SHA256.");
+                return package;
+            }
+            catch
+            {
+                try { if (File.Exists(package)) File.Delete(package); } catch { }
+                throw;
+            }
         }
 
         internal UpdateCheckResult Check(IUpdateSource source, string currentVersion, string installerVersion)
@@ -468,154 +505,8 @@ namespace DDOptimizerSetup
             };
         }
 
-        internal PreparedUpdate DownloadAndPrepare(UpdateCheckResult check)
-        {
-            if (check == null || check.Status != UpdateCheckStatus.Available || check.Manifest == null)
-                throw new InvalidOperationException("No installable update is selected.");
 
-            string temp = Path.Combine(Path.GetTempPath(), "DDOptimizer-Update-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(temp);
-            string package = Path.Combine(temp, "package.zip");
-            try
-            {
-                transport.Download(check.Manifest.PackageUri, package);
-                if (!UpdateManifestParser.VerifyPackageFile(package, check.Manifest))
-                    throw new InvalidDataException("Скачанный пакет не прошёл проверку SHA256.");
-                string setup = UpdatePackage.ExtractVerifiedPackage(package, temp);
-                return new PreparedUpdate
-                {
-                    Manifest = check.Manifest,
-                    TempDirectory = temp,
-                    PackagePath = package,
-                    SetupPath = setup
-                };
-            }
-            catch
-            {
-                UpdatePackage.TryDeleteTree(temp);
-                throw;
-            }
-        }
     }
 
-    internal static class UpdatePackage
-    {
-        internal static string ExtractVerifiedPackage(string packagePath, string tempRoot)
-        {
-            if (!File.Exists(packagePath)) throw new InvalidDataException("Update package is missing.");
-            string payload = Path.Combine(tempRoot, "payload");
-            Directory.CreateDirectory(payload);
-            string payloadPrefix = Path.GetFullPath(payload).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-            string setup = null;
-            HashSet<string> names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            try
-            {
-                using (ZipArchive archive = ZipFile.OpenRead(packagePath))
-                {
-                    if (archive.Entries.Count == 0) throw new InvalidDataException("Update package is empty.");
-                    foreach (ZipArchiveEntry entry in archive.Entries)
-                    {
-                        string relative = (entry.FullName ?? "").Replace('/', Path.DirectorySeparatorChar);
-                        if (String.IsNullOrWhiteSpace(relative)) continue;
-                        string target = Path.GetFullPath(Path.Combine(payload, relative));
-                        if (!target.StartsWith(payloadPrefix, StringComparison.OrdinalIgnoreCase))
-                            throw new InvalidDataException("Update package contains an unsafe path.");
-                        if (!names.Add(target)) throw new InvalidDataException("Update package contains duplicate paths.");
 
-                        if (relative.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal))
-                        {
-                            Directory.CreateDirectory(target);
-                            continue;
-                        }
-
-                        Directory.CreateDirectory(Path.GetDirectoryName(target));
-                        using (Stream input = entry.Open())
-                        using (FileStream output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                        {
-                            input.CopyTo(output);
-                            output.Flush(true);
-                        }
-
-                        if (String.Equals(relative, "DDOptimizer-Setup.exe", StringComparison.OrdinalIgnoreCase))
-                        {
-                            if (setup != null) throw new InvalidDataException("Update package contains duplicate setup executables.");
-                            setup = target;
-                        }
-                    }
-                }
-                if (setup == null || !File.Exists(setup)) throw new InvalidDataException("Update package does not contain DDOptimizer-Setup.exe.");
-                return setup;
-            }
-            catch
-            {
-                TryDeleteTree(payload);
-                throw;
-            }
-        }
-
-        internal static void TryDeleteTree(string root)
-        {
-            if (String.IsNullOrEmpty(root)) return;
-            try
-            {
-                if (!Directory.Exists(root)) return;
-                DirectoryInfo dir = new DirectoryInfo(root);
-                if (dir.Attributes.HasFlag(FileAttributes.ReparsePoint)) return;
-                foreach (FileSystemInfo item in dir.GetFileSystemInfos())
-                    if ((item.Attributes & FileAttributes.ReparsePoint) != 0) return;
-                Directory.Delete(root, true);
-            }
-            catch { }
-        }
-    }
-
-    internal static class UpdateHandoff
-    {
-        internal static string BuildArguments(string gameRoot, int managerPid, string tempRoot)
-        {
-            if (String.IsNullOrWhiteSpace(gameRoot)) throw new ArgumentException("Game root is missing.");
-            if (managerPid <= 0) throw new ArgumentOutOfRangeException("managerPid");
-            return "/apply-update " + Quote(gameRoot) +
-                " /wait-manager-pid " + managerPid.ToString(System.Globalization.CultureInfo.InvariantCulture) +
-                " /update-temp " + Quote(tempRoot);
-        }
-
-        internal static Process Start(PreparedUpdate update, string gameRoot, int managerPid)
-        {
-            if (update == null || String.IsNullOrWhiteSpace(update.SetupPath) || !File.Exists(update.SetupPath))
-                throw new InvalidOperationException("Downloaded setup is missing.");
-            ProcessStartInfo info = new ProcessStartInfo();
-            info.FileName = update.SetupPath;
-            info.Arguments = BuildArguments(gameRoot, managerPid, update.TempDirectory);
-            info.WorkingDirectory = Path.GetDirectoryName(update.SetupPath);
-            info.UseShellExecute = true;
-            Process process = Process.Start(info);
-            if (process == null) throw new InvalidOperationException("Не удалось запустить новый DDOptimizer Setup.");
-            return process;
-        }
-
-        private static string Quote(string value)
-        {
-            if (value == null) return "\"\"";
-            StringBuilder sb = new StringBuilder();
-            sb.Append('"');
-            int slashes = 0;
-            foreach (char c in value)
-            {
-                if (c == '\\') { slashes++; continue; }
-                if (c == '"')
-                {
-                    sb.Append('\\', slashes * 2 + 1);
-                    sb.Append('"');
-                    slashes = 0;
-                    continue;
-                }
-                if (slashes > 0) { sb.Append('\\', slashes); slashes = 0; }
-                sb.Append(c);
-            }
-            if (slashes > 0) sb.Append('\\', slashes * 2);
-            sb.Append('"');
-            return sb.ToString();
-        }
-    }
 }
