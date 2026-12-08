@@ -23,7 +23,8 @@ internal sealed partial class EditorScenario : BaseUnityPlugin
 {
     private string root, stage = "boot";
     private bool quitRequested, watchFocus, expectedFocus, referenceMeasurement, p6Idle, p6Edit;
-    private float p6NextPoll;
+    private float p6NextPoll, cpuPermitNextPoll;
+    private bool cpuProfile;
     private int focusEpoch;
     private uint ownPid;
     private ReferenceWindowWatch p4Watch;
@@ -48,6 +49,7 @@ internal sealed partial class EditorScenario : BaseUnityPlugin
         p6Edit = mode == "p6-edit" || mode == "p6-edit-probe";
         p6Idle = mode == "p6-idle";
         referenceMeasurement = mode == "reference-benchmark";
+        cpuProfile=referenceMeasurement && File.Exists(Path.Combine(root,"cpu-profile"));
         if (referenceMeasurement) RecordFocus(Application.isFocused);
         using (var process = System.Diagnostics.Process.GetCurrentProcess()) { ownPid = (uint)process.Id; Write("pid", process.Id.ToString()); }
         // No campaign, scene, library, focus or optimizer control operations in this mode.
@@ -80,7 +82,11 @@ internal sealed partial class EditorScenario : BaseUnityPlugin
             return;
         }
         if (scenario == null) return;
-        if ((p6Edit || CpuProfile) && !File.Exists(Path.Combine(root, "permit"))) { FinishScenario(); return; }
+        if (p6Edit && !File.Exists(Path.Combine(root, "permit"))) { FinishScenario(); return; }
+        if(cpuProfile && Time.realtimeSinceStartup>=cpuPermitNextPoll){
+            cpuPermitNextPoll=Time.realtimeSinceStartup+.25f;
+            if(!File.Exists(Path.Combine(root,"permit"))){FinishScenario();return;}
+        }
         try
         {
             p4Watch?.Tick();

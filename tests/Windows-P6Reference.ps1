@@ -55,6 +55,7 @@ function Test-OwnedCommand {
 }
 function Read-ReferenceSignals {
     $names=@('startup-end','catalog-start','catalog-ready','scroll-away-1','offscreen-1','scroll-return-1','scroll-away-2','offscreen-2','scroll-return-2','catalog-end','static-ready','static-end','animated-transition-1','animated-verified-1','animated-ready','animated-end','static-transition-1','static-verified-1','animated-transition-2','animated-verified-2','static-transition-2','static-verified-2','recovery-ready','recovery-end','steady-ready','catalog-manifest','catalog-viewport','catalog-focus','catalog-scope','cycle-1','cycle-2','display','settings','focus-gate','smoke-manifest','error','error-stack')
+    if($CpuProfile){$names+=@('cpu-catalog-after')}
     $names+=@(foreach($n in @('catalog','static','animated','recovery')){'smoke-render-'+$n;'smoke-view-'+$n;'p4-window-'+$n;'p4-fps-'+$n})
     if($Edit){$names=@('startup-end','error','error-stack','edit-drag','edit-before','edit-after','edit-geometry-initial','edit-story-saved','edit-campaign-saved','edit-archive-sha256','edit-reopened','edit-geometry-reopened','edit-grid-types','edit-grid-initial','edit-grid-reopened','edit-grid-pixels','edit-grid-error','edit-grid-config-error','edit-grid-persistence-error','edit-persisted','edit-ready')}
     if($BindingProbe){$names+=@('probe-mode','probe-cold-binding','probe-warm-binding','probe-cold-error','probe-warm-error','probe-cold-render','probe-warm-render','probe-cold-render-error','probe-warm-render-error','probe-grid-stamp','edit-render-cold','edit-render-warm')}
@@ -115,7 +116,7 @@ try{
         if($line -cmatch '^\s*([A-Za-z]+)\s*=\s*(true|false|-?\d{1,8})\s*$'){$values[$section+'/'+$Matches[1]]=$Matches[2]}
     }
     foreach($key in @('General/Enabled','SessionMonitor/Enabled','Thumbnails/ExperimentalReleaseCpuCopy','Thumbnails/ExperimentalReleasePooledDecoder','Thumbnails/ExperimentalDirectAllocation','Catalog/ExperimentalDeferredLayout','Catalog/ExperimentalLazyVideoThumbnails')){if($values[$key] -ne 'true'){throw 'reference-preset-conflict'}}
-    if($values['Diagnostics/Enabled'] -ne 'false' -or $values['Performance/MaxFPS'] -ne '0' -or $values['Performance/OverrideVSync'] -ne 'false'){throw 'reference-preset-conflict'}
+    if($values['Diagnostics/Enabled'] -ne 'false' -or $values['Performance/MaxFPS'] -ne '0' -or $values['Performance/OverrideVSync'] -ne 'false' -or ($CpuProfile -and $values['Thumbnails/MinimumEdgeToReleaseCpuCopy'] -ne '512')){throw 'reference-preset-conflict'}
     $r.Stage='fixed-reference'
     $reference=Read-DDReferencePlan $repo $installation
     $sourceStory=Get-DDReferenceFile (Join-Path $reference.Root 'reference-story') 'reference.ddstory'
@@ -281,7 +282,7 @@ try{
         if($b.PluginSHA256 -cne $pluginHash -or $b.EditorPid -ne $ownedPid -or $b.ReferenceSHA256 -cne $storyHash -or $b.ReferenceWorkloadSHA256 -cne $workloadHash -or $b.ValidationStatus -cne 'valid'){$r.Issues+=@('benchmark-invalid')}
     }else{$r.Issues+=@('benchmark-report-missing')}
     foreach($n in 1..2){if($r.Signals['cycle-'+$n] -cne '1 1 1'){$r.Issues+=@('catalog-cycle-'+$n)}}
-    if($r.Signals['catalog-viewport'] -cnotmatch '^[A-F0-9]{64} 3$' -or $r.Signals['catalog-scope'] -cne 'catalog-scroll' -or $r.Signals['catalog-manifest'] -cne $r.Signals['smoke-manifest']){$r.Issues+=@('catalog-manifest')}
+    if($r.Signals['catalog-viewport'] -cnotmatch '^[A-F0-9]{64} 3$' -or $r.Signals['catalog-scope'] -cne 'catalog-scroll' -or $r.Signals['catalog-manifest'] -cne $r.Signals[$(if($CpuProfile){'cpu-catalog-after'}else{'smoke-manifest'})]){$r.Issues+=@('catalog-manifest')}
     foreach($n in $(if($CpuProfile){@('catalog','static','animated')}else{@('catalog','static','animated','recovery')})){
         $view=$r.Signals['smoke-view-'+$n]
         $counts=if($n -eq 'animated'){'11 8'}else{'3 0'}

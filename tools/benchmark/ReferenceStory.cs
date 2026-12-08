@@ -505,7 +505,7 @@ internal sealed partial class EditorScenario
     }
 
 
-    private bool CpuProfile => File.Exists(Path.Combine(root,"cpu-profile"));
+    private bool CpuProfile => cpuProfile;
     [System.Runtime.InteropServices.DllImport("kernel32.dll")]
     private static extern uint GetCurrentThreadId();
     private sealed class CpuUnityWindow : IDisposable
@@ -528,7 +528,14 @@ internal sealed partial class EditorScenario
                 Unity.Profiling.LowLevel.Unsafe.ProfilerRecorderHandle.GetAvailable(available);
                 // Only relevant built-in/managed markers; no new callbacks or
                 // patches. Inclusive durations are never added to OS CPU time.
-                foreach(var h in available){
+                // Prefer exact presentation/decoder markers over general frame
+                // timing; selection does not depend on unspecified enumeration order.
+                foreach(var h in available.OrderBy(h=>{
+                    string n=Unity.Profiling.LowLevel.Unsafe.ProfilerRecorderHandle.GetDescription(h).Name??"";
+                    if(System.Text.RegularExpressions.Regex.IsMatch(n,@"PropVideo|AVPro|CatalogTexturePatch|Video.*(Decode|Update|Frame|Texture)",System.Text.RegularExpressions.RegexOptions.IgnoreCase))return 0;
+                    if(System.Text.RegularExpressions.Regex.IsMatch(n,@"Video|Texture.*(Upload|Copy|Update)|Blit|Canvas|Layout",System.Text.RegularExpressions.RegexOptions.IgnoreCase))return 1;
+                    return 2;
+                }).ThenBy(h=>Unity.Profiling.LowLevel.Unsafe.ProfilerRecorderHandle.GetDescription(h).Name,StringComparer.Ordinal)){
                     var d=Unity.Profiling.LowLevel.Unsafe.ProfilerRecorderHandle.GetDescription(h);
                     string n=d.Name;
                     if(n==null || !System.Text.RegularExpressions.Regex.IsMatch(n,@"^[A-Za-z0-9_.: +()-]{1,100}$"))continue;
@@ -594,7 +601,16 @@ internal sealed partial class EditorScenario
                 var control=CpuMember(player,"Control");
                 var settings=new[]{"videoApi","VideoApi","useHardwareDecoding","UseHardwareDecoding","useTextureMips","UseTextureMips"}
                     .Select(n=>n+"="+CpuSafeValue(CpuMember(opt,n)));
-                rows.Add("avpro | "+p.PropId+" | "+string.Join(" | ",settings)+" | control="+(control==null?"unavailable":CpuSafeValue(control.GetType().Name)));
+                // These fields are present on the installed AVPro WindowsMediaPlayer
+                // (C1 prepare metadata); enabled hardware option is not actual decode.
+                var info=CpuMember(player,"Info");
+                var tex=RAvTexture(player);
+                rows.Add("avpro | "+p.PropId+" | "+string.Join(" | ",settings)+" | control="+(control==null?"unavailable":CpuSafeValue(control.GetType().Name))+
+                    " | effective-api="+CpuSafeValue(CpuMember(control,"_videoApi"))+
+                    " | effective-hardware-option="+CpuSafeValue(CpuMember(control,"_useHardwareDecoding"))+
+                    " | info="+(info==null?"unavailable":CpuSafeValue(info.GetType().Name))+
+                    " | texture-width="+(tex==null?"unavailable":tex.width.ToString(CultureInfo.InvariantCulture))+
+                    " | texture-height="+(tex==null?"unavailable":tex.height.ToString(CultureInfo.InvariantCulture)));
             }else rows.Add("unavailable | "+p.PropId);
         }
         Write("cpu-video-"+phase,string.Join("\n",rows));
@@ -1087,7 +1103,9 @@ internal sealed partial class EditorScenario
                     Step("scroll-return-" + i);
                 }
                 foreach(var frame in ResidualSnapshot(storage,"catalog-after","static"))yield return frame;
-                if (manifest != Manifest(storage)) throw new InvalidOperationException("benchmark-catalog-changed");
+                string afterCatalog=Manifest(storage);
+                if (manifest != afterCatalog) throw new InvalidOperationException("benchmark-catalog-changed");
+                if(CpuProfile)Write("cpu-catalog-after",afterCatalog);
             }
             finally
             {
@@ -1118,7 +1136,7 @@ internal sealed partial class EditorScenario
                 if (i == 1)
                     foreach (var frame in MeasureReferenceWindow("animated")) yield return frame;
                 if(CpuProfile){
-                    Write("smoke-manifest",File.ReadAllText(Path.Combine(root,"catalog-manifest")));
+                    Write("smoke-manifest",Manifest(storage));
                     Step("steady-ready");
                     // No second transition or recovery benchmark on C1.
                     while(true)yield return null;

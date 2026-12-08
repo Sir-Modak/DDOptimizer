@@ -73,7 +73,7 @@ function Get-DDCpuEngineSample([int]$EditorPid){
     try{
         $rows=@(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -Filter ("Name LIKE 'pid_"+$EditorPid+"_%'") -OperationTimeoutSec 2 -ErrorAction Stop)
         $result=@(foreach($row in $rows){
-            if($row.Name -cmatch ('^pid_'+$EditorPid+'_luid_([0-9a-fx_]+)_phys_(\d+)_eng_(\d+)_engtype_([A-Za-z0-9_]+)$') -and
+            if($row.Name -match ('^pid_'+$EditorPid+'_luid_([0-9a-fx_]+)_phys_(\d+)_eng_(\d+)_engtype_([A-Za-z0-9_]+)$') -and
                $null -ne $row.UtilizationPercentage -and $row.UtilizationPercentage -ge 0 -and $row.UtilizationPercentage -le 100){
                 [ordered]@{Luid=$Matches[1];Physical=[int]$Matches[2];Engine=[int]$Matches[3];Type=$Matches[4];Percent=[double]$row.UtilizationPercentage}
             }
