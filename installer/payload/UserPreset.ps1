@@ -4,6 +4,7 @@ $script:DDPresetRelative='BepInEx/config/org.ddoptimizer.core.cfg'
 $script:DDPresetJournal='DDOptimizer-0.2-gui-preset'
 $script:DDPresetMonitor=$false
 $script:DDPresetPreviousPlugin='00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36'
+$script:DDPresetPreviousPlugins=@($script:DDPresetPreviousPlugin,'7ACC140845D4C52BA750E5ADFAA8A1590445780D175A4086D29CE5219A75B811')
 function Get-DDPresetValues([bool]$Diagnostic) {
     $values=[ordered]@{
         General=[ordered]@{Enabled='true'}
@@ -98,13 +99,20 @@ function Get-DDPresetNativeBytes([byte[]]$Bytes,[string]$Core,[string]$Managed,[
         return ,([IO.File]::ReadAllBytes($output))
     } finally { Remove-Item -LiteralPath $work -Recurse -Force }
 }
+function Test-DDPresetKnownPluginHash([string]$Hash) {
+    if($Hash -ceq $script:DDPresetPlugin){return $true}
+    if($script:DDPresetPreviousPlugin -and $Hash -ceq $script:DDPresetPreviousPlugin){return $true}
+    $list=Get-Variable -Name DDPresetPreviousPlugins -Scope Script -ErrorAction SilentlyContinue
+    if($list -and @($list.Value) -ccontains $Hash){return $true}
+    $false
+}
 function Get-DDPresetRecord([string]$Root) {
     $dir=Get-DDSafePath $Root $script:DDPresetJournal
     if (-not (Test-Path -LiteralPath $dir)) { return $null }
     if (-not (Test-Path -LiteralPath $dir -PathType Container)) { throw 'preset-journal-invalid' }
     $recordPath=Get-DDSafePath $Root ($script:DDPresetJournal+'/transaction.json')
     $record=Get-Content -LiteralPath $recordPath -Raw -Encoding UTF8|ConvertFrom-Json
-    if ($record.Schema -ne 1 -or ($record.PluginSHA256 -cne $script:DDPresetPlugin -and (-not $script:DDPresetPreviousPlugin -or $record.PluginSHA256 -cne $script:DDPresetPreviousPlugin)) -or $record.Diagnostic -isnot [bool] -or
+    if ($record.Schema -ne 1 -or -not (Test-DDPresetKnownPluginHash ([string]$record.PluginSHA256)) -or $record.Diagnostic -isnot [bool] -or
         $record.BeforeExists -isnot [bool] -or $record.BeforeHash -cnotmatch '^(absent|[A-F0-9]{64})$' -or
         $record.AfterHash -cnotmatch '^[A-F0-9]{64}$' -or $record.NativeHash -cnotmatch '^[A-F0-9]{64}$') { throw 'preset-journal-invalid' }
     $allowed=@('transaction.json','before.cfg','after.cfg','native.cfg','pending.cfg','displaced.cfg')
