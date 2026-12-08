@@ -1087,18 +1087,10 @@ jobs:
           $originalHash=(Get-FileHash -LiteralPath $cfg -Algorithm SHA256).Hash
           $oldPresetDir=Join-Path $env:RUNNER_TEMP ('DDOptimizer-020-Preset-'+[guid]::NewGuid().ToString('N'))
           [void][IO.Directory]::CreateDirectory($oldPresetDir)
+          foreach($name in @('UserPreset.ps1','Test-PresetParser.ps1','Common.ps1','Dependencies.psd1')){
+            Copy-Item -LiteralPath (Join-Path '.\tests\fixtures\gui-0.2.0' $name) -Destination (Join-Path $oldPresetDir $name)
+          }
           $oldPreset=Join-Path $oldPresetDir 'UserPreset.ps1'
-          $text=Get-Content -LiteralPath '.\installer\payload\UserPreset.ps1' -Raw
-          $text=$text.Replace('BDD2E3F676B427D3E10A6D3FBFA1D4A5532A10DE299A0491120137D9CF6203CA','00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36')
-          $text=$text.Replace("$script:DDPresetPreviousPlugin='00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36'","$script:DDPresetPreviousPlugin=$null")
-          $text=[regex]::Replace($text,'(?m)^\s*StatusOverlay=\[ordered\]@\{Enabled=''true''\}\r?\n','')
-          [IO.File]::WriteAllText($oldPreset,$text,[Text.UTF8Encoding]::new($false))
-          Copy-Item -LiteralPath '.\installer\payload\Common.ps1' -Destination (Join-Path $oldPresetDir 'Common.ps1')
-          Copy-Item -LiteralPath '.\installer\payload\Dependencies.psd1' -Destination (Join-Path $oldPresetDir 'Dependencies.psd1')
-          $parser=Get-Content -LiteralPath '.\installer\payload\Test-PresetParser.ps1' -Raw
-          $parser=$parser.Replace('"0.2.1"','"0.2.0"')
-          $parser=[regex]::Replace($parser,'(?m)^\s*specs = specs\.Concat\(new\[\] \{ new object\[\] \{ "StatusOverlay".*\r?\n','')
-          [IO.File]::WriteAllText((Join-Path $oldPresetDir 'Test-PresetParser.ps1'),$parser,[Text.UTF8Encoding]::new($false))
           . $oldPreset
           $work=New-DDWorkDirectory
           try{
