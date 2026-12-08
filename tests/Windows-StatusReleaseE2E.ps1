@@ -1,0 +1,157 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory=$true)][string]$SetupExe,
+    [Parameter(Mandatory=$true)][string]$BepInExZip,
+    [Parameter(Mandatory=$true)][string]$ExpectedRuntimeHash
+)
+$ErrorActionPreference='Stop'
+$ExpectedRuntimeHash=$ExpectedRuntimeHash.ToUpperInvariant()
+$oldRuntimeHash='00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36'
+$bepHash='F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7'
+$gameHash='A3416F140BE5EEF52E235E877E0D95219189B62C1CE3135D4461BD9D8900FE2A'
+if((Get-FileHash -LiteralPath $BepInExZip -Algorithm SHA256).Hash -cne $bepHash){throw 'status-local-e2e-bep-hash'}
+if(-not(Test-Path -LiteralPath $SetupExe -PathType Leaf)){throw 'status-local-e2e-setup-missing'}
+
+. (Join-Path $PSScriptRoot '..\scripts\Deployment.ps1')
+$source=Find-DDInstallation ''
+$managedSource=Split-Path -Parent $source.Assembly
+if((Get-FileHash -LiteralPath $source.Assembly -Algorithm SHA256).Hash -cne $gameHash){throw 'status-local-e2e-source-game'}
+
+$script:roots=@()
+$oldEnv=@{
+    DDOPTIMIZER_E2E_ROOT=$env:DDOPTIMIZER_E2E_ROOT
+    DDOPTIMIZER_E2E_LOG=$env:DDOPTIMIZER_E2E_LOG
+    HTTP_PROXY=$env:HTTP_PROXY;HTTPS_PROXY=$env:HTTPS_PROXY;ALL_PROXY=$env:ALL_PROXY;NO_PROXY=$env:NO_PROXY
+}
+function Restore-Env {
+    foreach($key in $oldEnv.Keys){
+        if($null -eq $oldEnv[$key]){Remove-Item -Path ('Env:'+$key) -ErrorAction SilentlyContinue}
+        else{Set-Item -Path ('Env:'+$key) -Value $oldEnv[$key]}
+    }
+}
+function New-StatusFixture([string]$Name,[bool]$Steam=$false){
+    $base=Join-Path $env:SystemDrive ('DDO-E2E-'+[guid]::NewGuid().ToString('N').Substring(0,8))
+    $root=if($Steam){Join-Path $base 'steamapps\common\Dynamic Dungeons Editor'}else{Join-Path $base ($Name+'\Dynamic Dungeons Editor')}
+    $managed=Join-Path $root 'Dynamic Dungeons Editor_Data\Managed'
+    [void][IO.Directory]::CreateDirectory($managed)
+    Copy-Item -LiteralPath $source.Exe -Destination (Join-Path $root 'Dynamic Dungeons Editor.exe')
+    foreach($name in @('Assembly-CSharp.dll','UnityEngine.dll','UnityEngine.CoreModule.dll','UnityEngine.VideoModule.dll','UnityEngine.UIModule.dll')){
+        $src=Join-Path $managedSource $name
+        if(-not(Test-Path -LiteralPath $src -PathType Leaf)){throw ('status-local-e2e-fixture-missing-'+$name)}
+        Copy-Item -LiteralPath $src -Destination (Join-Path $managed $name)
+    }
+    Copy-Item -LiteralPath (Join-Path $source.Root 'Dynamic Dungeons Editor_Data\Managed\UnityEngine.UI.dll') -Destination $managed
+    $cfg=Join-Path $root 'BepInEx\config\org.ddoptimizer.core.cfg'
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $cfg))
+    $nl=[Environment]::NewLine
+    [IO.File]::WriteAllText($cfg,('# '+$Name+$nl+'[Custom]'+$nl+'Marker = '+$Name+$nl),[Text.UTF8Encoding]::new($false))
+    if($Steam){
+        $steamapps=Join-Path $base 'steamapps'
+        @(
+            '"AppState"',
+            '{',
+            '    "appid" "1694430"',
+            '    "installdir" "Dynamic Dungeons Editor"',
+            '    "buildid" "26266074"',
+            '}'
+        )|Set-Content -LiteralPath (Join-Path $steamapps 'appmanifest_1694430.acf') -Encoding ASCII
+    }
+    $script:roots += $base
+    [pscustomobject]@{
+        Base=$base;Root=$root;Managed=$managed;Config=$cfg;
+        Assembly=(Join-Path $managed 'Assembly-CSharp.dll');
+        Manifest=if($Steam){Join-Path $base 'steamapps\appmanifest_1694430.acf'}else{$null}
+    }
+}
+function Invoke-StatusSetup($Fixture,[string]$Mode,[int]$Expected,[string]$Label){
+    $log=Join-Path $env:TEMP ('ddo-status-'+[guid]::NewGuid().ToString('N')+'.txt')
+    try{
+        $env:DDOPTIMIZER_E2E_ROOT=$Fixture.Root
+        $env:DDOPTIMIZER_E2E_LOG=$log
+        $env:HTTP_PROXY='http://127.0.0.1:9'
+        $env:HTTPS_PROXY='http://127.0.0.1:9'
+        $env:ALL_PROXY='http://127.0.0.1:9'
+        $env:NO_PROXY=''
+        $p=Start-Process -FilePath $SetupExe -ArgumentList $Mode -PassThru -Wait -WindowStyle Hidden
+        if(Test-Path -LiteralPath $log){
+            Get-Content -LiteralPath $log|ForEach-Object{Write-Host ($Label+'_RECEIPT='+$_)}
+        }
+        if($p.ExitCode -ne $Expected){throw ($Label+'-exit-'+$p.ExitCode+'-expected-'+$Expected)}
+    }finally{
+        Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue
+    }
+}
+function Assert-CleanProductRemoval($Fixture,[string]$OriginalCfgHash){
+    if((Get-FileHash -LiteralPath $Fixture.Config -Algorithm SHA256).Hash -cne $OriginalCfgHash){throw 'status-local-e2e-config-not-restored'}
+    foreach($rel in @('DDOptimizer-0.2-install.json','BepInEx\plugins\DDOptimizer.dll','winhttp.dll','BepInEx\core\BepInEx.dll')){
+        if(Test-Path -LiteralPath (Join-Path $Fixture.Root $rel)){throw ('status-local-e2e-residual-'+$rel)}
+    }
+}
+
+try{
+    # 1. Exact user EXE: clean offline install + uninstall.
+    $clean=New-StatusFixture 'clean' $false
+    $cleanHash=(Get-FileHash -LiteralPath $clean.Config -Algorithm SHA256).Hash
+    Invoke-StatusSetup $clean '/offline-e2e' 0 'CLEAN'
+    Assert-CleanProductRemoval $clean $cleanHash
+    Write-Host 'STATUS_LOCAL_CLEAN_E2E=PASS'
+
+    # 2. Install while supported, then simulate Steam update. Reinstall must be
+    # blocked, but removal and byte-exact config recovery must still work.
+    $updated=New-StatusFixture 'post-update' $true
+    $updatedCfg=(Get-FileHash -LiteralPath $updated.Config -Algorithm SHA256).Hash
+    Invoke-StatusSetup $updated '/install-only-e2e' 0 'UPDATE_INSTALL'
+    $plugin=Join-Path $updated.Root 'BepInEx\plugins\DDOptimizer.dll'
+    if((Get-FileHash -LiteralPath $plugin -Algorithm SHA256).Hash -cne $ExpectedRuntimeHash){throw 'status-local-e2e-update-runtime'}
+    $file=[IO.File]::Open($updated.Assembly,[IO.FileMode]::Append,[IO.FileAccess]::Write,[IO.FileShare]::None)
+    try{$file.WriteByte(0)}finally{$file.Dispose()}
+    $mutatedHash=(Get-FileHash -LiteralPath $updated.Assembly -Algorithm SHA256).Hash
+    if($mutatedHash -ceq $gameHash){throw 'status-local-e2e-game-not-mutated'}
+    (Get-Content -LiteralPath $updated.Manifest -Raw).Replace('"buildid" "26266074"','"buildid" "99999999"') |
+        Set-Content -LiteralPath $updated.Manifest -Encoding ASCII
+    Invoke-StatusSetup $updated '/install-only-e2e' 61 'UPDATE_REINSTALL_BLOCK'
+    Invoke-StatusSetup $updated '/uninstall-only-e2e' 0 'UPDATE_REMOVE'
+    Assert-CleanProductRemoval $updated $updatedCfg
+    if((Get-FileHash -LiteralPath $updated.Assembly -Algorithm SHA256).Hash -cne $mutatedHash){throw 'status-local-e2e-updated-game-changed'}
+    if((Get-Content -LiteralPath $updated.Manifest -Raw) -notmatch '"buildid"\s+"99999999"'){throw 'status-local-e2e-updated-manifest-changed'}
+    Write-Host 'STATUS_LOCAL_POST_UPDATE_E2E=PASS'
+
+    # 3. Upgrade the actual accepted 0.2.0 bytes copied read-only from the
+    # verified source installation into an isolated fixture.
+    $oldInstalled=Join-Path $source.Root 'BepInEx\plugins\DDOptimizer.dll'
+    if(-not(Test-Path -LiteralPath $oldInstalled -PathType Leaf) -or
+       (Get-FileHash -LiteralPath $oldInstalled -Algorithm SHA256).Hash -cne $oldRuntimeHash){
+        throw 'status-local-e2e-accepted-0.2.0-source-missing'
+    }
+    $upgrade=New-StatusFixture 'upgrade' $false
+    $upgradeOriginal=(Get-FileHash -LiteralPath $upgrade.Config -Algorithm SHA256).Hash
+    $oldPresetDir=Join-Path $env:RUNNER_TEMP ('DDOptimizer-020-Preset-'+[guid]::NewGuid().ToString('N'))
+    [void][IO.Directory]::CreateDirectory($oldPresetDir)
+    try{
+        foreach($name in @('UserPreset.ps1','Test-PresetParser.ps1','Common.ps1','Dependencies.psd1')){
+            Copy-Item -LiteralPath (Join-Path $PSScriptRoot ('fixtures\gui-0.2.0\'+$name)) -Destination (Join-Path $oldPresetDir $name)
+        }
+        . (Join-Path $oldPresetDir 'UserPreset.ps1')
+        $work=New-DDWorkDirectory
+        try{
+            $loader=Expand-DDLoader $work $BepInExZip
+            Invoke-DDInstall $upgrade.Root $oldInstalled $loader $oldRuntimeHash
+            [void](Invoke-DDPresetApply $upgrade.Root (Join-Path $loader 'BepInEx\core') $upgrade.Managed $false)
+        }finally{Remove-Item -LiteralPath $work -Recurse -Force}
+    }finally{Remove-Item -LiteralPath $oldPresetDir -Recurse -Force -ErrorAction SilentlyContinue}
+    if((Get-FileHash -LiteralPath (Join-Path $upgrade.Root 'BepInEx\plugins\DDOptimizer.dll') -Algorithm SHA256).Hash -cne $oldRuntimeHash){throw 'status-local-e2e-old-install'}
+    Invoke-StatusSetup $upgrade '/install-only-e2e' 0 'UPGRADE'
+    if((Get-FileHash -LiteralPath (Join-Path $upgrade.Root 'BepInEx\plugins\DDOptimizer.dll') -Algorithm SHA256).Hash -cne $ExpectedRuntimeHash){throw 'status-local-e2e-new-runtime'}
+    $journal=Get-Content -LiteralPath (Join-Path $upgrade.Root 'DDOptimizer-0.2-install.json') -Raw|ConvertFrom-Json
+    if($journal.PluginSHA256 -cne $ExpectedRuntimeHash){throw 'status-local-e2e-new-journal'}
+    Invoke-StatusSetup $upgrade '/uninstall-only-e2e' 0 'UPGRADE_REMOVE'
+    Assert-CleanProductRemoval $upgrade $upgradeOriginal
+    $recovery=@(Get-ChildItem -LiteralPath $upgrade.Root -Directory -Force -Filter 'DDOptimizer-0.2-upgrade-recovery-*' -ErrorAction SilentlyContinue)
+    if($recovery.Count){throw 'status-local-e2e-upgrade-recovery-residual'}
+    Write-Host 'STATUS_LOCAL_UPGRADE_E2E=PASS'
+} finally {
+    Restore-Env
+    foreach($root in $script:roots){
+        if($root -and (Test-Path -LiteralPath $root)){Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue}
+    }
+}
