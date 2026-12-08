@@ -155,9 +155,9 @@ namespace DDOptimizerSetup
         internal static List<GameInstallation> Find()
         {
             HashSet<string> libraries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            AddSteamRoot(libraries, ReadRegistry(Registry.CurrentUser, @"Software\Valve\Steam", "SteamPath", RegistryView.Registry64));
-            AddSteamRoot(libraries, ReadRegistry(Registry.LocalMachine, @"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath", RegistryView.Registry64));
-            AddSteamRoot(libraries, ReadRegistry(Registry.LocalMachine, @"SOFTWARE\Valve\Steam", "InstallPath", RegistryView.Registry64));
+            AddSteamRoot(libraries, ReadRegistry(RegistryHive.CurrentUser, @"Software\Valve\Steam", "SteamPath", RegistryView.Registry64));
+            AddSteamRoot(libraries, ReadRegistry(RegistryHive.LocalMachine, @"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath", RegistryView.Registry64));
+            AddSteamRoot(libraries, ReadRegistry(RegistryHive.LocalMachine, @"SOFTWARE\Valve\Steam", "InstallPath", RegistryView.Registry64));
 
             List<GameInstallation> found = new List<GameInstallation>();
             foreach (string library in libraries)
