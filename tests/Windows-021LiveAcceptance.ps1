@@ -81,7 +81,7 @@ function Compile-Probe {
     )
     foreach($ref in $references){if(-not(Test-Path -LiteralPath $ref -PathType Leaf)){throw ('live-reference-missing-'+[IO.Path]::GetFileName($ref))}}
     $out=Join-Path $work 'DDStatusLiveProbe.dll'
-    $args=@('/nologo','/noconfig','/nostdlib+','/target:library','/platform:anycpu','/langversion:7.3','/optimize+','/debug-',('/out:'+$out))
+    $args=@('/nologo','/noconfig','/nostdlib+','/target:library','/platform:anycpu','/optimize+','/debug-',('/out:'+$out))
     $args+=@($references|ForEach-Object{'/reference:'+$_})
     $source=Join-Path $PSScriptRoot 'StatusLiveProbe.cs'
     $diag=@(& $csc @args $source 2>&1)
