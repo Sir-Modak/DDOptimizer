@@ -1085,12 +1085,19 @@ jobs:
           $nl=[Environment]::NewLine
           [IO.File]::WriteAllText($cfg,('# upgrade-original'+$nl+'[Custom]'+$nl+'Marker = original'+$nl),[Text.UTF8Encoding]::new($false))
           $originalHash=(Get-FileHash -LiteralPath $cfg -Algorithm SHA256).Hash
-          $oldPreset=Join-Path $env:RUNNER_TEMP ('DDOptimizer-020-UserPreset-'+[guid]::NewGuid().ToString('N')+'.ps1')
+          $oldPresetDir=Join-Path $env:RUNNER_TEMP ('DDOptimizer-020-Preset-'+[guid]::NewGuid().ToString('N'))
+          [void][IO.Directory]::CreateDirectory($oldPresetDir)
+          $oldPreset=Join-Path $oldPresetDir 'UserPreset.ps1'
           $text=Get-Content -LiteralPath '.\installer\payload\UserPreset.ps1' -Raw
-          $text=$text.Replace('0478BD295463532A57AB4D1BD4479BEE2A7B6181824AAFF84D0F5B75443D04BF','00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36')
+          $text=$text.Replace('BDD2E3F676B427D3E10A6D3FBFA1D4A5532A10DE299A0491120137D9CF6203CA','00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36')
           $text=$text.Replace("$script:DDPresetPreviousPlugin='00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36'","$script:DDPresetPreviousPlugin=$null")
           $text=[regex]::Replace($text,'(?m)^\s*StatusOverlay=\[ordered\]@\{Enabled=''true''\}\r?\n','')
           [IO.File]::WriteAllText($oldPreset,$text,[Text.UTF8Encoding]::new($false))
+          Copy-Item -LiteralPath '.\installer\payload\Common.ps1' -Destination (Join-Path $oldPresetDir 'Common.ps1')
+          $parser=Get-Content -LiteralPath '.\installer\payload\Test-PresetParser.ps1' -Raw
+          $parser=$parser.Replace('"0.2.1"','"0.2.0"')
+          $parser=[regex]::Replace($parser,'(?m)^\s*specs = specs\.Concat\(new\[\] \{ new object\[\] \{ "StatusOverlay".*\r?\n','')
+          [IO.File]::WriteAllText((Join-Path $oldPresetDir 'Test-PresetParser.ps1'),$parser,[Text.UTF8Encoding]::new($false))
           . $oldPreset
           $work=New-DDWorkDirectory
           try{
@@ -1121,9 +1128,9 @@ jobs:
           if(Test-Path -LiteralPath $env:DDOPTIMIZER_E2E_LOG){Get-Content -LiteralPath $env:DDOPTIMIZER_E2E_LOG|ForEach-Object{Write-Host ('UPGRADE_RECEIPT='+$_)}}
           if($p.ExitCode -ne 0){throw ('status-upgrade-install-'+$p.ExitCode)}
           $plugin=Join-Path $env:DDOPTIMIZER_E2E_ROOT 'BepInEx\plugins\DDOptimizer.dll'
-          if((Get-FileHash -LiteralPath $plugin -Algorithm SHA256).Hash -cne '0478BD295463532A57AB4D1BD4479BEE2A7B6181824AAFF84D0F5B75443D04BF'){throw 'status-upgrade-new-runtime'}
+          if((Get-FileHash -LiteralPath $plugin -Algorithm SHA256).Hash -cne 'BDD2E3F676B427D3E10A6D3FBFA1D4A5532A10DE299A0491120137D9CF6203CA'){throw 'status-upgrade-new-runtime'}
           $journal=Get-Content -LiteralPath (Join-Path $env:DDOPTIMIZER_E2E_ROOT 'DDOptimizer-0.2-install.json') -Raw|ConvertFrom-Json
-          if($journal.PluginSHA256 -cne '0478BD295463532A57AB4D1BD4479BEE2A7B6181824AAFF84D0F5B75443D04BF'){throw 'status-upgrade-new-journal'}
+          if($journal.PluginSHA256 -cne 'BDD2E3F676B427D3E10A6D3FBFA1D4A5532A10DE299A0491120137D9CF6203CA'){throw 'status-upgrade-new-journal'}
           Write-Host 'STATUS_UPGRADE_INSTALL=PASS'
 
       - name: Uninstall upgraded 0.2.1 and verify original state
