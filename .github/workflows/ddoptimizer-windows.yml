@@ -1125,8 +1125,6 @@ jobs:
     if: github.repository == 'Sir-Modak/DDOptimizer' && github.event_name == 'push' && github.ref == 'refs/heads/release/ddoptimizer-0.2.1-status' && contains(github.event.head_commit.message, '[status-live-authorized]')
     runs-on: [self-hosted, Windows, X64, ddoptimizer]
     timeout-minutes: 10
-    env:
-      DD021_LIVE_OUT: ${{ runner.temp }}\DDOptimizer-0.2.1-Live-Acceptance
     steps:
       - name: Checkout exact authorized live revision
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -1166,6 +1164,7 @@ jobs:
           if((Get-FileHash -LiteralPath $bep -Algorithm SHA256).Hash -cne 'F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7'){throw 'live-bep-hash'}
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD021_LIVE_RUNTIME='+$runtime) -Encoding UTF8
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD021_LIVE_BEP='+$bep) -Encoding UTF8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD021_LIVE_OUT='+(Join-Path $env:RUNNER_TEMP 'DDOptimizer-0.2.1-Live-Acceptance')) -Encoding UTF8
 
       - name: Run authorized 0.2.1 live acceptance
         shell: powershell
@@ -1176,7 +1175,7 @@ jobs:
           & .\tests\Windows-021LiveAcceptance.ps1 -RuntimeDirectory $env:DD021_LIVE_RUNTIME -BepInExZip $env:DD021_LIVE_BEP -OutputDirectory $env:DD021_LIVE_OUT
 
       - name: Upload sanitized live receipt
-        if: always()
+        if: always() && env.DD021_LIVE_OUT != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: DDOptimizer-0.2.1-Live-Acceptance
