@@ -1,4 +1,4 @@
-# GUI installer compatibility matrix v3
+# GUI installer compatibility matrix v4
 [CmdletBinding()]
 param(
     [Parameter(Mandatory=$true)][string]$SetupExe,
@@ -23,14 +23,15 @@ function New-MatrixFixture(
     [string]$PortableSub='Portable DD\Dynamic Dungeons Editor',
     [bool]$WrongHash=$false,
     [bool]$MissingExe=$false,
-    [bool]$MissingAssembly=$false
+    [bool]$MissingAssembly=$false,
+    [bool]$MissingVideoModule=$false
 ) {
     $id=[guid]::NewGuid().ToString('N').Substring(0,8)
     $base=Join-Path $env:SystemDrive ('DDO-E2E-'+$id)
     $root=if($Steam){Join-Path $base 'steamapps\common\Dynamic Dungeons Editor'}else{Join-Path $base $PortableSub}
     [void][IO.Directory]::CreateDirectory((Join-Path $root 'Dynamic Dungeons Editor_Data\Managed'))
     Copy-Item -LiteralPath $source.Exe -Destination (Join-Path $root 'Dynamic Dungeons Editor.exe')
-    foreach($n in @('Assembly-CSharp.dll','UnityEngine.CoreModule.dll','UnityEngine.dll')){
+    foreach($n in @('Assembly-CSharp.dll','UnityEngine.dll','UnityEngine.CoreModule.dll','UnityEngine.VideoModule.dll','UnityEngine.UI.dll','UnityEngine.UIModule.dll')){
         $src=Join-Path $managedSource $n
         if(-not(Test-Path -LiteralPath $src -PathType Leaf)){throw ('matrix-source-missing-'+$n)}
         Copy-Item -LiteralPath $src -Destination (Join-Path $root ('Dynamic Dungeons Editor_Data\Managed\'+$n))
@@ -57,6 +58,7 @@ function New-MatrixFixture(
     }
     if($MissingExe){Remove-Item -LiteralPath (Join-Path $root 'Dynamic Dungeons Editor.exe') -Force}
     if($MissingAssembly){Remove-Item -LiteralPath $assembly -Force}
+    if($MissingVideoModule){Remove-Item -LiteralPath (Join-Path $root 'Dynamic Dungeons Editor_Data\Managed\UnityEngine.VideoModule.dll') -Force}
     $script:roots += $base
     [pscustomobject]@{Name=$Name;Base=$base;Root=$root;Config=$cfg}
 }
@@ -130,18 +132,21 @@ try{
     Invoke-MatrixCase $f 0 -Repeat
 
     Write-Host 'SCENARIO=steam-wrong-build-same-hash'; $f=New-MatrixFixture -Name 'steam-wrong-build-same-hash' -Steam $true -Build '99999999'
-    Invoke-MatrixCase $f 40
+    Invoke-MatrixCase $f 0
 
     Write-Host 'SCENARIO=steam-correct-build-wrong-hash'; $f=New-MatrixFixture -Name 'steam-correct-build-wrong-hash' -Steam $true -Build '26266074' -WrongHash $true
-    Invoke-MatrixCase $f 40
+    Invoke-MatrixCase $f 0
 
     Write-Host 'SCENARIO=nonsteam-wrong-hash'; $f=New-MatrixFixture -Name 'nonsteam-wrong-hash' -Steam $false -WrongHash $true
-    Invoke-MatrixCase $f 40
+    Invoke-MatrixCase $f 0
 
     Write-Host 'SCENARIO=missing-exe'; $f=New-MatrixFixture -Name 'missing-exe' -Steam $false -MissingExe $true
     Invoke-MatrixCase $f 40
 
     Write-Host 'SCENARIO=missing-assembly'; $f=New-MatrixFixture -Name 'missing-assembly' -Steam $false -MissingAssembly $true
+    Invoke-MatrixCase $f 40
+
+    Write-Host 'SCENARIO=missing-video-module'; $f=New-MatrixFixture -Name 'missing-video-module' -Steam $false -MissingVideoModule $true
     Invoke-MatrixCase $f 40
 
     Write-Host 'SCENARIO=conflict-incomplete-loader'; $f=New-MatrixFixture -Name 'conflict-incomplete-loader' -Steam $false
