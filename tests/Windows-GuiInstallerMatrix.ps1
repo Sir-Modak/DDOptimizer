@@ -1,4 +1,4 @@
-# GUI installer compatibility matrix v2
+# GUI installer compatibility matrix v3
 [CmdletBinding()]
 param(
     [Parameter(Mandatory=$true)][string]$SetupExe,
