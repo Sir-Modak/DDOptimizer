@@ -121,7 +121,9 @@ try{
     Write-Host 'SCENARIO=nonsteam-supported'; $f=New-MatrixFixture -Name 'nonsteam-supported' -Steam $false -Build '26266074' -PortableSub 'Portable DD\Dynamic Dungeons Editor'
     Invoke-MatrixCase $f 0
 
-    Write-Host 'SCENARIO=nonsteam-unicode-spaces'; $f=New-MatrixFixture -Name 'nonsteam-unicode-spaces' -Steam $false -Build '26266074' -PortableSub 'Портативная копия DD\Dynamic Dungeons Editor'
+    Write-Host 'SCENARIO=nonsteam-unicode-spaces'
+    $unicodeSub=('Portable '+[char]0x0414+[char]0x0414+' copy\Dynamic Dungeons Editor')
+    $f=New-MatrixFixture -Name 'nonsteam-unicode-spaces' -Steam $false -Build '26266074' -PortableSub $unicodeSub
     Invoke-MatrixCase $f 0
 
     Write-Host 'SCENARIO=repeat-install-nonsteam'; $f=New-MatrixFixture -Name 'repeat-install-nonsteam' -Steam $false
