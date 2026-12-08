@@ -1,5 +1,7 @@
 [CmdletBinding()]
-param([string]$RunDirectory,[string]$PackageDirectory,[switch]$Edit,[switch]$BindingProbe,[switch]$Control,[switch]$ColdOnly,[string]$PreparedAdapter,[switch]$CpuProfile,[string]$PreparedAdapterSHA256,[switch]$VideoProbe)
+param([string]$RunDirectory,[string]$PackageDirectory,[switch]$Edit,[switch]$BindingProbe,[switch]$Control,[switch]$ColdOnly,[string]$PreparedAdapter,[switch]$CpuProfile,[string]$PreparedAdapterSHA256,[switch]$VideoProbe,[ValidateSet('None','A','B')][string]$C4Arm='None')
+$c4=$C4Arm -ne 'None'
+if($c4 -and (-not $VideoProbe -or $PreparedAdapterSHA256 -cne '8FD3EB222671E8C28D5DF21D974A2FAC409D3DBDD847B988AB299241701AF102')){throw 'c4-reference-scope'}
 if($VideoProbe){$CpuProfile=$true}
 if($Control -and -not $BindingProbe){throw 'reference-control-scope'}
 if($ColdOnly -and (-not $BindingProbe -or $Control)){throw 'reference-cold-scope'}
@@ -13,6 +15,7 @@ $ErrorActionPreference='Stop'
 $repo=Split-Path -Parent $PSScriptRoot
 $pluginHash='00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36'
 $adapterHash=$null
+if($c4){$pluginHash='6D49B7711657ED6DD71160088A3B7F740F6F4B56F67C7099B8FF1D09E9BEBEA7'}
 $storyHash='50EDB829929720E67F6016151EBFCDC47F995BC6B7BE0F94645C75161369B702'
 $workloadHash='F0B0A8313DFD01DC29616C842C62F9175E4BC91470334CC28DA6A878A30DEE63'
 [void][IO.Directory]::CreateDirectory($RunDirectory)
@@ -23,6 +26,7 @@ if($Edit){$r.Scope='owned-reference-edit';$r.ExternalImport='not-tested-shared-w
 if($BindingProbe){$r.Scope='preserved-archive-binding';$r.Control=[bool]$Control;$r.ColdOnly=[bool]$ColdOnly;$r.RegisteredDrag='previously-accepted';$r.Transform='previously-accepted'}
 if($CpuProfile){$r.Scope='C1-cpu-attribution';$r.Ablation='not-run';$r.Profile='unchanged-ordinary-0.2.0'}
 if($VideoProbe){$r.Scope='C1.1-video-path';$r.Ablation='conditional-owned-silent-video-only'}
+if($c4){$r.Scope='C4-standard-latency';$r.Arm=$C4Arm}
 $cleanupSafe=$false;$scopeHealthy=$false;$cfgHash=$null;$sourceStory=$null
 function Assert-ReferenceRecoveryClear {
     Assert-DDDirectoryTree $dataRoot
@@ -58,6 +62,7 @@ function Test-OwnedCommand {
 function Read-ReferenceSignals {
     $names=@('startup-end','catalog-start','catalog-ready','scroll-away-1','offscreen-1','scroll-return-1','scroll-away-2','offscreen-2','scroll-return-2','catalog-end','static-ready','static-end','animated-transition-1','animated-verified-1','animated-ready','animated-end','static-transition-1','static-verified-1','animated-transition-2','animated-verified-2','static-transition-2','static-verified-2','recovery-ready','recovery-end','steady-ready','catalog-manifest','catalog-viewport','catalog-focus','catalog-scope','cycle-1','cycle-2','display','settings','focus-gate','smoke-manifest','error','error-stack')
     if($CpuProfile){$names+=@('cpu-catalog-after')}
+    if($c4){$names+=@('c3-scope')}
     $names+=@(foreach($n in @('catalog','static','animated','recovery')){'smoke-render-'+$n;'smoke-view-'+$n;'p4-window-'+$n;'p4-fps-'+$n})
     if($Edit){$names=@('startup-end','error','error-stack','edit-drag','edit-before','edit-after','edit-geometry-initial','edit-story-saved','edit-campaign-saved','edit-archive-sha256','edit-reopened','edit-geometry-reopened','edit-grid-types','edit-grid-initial','edit-grid-reopened','edit-grid-pixels','edit-grid-error','edit-grid-config-error','edit-grid-persistence-error','edit-persisted','edit-ready')}
     if($BindingProbe){$names+=@('probe-mode','probe-cold-binding','probe-warm-binding','probe-cold-error','probe-warm-error','probe-cold-render','probe-warm-render','probe-cold-render-error','probe-warm-render-error','probe-grid-stamp','edit-render-cold','edit-render-warm')}
@@ -119,6 +124,7 @@ try{
     }
     foreach($key in @('General/Enabled','SessionMonitor/Enabled','Thumbnails/ExperimentalReleaseCpuCopy','Thumbnails/ExperimentalReleasePooledDecoder','Thumbnails/ExperimentalDirectAllocation','Catalog/ExperimentalDeferredLayout','Catalog/ExperimentalLazyVideoThumbnails')){if($values[$key] -ne 'true'){throw 'reference-preset-conflict'}}
     if($values['Diagnostics/Enabled'] -ne 'false' -or $values['Performance/MaxFPS'] -ne '0' -or $values['Performance/OverrideVSync'] -ne 'false' -or ($CpuProfile -and $values['Thumbnails/MinimumEdgeToReleaseCpuCopy'] -ne '512')){throw 'reference-preset-conflict'}
+    if($c4 -and $values['Video/ExperimentalAvProStandardLatency'] -cne $(if($C4Arm -eq 'B'){'true'}else{'false'})){throw 'c4-config-flag'}
     $r.Stage='fixed-reference'
     $reference=Read-DDReferencePlan $repo $installation
     $sourceStory=Get-DDReferenceFile (Join-Path $reference.Root 'reference-story') 'reference.ddstory'
@@ -176,6 +182,7 @@ try{
     if($ColdOnly){[IO.File]::Open((Join-Path $arm 'probe-cold-only'),[IO.FileMode]::CreateNew).Dispose()}
     if($CpuProfile){[IO.File]::Open((Join-Path $arm 'cpu-profile'),[IO.FileMode]::CreateNew).Dispose()}
     if($VideoProbe){[IO.File]::Open((Join-Path $arm 'c11-video'),[IO.FileMode]::CreateNew).Dispose()}
+    if($c4){[IO.File]::Open((Join-Path $arm 'c3-standard-latency'),[IO.FileMode]::CreateNew).Dispose()}
     # No benchmark or repeated scene workload in edit mode.
     if(-not $Edit){foreach($name in @('user-preset','smoke','performance')){[IO.File]::Open((Join-Path $arm $name),[IO.FileMode]::CreateNew).Dispose()}}
     $adapter=Get-DDSafePath $root 'BepInEx/plugins/DDScenario.dll'
@@ -257,6 +264,7 @@ try{
             $b=Get-Content -LiteralPath $file -Raw|ConvertFrom-Json
             $r.BenchmarkStatus=$b.Status
             if($b.Status -cne 'complete' -or $b.EditorPid -ne $ownedPid -or $b.PluginSHA256 -cne $pluginHash -or $b.ReferenceSHA256 -cne $storyHash -or $b.WorkloadSHA256 -cne $workloadHash){$r.Issues+=@('c11-sampler-incomplete')}
+            if($c4 -and (-not $b.AblationSkipped -or @($b.Windows.'c11-a1').Count -ne 12 -or $r.Signals['c3-scope'] -cne 'two-fixed-h264-owned-copy')){$r.Issues+=@('c4-window-or-scope')}
             $r.Ablation=if($b.AblationSkipped){'skipped-safety'}else{'five-windows'}
             $required=if($b.AblationSkipped){@('c11-a1')}else{@('c11-a1','c11-b','c11-a2','c11-c','c11-a3')}
             foreach($window in $required){
@@ -376,6 +384,23 @@ try{
             $r.Exited=$observation.Exited;$r.ExitCode=$observation.ExitCode
             $ev=if($ownedPid){Get-DDOwnedMonitor $ownedPid $launch $pluginHash}else{$null}
             $r.Monitor=Test-DDMonitorObservation $ev $true
+            if($c4 -and $observation.Exited -and -not $observation.ForeignObserved -and -not $observation.IdentityUnknown -and -not @(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue).Count){
+                $log=Get-DDSafePath $root 'BepInEx/LogOutput.log'
+                $li=Get-Item -LiteralPath $log -Force
+                if($li.Length -le 1048576 -and $li.LastWriteTimeUtc -ge $launch -and -not($li.Attributes -band [IO.FileAttributes]::ReparsePoint)){
+                    $r.NativeReceipts=@([IO.File]::ReadLines($log)|ForEach-Object{
+                        if($_ -cmatch '^\[Info\s*:\s*DD Optimizer\]\s+(DDOPTAVPRO (?:armed configured=[01]|rejected|teardown-fallback|open asset=[12] original=[01] forwarded=[01] begin=(?:zero|nonzero|exception)))\s*$'){$Matches[1]}
+                    })
+                }
+                $want=if($C4Arm -eq 'B'){'1'}else{'0'}
+                $forward=if($C4Arm -eq 'B'){'0'}else{'1'}
+                $opens=@($r.NativeReceipts|Where-Object {$_ -clike 'DDOPTAVPRO open *'})
+                $r.ForwardingVerified=(@($r.NativeReceipts|Where-Object {$_ -ceq ('DDOPTAVPRO armed configured='+$want)}).Count -eq 1 -and
+                    @($opens|Where-Object {$_ -ceq ('DDOPTAVPRO open asset=1 original=1 forwarded='+$forward+' begin=nonzero')}).Count -ge 1 -and
+                    @($opens|Where-Object {$_ -ceq ('DDOPTAVPRO open asset=2 original=1 forwarded='+$forward+' begin=nonzero')}).Count -ge 1 -and
+                    -not @($opens|Where-Object {$_ -cnotmatch ('^DDOPTAVPRO open asset=[12] original=1 forwarded='+$forward+' begin=nonzero$')}).Count)
+                if(-not $r.ForwardingVerified){$r.Issues+=@('c4-native-forwarding-unverified')}
+            }
             $cleanupSafe=$observation.Exited -and -not $observation.ForeignObserved -and -not $observation.IdentityUnknown
             if(-not $cleanupSafe -or -not $r.CloseAccepted -or $r.ExitCode -ne 0){$r.Issues+=@('normal-close-unverified')}
             # Existing monitor is contextual in edit mode, not a repeated acceptance gate.

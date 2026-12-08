@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$InputFile,[Parameter(Mandatory)][string]$OutputFile,[Parameter(Mandatory)][string]$Core,[Parameter(Mandatory)][string]$Managed,[ValidateSet('User','Diagnostic')][string]$Mode='User')
+param([Parameter(Mandatory)][string]$InputFile,[Parameter(Mandatory)][string]$OutputFile,[Parameter(Mandatory)][string]$Core,[Parameter(Mandatory)][string]$Managed,[ValidateSet('User','Diagnostic')][string]$Mode='User',[ValidateSet('Absent','Off','On')][string]$C4Latency='Absent')
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'Common.ps1')
 . (Join-Path $PSScriptRoot 'UserPreset.ps1')
@@ -14,7 +14,7 @@ using System.Reflection;
 using System.Globalization;
 public static class DDPresetParser
 {
-    public static void Read(string core, string scratch, string input, string output, bool diagnostic, bool monitor)
+    public static void Read(string core, string scratch, string input, string output, bool diagnostic, bool monitor, int latency)
     {
         string stage = "load";
         try
@@ -52,6 +52,7 @@ public static class DDPresetParser
                 new object[] { "Diagnostics", "Enabled", false, "Write structured local benchmark markers.", diagnostic }
             };
             if (monitor) specs = specs.Concat(new[] { new object[] { "SessionMonitor", "Enabled", true, "Record local prerelease load samples every ten seconds; restart to change.", true } }).ToArray();
+            if (latency >= 0) specs = specs.Concat(new[] { new object[] { "Video", "ExperimentalAvProStandardLatency", false, "Experimental AVPro standard latency; verified QA scope only, restart to change.", latency == 1 } }).ToArray();
             foreach (object[] spec in specs)
             {
                 stage = "bind-" + (string)spec[1];
@@ -89,7 +90,7 @@ try {
     $stage='compile-parser'
     Add-Type -TypeDefinition $code -Language CSharp -ErrorAction Stop
     $stage='invoke-parser'
-    [DDPresetParser]::Read($Core,$work,$InputFile,$OutputFile,($Mode -eq 'Diagnostic'),$script:DDPresetMonitor)
+    [DDPresetParser]::Read($Core,$work,$InputFile,$OutputFile,($Mode -eq 'Diagnostic'),$script:DDPresetMonitor, $(if($C4Latency -eq 'Absent'){-1}elseif($C4Latency -eq 'On'){1}else{0}))
     exit 0
 } catch {
     $ex=$_.Exception

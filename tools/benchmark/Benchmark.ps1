@@ -40,6 +40,8 @@ if($CpuAttribution){
     Initialize-DDCpuAttribution
 }
 if($VideoProbe -and (-not $CpuAttribution -or -not(Test-Path -LiteralPath (Join-Path $AutomationDirectory 'c11-video')))){throw 'c11-sampler-scope'}
+$c4=$VideoProbe -and (Test-Path -LiteralPath (Join-Path $AutomationDirectory 'c3-standard-latency'))
+$videoSampleCount=if($c4){12}else{6}
 $videoWindows=[ordered]@{}
 if($VideoProbe){foreach($n in @('c11-a1','c11-b','c11-a2','c11-c','c11-a3')){$videoWindows[$n]=[Collections.Generic.List[object]]::new()}}
 $terminalWindow=if($CpuAttribution){'animated'}else{'recovery'}
@@ -199,12 +201,14 @@ try {
             if($VideoProbe){
                 if(Test-Path -LiteralPath (Join-Path $AutomationDirectory 'error')){throw 'c11-native-scenario'}
                 foreach($window in $videoWindows.Keys){
-                    if($videoWindows[$window].Count -ge 6){continue}
+                    if($videoWindows[$window].Count -ge $videoSampleCount){continue}
+                    if($c4 -and $window -ne 'c11-a1'){continue}
                     $ready=Read-DDTime ($window+'-ready')
                     if($ready -and $utc.AddSeconds(-$interval) -ge $ready -and
                        ([datetime]::Parse($detail.AfterUtc).ToUniversalTime().AddSeconds(-$detail.Seconds)) -ge $ready){
+                        if($c4 -and -not(Test-Path -LiteralPath (Join-Path $AutomationDirectory 'c11-ablation-skipped'))){throw 'c4-unexpected-ablation-guard'}
                         $videoWindows[$window].Add($sample)
-                        if($videoWindows[$window].Count -eq 6){[IO.File]::WriteAllText((Join-Path $AutomationDirectory ($window+'-done')),'')}
+                        if($videoWindows[$window].Count -eq $videoSampleCount){[IO.File]::WriteAllText((Join-Path $AutomationDirectory ($window+'-done')),'')}
                     }
                 }
                 if(Test-Path -LiteralPath (Join-Path $AutomationDirectory 'steady-ready')){$stability='stable';break}
@@ -336,7 +340,7 @@ try {
         $required=if($skipped){@('c11-a1')}else{@('c11-a1','c11-b','c11-a2','c11-c','c11-a3')}
         $windows=[ordered]@{}
         foreach($key in $videoWindows.Keys){$windows[$key]=$videoWindows[$key].ToArray()}
-        $valid=$stability -eq 'stable' -and @($required|Where-Object {$windows[$_].Count -ne 6}).Count -eq 0
+        $valid=$stability -eq 'stable' -and (-not $c4 -or $skipped) -and @($required|Where-Object {$windows[$_].Count -ne $videoSampleCount}).Count -eq 0
         [ordered]@{Schema=1;Status=if($valid){'complete'}else{'incomplete'};AblationSkipped=$skipped;EditorPid=$editorPid;LogicalProcessors=[Environment]::ProcessorCount;
             PluginSHA256=$pluginHash;GameSHA256=$installation.GameHash;ReferenceSHA256=$ReferenceSHA256;WorkloadSHA256=$ReferenceWorkloadSHA256;AdapterSHA256=$ScenarioHash;
             Issues=$issues.ToArray();Windows=$windows}|ConvertTo-Json -Depth 11|Set-Content -LiteralPath (Join-Path $OutputDirectory 'c11-video-samples.json') -Encoding UTF8
