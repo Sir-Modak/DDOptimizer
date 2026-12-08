@@ -157,7 +157,6 @@ Live acceptance: `48125931084 / status_live_acceptance` — `success`
 - config SHA256: `83052803A00C2BF464037E5FEC116E7979F2657E62F496491AE06042B81586CC`;
 - preset transaction SHA256: `1896BDF67E74008A5EA61D5AAC985E8B273B9DE4C9D7C91BB421EFB4868B99CF`.
 Эти два последних hash совпадают с read-only состоянием до финального успешного live-run.
-- независимая post-live read-only проверка: run `48126309891` — `success`; runtime/journal `7ACC...B811`, loader `Pinned`, `OtherExtensions=false`, deployment lock отсутствует, editor process count `0`, acceptance probe отсутствует, config/preset transaction hashes совпадают с исходными.
 
 В ходе live-подготовки адресно исправлены два выявленных продуктовых дефекта:
 - installer/update path теперь поддерживает точный ранее установленный predecessor `7ACC...B811`, не расширяя список неизвестными runtime;
