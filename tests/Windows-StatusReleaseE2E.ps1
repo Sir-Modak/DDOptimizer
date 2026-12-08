@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory=$true)][string]$SetupExe,
     [Parameter(Mandatory=$true)][string]$BepInExZip,
-    [Parameter(Mandatory=$true)][string]$ExpectedRuntimeHash
+    [Parameter(Mandatory=$true)][string]$ExpectedRuntimeHash,
+    [Parameter(Mandatory=$true)][string]$PreviousRuntime
 )
 $ErrorActionPreference='Stop'
 $ExpectedRuntimeHash=$ExpectedRuntimeHash.ToUpperInvariant()
@@ -11,6 +12,8 @@ $bepHash='F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7'
 $gameHash='A3416F140BE5EEF52E235E877E0D95219189B62C1CE3135D4461BD9D8900FE2A'
 if((Get-FileHash -LiteralPath $BepInExZip -Algorithm SHA256).Hash -cne $bepHash){throw 'status-local-e2e-bep-hash'}
 if(-not(Test-Path -LiteralPath $SetupExe -PathType Leaf)){throw 'status-local-e2e-setup-missing'}
+if(-not(Test-Path -LiteralPath $PreviousRuntime -PathType Leaf) -or
+   (Get-FileHash -LiteralPath $PreviousRuntime -Algorithm SHA256).Hash -cne $oldRuntimeHash){throw 'status-local-e2e-accepted-0.2.0-artifact'}
 
 . (Join-Path $PSScriptRoot '..\scripts\Deployment.ps1')
 $source=Find-DDInstallation ''
@@ -96,8 +99,8 @@ try{
     Assert-CleanProductRemoval $clean $cleanHash
     Write-Host 'STATUS_LOCAL_CLEAN_E2E=PASS'
 
-    # 2. Install while supported, then simulate Steam update. Reinstall must be
-    # blocked, but removal and byte-exact config recovery must still work.
+    # 2. Install on the verified baseline, then simulate a DD/Steam update.
+    # Reinstall must remain allowed because BuildID/game hash are diagnostics only.
     $updated=New-StatusFixture 'post-update' $true
     $updatedCfg=(Get-FileHash -LiteralPath $updated.Config -Algorithm SHA256).Hash
     Invoke-StatusSetup $updated '/install-only-e2e' 0 'UPDATE_INSTALL'
@@ -109,20 +112,17 @@ try{
     if($mutatedHash -ceq $gameHash){throw 'status-local-e2e-game-not-mutated'}
     (Get-Content -LiteralPath $updated.Manifest -Raw).Replace('"buildid" "26266074"','"buildid" "99999999"') |
         Set-Content -LiteralPath $updated.Manifest -Encoding ASCII
-    Invoke-StatusSetup $updated '/install-only-e2e' 61 'UPDATE_REINSTALL_BLOCK'
+    Invoke-StatusSetup $updated '/install-only-e2e' 0 'UPDATE_REINSTALL_ALLOWED'
+    if((Get-FileHash -LiteralPath $plugin -Algorithm SHA256).Hash -cne $ExpectedRuntimeHash){throw 'status-local-e2e-update-reinstall-runtime'}
     Invoke-StatusSetup $updated '/uninstall-only-e2e' 0 'UPDATE_REMOVE'
     Assert-CleanProductRemoval $updated $updatedCfg
     if((Get-FileHash -LiteralPath $updated.Assembly -Algorithm SHA256).Hash -cne $mutatedHash){throw 'status-local-e2e-updated-game-changed'}
     if((Get-Content -LiteralPath $updated.Manifest -Raw) -notmatch '"buildid"\s+"99999999"'){throw 'status-local-e2e-updated-manifest-changed'}
     Write-Host 'STATUS_LOCAL_POST_UPDATE_E2E=PASS'
 
-    # 3. Upgrade the actual accepted 0.2.0 bytes copied read-only from the
-    # verified source installation into an isolated fixture.
-    $oldInstalled=Join-Path $source.Root 'BepInEx\plugins\DDOptimizer.dll'
-    if(-not(Test-Path -LiteralPath $oldInstalled -PathType Leaf) -or
-       (Get-FileHash -LiteralPath $oldInstalled -Algorithm SHA256).Hash -cne $oldRuntimeHash){
-        throw 'status-local-e2e-accepted-0.2.0-source-missing'
-    }
+    # 3. Upgrade the exact accepted 0.2.0 runtime from its pinned artifact,
+    # never from whatever happens to be installed in the runner's personal DD.
+    $oldInstalled=$PreviousRuntime
     $upgrade=New-StatusFixture 'upgrade' $false
     $upgradeOriginal=(Get-FileHash -LiteralPath $upgrade.Config -Algorithm SHA256).Hash
     $oldPresetDir=Join-Path $env:RUNNER_TEMP ('DDOptimizer-020-Preset-'+[guid]::NewGuid().ToString('N'))
