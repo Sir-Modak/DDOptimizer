@@ -59,13 +59,12 @@ internal static class CompatibilityGate
         try
         {
             string text = File.ReadAllText(manifest);
-            string appId = Match(text, "appid", @"d+");
-            string build = Match(text, "buildid", @"d+");
-            string folder = Match(text, "installdir", @"[^""
-]+");
+            string appId = Match(text, "appid", @"\d+");
+            string build = Match(text, "buildid", @"\d+");
+            string folder = Match(text, "installdir", @"[^""\r\n]+");
             string candidate = String.IsNullOrEmpty(folder) ? null : Path.GetFullPath(Path.Combine(common.FullName, folder));
             if (appId != "1694430" || candidate == null ||
-                !String.Equals(candidate.TrimEnd('\'), game.FullName.TrimEnd('\'), StringComparison.OrdinalIgnoreCase))
+                !String.Equals(candidate.TrimEnd('\\'), game.FullName.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
                 return RejectSteam("steam-manifest-mismatch", build, "Steam manifest не соответствует этой папке DD.");
             if (!String.Equals(build, SteamBuild, StringComparison.Ordinal))
                 return RejectSteam("steam-build", build, "Steam build " + Safe(build) + " ещё не проверен.");
@@ -95,7 +94,7 @@ internal static class CompatibilityGate
 
     private static string Match(string text, string key, string valuePattern)
     {
-        Match m = Regex.Match(text, @"(?m)^s*""" + Regex.Escape(key) + @"""s*""(" + valuePattern + @")""");
+        Match m = Regex.Match(text, @"(?m)^\s*""" + Regex.Escape(key) + @"""\s*""(" + valuePattern + @")""");
         return m.Success ? m.Groups[1].Value : null;
     }
 
