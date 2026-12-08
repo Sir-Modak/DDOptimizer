@@ -150,6 +150,7 @@ jobs:
              $setup -notmatch [regex]::Escape('new UpdateClient(new HttpsUpdateTransport()).Check') -or
              $setup -notmatch [regex]::Escape('downloadUpdate.Click += BeginUpdateDownload')){throw 'updater-explicit-ui-contract'}
           if($source -match 'ServerCertificateValidationCallback|ServicePointManager\.ServerCertificateValidationCallback'){throw 'updater-cert-bypass'}
+          if($source -match 'InstallerEngine|RegistryIntegration|SteamLocator|DDOptimizer-0\.2-install\.json'){throw 'updater-fetch-layer-mutation-coupling'}
           if($source -notmatch [regex]::Escape('RequiresExplicitRequest') -or
              $source -notmatch [regex]::Escape('internal const string Repository = "Sir-Modak/DDOptimizer"') -or
              $source -notmatch [regex]::Escape('"/releases/latest"')){throw 'updater-source-contract'}
