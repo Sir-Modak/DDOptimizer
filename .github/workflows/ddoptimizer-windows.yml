@@ -764,7 +764,7 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           & .\tests\Windows-GuiInstallerMatrix.ps1 -SetupExe $env:DD_MATRIX_EXE -BepInExZip $env:DD_MATRIX_BEP
-          if($LASTEXITCODE -ne 0){throw ('gui-matrix-exit-'+$LASTEXITCODE)}
+          if(-not $?){throw 'gui-matrix-script-failed'}
           $json=Join-Path $env:RUNNER_TEMP 'DDOptimizer-GUI-Matrix.json'
           if(-not(Test-Path -LiteralPath $json -PathType Leaf)){throw 'gui-matrix-json-missing'}
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_MATRIX_JSON='+$json) -Encoding UTF8
