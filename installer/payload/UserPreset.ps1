@@ -133,9 +133,14 @@ function Assert-DDPresetClosed([string]$Root) {
     $qaRoot=$env:DDOPTIMIZER_E2E_ROOT
     if ($qaRoot) {
         try {
-            $actual=[IO.Path]::GetFullPath($Root).TrimEnd('\')
-            $expected=[IO.Path]::GetFullPath($qaRoot).TrimEnd('\')
-            if ($actual -ceq $expected -and $actual -cmatch '^C:\\DDO-E2E-[a-f0-9]{8}\\steamapps\\common\\Dynamic Dungeons Editor
+            $actual=[IO.Path]::GetFullPath($Root).TrimEnd([char]92)
+            $expected=[IO.Path]::GetFullPath($qaRoot).TrimEnd([char]92)
+            $pattern='^C:\\DDO-E2E-[a-f0-9]{8}\\steamapps\\common\\Dynamic Dungeons Editor$'
+            if ($actual -ceq $expected -and $actual -cmatch $pattern) { return }
+        } catch { }
+    }
+    throw 'preset-editor-active'
+}
 function Set-DDPresetExact([string]$Root,$Txn,[string]$Expected,[byte[]]$Bytes,[bool]$Delete) {
     $path=Get-DDSafePath $Root $script:DDPresetRelative
     Assert-DDPresetClosed $Root
