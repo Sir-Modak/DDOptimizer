@@ -41,7 +41,9 @@ if($CpuAttribution){
 }
 if($VideoProbe -and (-not $CpuAttribution -or -not(Test-Path -LiteralPath (Join-Path $AutomationDirectory 'c11-video')))){throw 'c11-sampler-scope'}
 $c4=$VideoProbe -and (Test-Path -LiteralPath (Join-Path $AutomationDirectory 'c3-standard-latency'))
-$videoSampleCount=if($c4){12}else{6}
+$c6=$VideoProbe -and (Test-Path -LiteralPath (Join-Path $AutomationDirectory 'c6-mask'))
+$c6Confirm=$c6 -and (Test-Path -LiteralPath (Join-Path $AutomationDirectory 'c6-confirm'))
+$videoSampleCount=if($c4 -or $c6Confirm){12}else{6}
 $videoWindows=[ordered]@{}
 if($VideoProbe){foreach($n in @('c11-a1','c11-b','c11-a2','c11-c','c11-a3')){$videoWindows[$n]=[Collections.Generic.List[object]]::new()}}
 $terminalWindow=if($CpuAttribution){'animated'}else{'recovery'}
@@ -202,11 +204,11 @@ try {
                 if(Test-Path -LiteralPath (Join-Path $AutomationDirectory 'error')){throw 'c11-native-scenario'}
                 foreach($window in $videoWindows.Keys){
                     if($videoWindows[$window].Count -ge $videoSampleCount){continue}
-                    if($c4 -and $window -ne 'c11-a1'){continue}
+                    if(($c4 -or $c6) -and $window -ne 'c11-a1'){continue}
                     $ready=Read-DDTime ($window+'-ready')
                     if($ready -and $utc.AddSeconds(-$interval) -ge $ready -and
                        ([datetime]::Parse($detail.AfterUtc).ToUniversalTime().AddSeconds(-$detail.Seconds)) -ge $ready){
-                        if($c4 -and -not(Test-Path -LiteralPath (Join-Path $AutomationDirectory 'c11-ablation-skipped'))){throw 'c4-unexpected-ablation-guard'}
+                        if(($c4 -or $c6) -and -not(Test-Path -LiteralPath (Join-Path $AutomationDirectory 'c11-ablation-skipped'))){throw 'factorial-unexpected-ablation-guard'}
                         $videoWindows[$window].Add($sample)
                         if($videoWindows[$window].Count -eq $videoSampleCount){[IO.File]::WriteAllText((Join-Path $AutomationDirectory ($window+'-done')),'')}
                     }

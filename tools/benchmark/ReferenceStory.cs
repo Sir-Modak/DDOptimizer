@@ -744,6 +744,24 @@ internal sealed partial class EditorScenario
             Write("c11-counter-values",string.Join("\n",counters.Select((r,i)=>names[i]+" | "+r.UnitType+" | "+r.Count+" | "+(r.Count>0?r.LastValue.ToString(CultureInfo.InvariantCulture):"unavailable"))));
         }finally{foreach(var r in counters)r.Dispose();}
     }
+    private void VerifyC6Native(Prop[] av,string stageName)
+    {
+        string mask=File.ReadAllText(Path.Combine(root,"c6-mask"));
+        var lines=File.ReadAllLines(Path.Combine(root,"c6-native"));
+        var expected=new List<string>();
+        foreach(int asset in new[]{1,2}){
+            expected.Add("DDOPTAVPRO open asset="+asset+" original=1 forwarded="+(mask[0]=='1'?"0":"1")+" begin=nonzero");
+            expected.Add("DDOPTAVPRO hap asset="+asset+" original=1 forwarded="+(mask[2]=='1'?"0":"1"));
+        }
+        if(!expected.All(x=>lines.Contains(x))||lines.Any(x=>x.StartsWith("DDOPTAVPRO open ",StringComparison.Ordinal)||x.StartsWith("DDOPTAVPRO hap ",StringComparison.Ordinal)?!expected.Contains(x):x!="DDOPTAVPRO armed configured="+(mask[0]=='1'?"1":"0")))
+            throw new InvalidOperationException("c6-forwarding");
+        if(av.Any(p=>{
+            var info=CpuMember(C11Player(p),"Info");
+            return C11Text(C11Call(info,"GetPlayerDescription"))!="MF-MediaEngine-Hardware"||
+                !(C11Call(info,"IsPlaybackStalled") is bool b)||b;
+        }))throw new InvalidOperationException("c6-avpro-stall-or-backend");
+        Write(stageName,"verified-"+mask);
+    }
     private IEnumerable C11VideoProbe(SaveFileStorage storage)
     {
         if(!OwnsCampaign(storage))throw new InvalidOperationException("c11-foreign");
@@ -754,13 +772,14 @@ internal sealed partial class EditorScenario
         if(props.Length!=11||unity.Length!=6||av.Length!=2||videos.Select(C11Player).Distinct().Count()!=8||
            videos.Any(p=>!C11Playing(p)))throw new InvalidOperationException("c11-eight-players");
         string flags=C11SavedFlags(videos);
-        bool safe=flags.IndexOf("unavailable",StringComparison.Ordinal)<0&&videos.All(C11AudioAbsent);
+        bool c6=File.Exists(Path.Combine(root,"c6-mask"));
+        bool safe=!c6&&flags.IndexOf("unavailable",StringComparison.Ordinal)<0&&videos.All(C11AudioAbsent);
         Write("c11-main-tid",GetCurrentThreadId().ToString(CultureInfo.InvariantCulture));
         Write("c11-topology-initial",C11Topology());
         Write("c11-players",C11PlayerStats(videos,true));
         Write("c11-flags-initial",flags);
-        foreach(var frame in C11Counters())yield return frame;
-        if(!safe)Write("c11-ablation-skipped","audio-or-serialized-state-unverified");
+        if(!c6)foreach(var frame in C11Counters())yield return frame;
+        if(!safe)Write("c11-ablation-skipped",c6?"c6-no-ablation":"audio-or-serialized-state-unverified");
         string[] windows=safe?new[]{"c11-a1","c11-b","c11-a2","c11-c","c11-a3"}:new[]{"c11-a1"};
         try{
             foreach(string window in windows){
@@ -771,6 +790,7 @@ internal sealed partial class EditorScenario
                 double until=Time.realtimeSinceStartupAsDouble+8.0;
                 while(Time.realtimeSinceStartupAsDouble<until)yield return null;
                 if(!OwnsCampaign(storage)||C11SavedFlags(videos)!=flags)throw new InvalidOperationException("c11-saved-flags");
+                if(c6)VerifyC6Native(av,"c6-gate-before");
                 Write(window+"-before",C11PlayerStats(videos,false));
                 Write(window+"-topology-before",C11Topology());
                 using(var watch=p4Watch=new ReferenceWindowWatch(this,window,stopped)){
@@ -779,6 +799,7 @@ internal sealed partial class EditorScenario
                     watch.Complete();
                     Step(window+"-end");
                 }
+                if(c6)VerifyC6Native(av,"c6-gate-after");
                 Write(window+"-after",C11PlayerStats(videos,false));
                 Write(window+"-topology-after",C11Topology());
             }
@@ -1161,14 +1182,29 @@ internal sealed partial class EditorScenario
     private MethodInfo c3Disarm;
     private void ArmC3Latency(SaveFileStorage storage,ReferenceAsset[] entries)
     {
-        if(!File.Exists(Path.Combine(root,"c3-standard-latency")))return;
+        bool c6=File.Exists(Path.Combine(root,"c6-mask"));
+        if(!c6&&!File.Exists(Path.Combine(root,"c3-standard-latency")))return;
+        if(c6&&File.Exists(Path.Combine(root,"c3-standard-latency")))throw new InvalidOperationException("c6-marker-conflict");
         if(storage.IsSaveFileOpen||HashFile(CampaignPath)!="50EDB829929720E67F6016151EBFCDC47F995BC6B7BE0F94645C75161369B702")
             throw new InvalidOperationException("c3-owned-reference");
         var chosen=new[]{entries.Single(x=>x.Id=="background"),entries.Single(x=>x.Id=="weather")};
         var stamp=chosen.Select(x=>{var f=new FileInfo(x.Path);return new{f.Length,f.LastWriteTimeUtc};}).ToArray();
         if(chosen.Any(x=>HashFile(x.Path)!=x.SHA256))throw new InvalidOperationException("c3-asset-identity");
         var optimizer=AppDomain.CurrentDomain.GetAssemblies().Single(x=>x.GetName().Name=="DDOptimizer");
-        var type=optimizer.GetType("AvProStandardLatency",true);
+        Type type;
+#if DD_C6_QA
+        if(c6){
+            string mask=File.ReadAllText(Path.Combine(root,"c6-mask"));
+            if(mask!="0000"&&mask!="1000"&&mask!="0010"&&mask!="1010")throw new InvalidOperationException("c6-mask");
+            type=typeof(C6VideoFactors);
+            C6VideoFactors.Configure(typeof(PropVideo).Assembly,mask[0]=='1',m=>File.AppendAllText(Path.Combine(root,"c6-native"),m+"\n"));
+            C6VideoFactors.ConfigureQaHap(mask[2]=='1');
+        }else
+#endif
+        {
+            if(c6)throw new InvalidOperationException("c6-adapter-required");
+            type=optimizer.GetType("AvProStandardLatency",true);
+        }
         var arm=type.GetMethod("ArmQaScope",BindingFlags.Static|BindingFlags.NonPublic);
         c3Disarm=type.GetMethod("Disarm",BindingFlags.Static|BindingFlags.NonPublic);
         Func<object,string,int> eligible=(owner,path)=>{
@@ -1183,7 +1219,7 @@ internal sealed partial class EditorScenario
         };
         if(arm==null||c3Disarm==null||!(bool)arm.Invoke(null,new object[]{eligible}))
             throw new InvalidOperationException("c3-arm-rejected");
-        Write("c3-scope","two-fixed-h264-owned-copy");
+        Write(c6?"c6-scope":"c3-scope","two-fixed-h264-owned-copy");
     }
     private void DisarmC3Latency()
     {

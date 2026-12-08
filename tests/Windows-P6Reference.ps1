@@ -1,6 +1,8 @@
 [CmdletBinding()]
-param([string]$RunDirectory,[string]$PackageDirectory,[switch]$Edit,[switch]$BindingProbe,[switch]$Control,[switch]$ColdOnly,[string]$PreparedAdapter,[switch]$CpuProfile,[string]$PreparedAdapterSHA256,[switch]$VideoProbe,[ValidateSet('None','A','B')][string]$C4Arm='None')
+param([string]$RunDirectory,[string]$PackageDirectory,[switch]$Edit,[switch]$BindingProbe,[switch]$Control,[switch]$ColdOnly,[string]$PreparedAdapter,[switch]$CpuProfile,[string]$PreparedAdapterSHA256,[switch]$VideoProbe,[ValidateSet('None','A','B')][string]$C4Arm='None',[ValidateSet('None','0000','1000','0010','1010')][string]$C6Mask='None',[switch]$C6Confirm)
 $c4=$C4Arm -ne 'None'
+$c6=$C6Mask -ne 'None'
+if(($c6 -and ($c4 -or -not $VideoProbe)) -or ($C6Confirm -and -not $c6)){throw 'c6-reference-scope'}
 if($c4 -and (-not $VideoProbe -or $PreparedAdapterSHA256 -cne '8FD3EB222671E8C28D5DF21D974A2FAC409D3DBDD847B988AB299241701AF102')){throw 'c4-reference-scope'}
 if($VideoProbe){$CpuProfile=$true}
 if($Control -and -not $BindingProbe){throw 'reference-control-scope'}
@@ -27,6 +29,7 @@ if($BindingProbe){$r.Scope='preserved-archive-binding';$r.Control=[bool]$Control
 if($CpuProfile){$r.Scope='C1-cpu-attribution';$r.Ablation='not-run';$r.Profile='unchanged-ordinary-0.2.0'}
 if($VideoProbe){$r.Scope='C1.1-video-path';$r.Ablation='conditional-owned-silent-video-only'}
 if($c4){$r.Scope='C4-standard-latency';$r.Arm=$C4Arm}
+if($c6){$r.Scope='C6-owned-factorial';$r.Mask=$C6Mask;$r.Confirm=[bool]$C6Confirm}
 $cleanupSafe=$false;$scopeHealthy=$false;$cfgHash=$null;$sourceStory=$null
 function Assert-ReferenceRecoveryClear {
     Assert-DDDirectoryTree $dataRoot
@@ -63,6 +66,7 @@ function Read-ReferenceSignals {
     $names=@('startup-end','catalog-start','catalog-ready','scroll-away-1','offscreen-1','scroll-return-1','scroll-away-2','offscreen-2','scroll-return-2','catalog-end','static-ready','static-end','animated-transition-1','animated-verified-1','animated-ready','animated-end','static-transition-1','static-verified-1','animated-transition-2','animated-verified-2','static-transition-2','static-verified-2','recovery-ready','recovery-end','steady-ready','catalog-manifest','catalog-viewport','catalog-focus','catalog-scope','cycle-1','cycle-2','display','settings','focus-gate','smoke-manifest','error','error-stack')
     if($CpuProfile){$names+=@('cpu-catalog-after')}
     if($c4){$names+=@('c3-scope')}
+    if($c6){$names+=@('c6-scope','c6-gate-before','c6-gate-after')}
     $names+=@(foreach($n in @('catalog','static','animated','recovery')){'smoke-render-'+$n;'smoke-view-'+$n;'p4-window-'+$n;'p4-fps-'+$n})
     if($Edit){$names=@('startup-end','error','error-stack','edit-drag','edit-before','edit-after','edit-geometry-initial','edit-story-saved','edit-campaign-saved','edit-archive-sha256','edit-reopened','edit-geometry-reopened','edit-grid-types','edit-grid-initial','edit-grid-reopened','edit-grid-pixels','edit-grid-error','edit-grid-config-error','edit-grid-persistence-error','edit-persisted','edit-ready')}
     if($BindingProbe){$names+=@('probe-mode','probe-cold-binding','probe-warm-binding','probe-cold-error','probe-warm-error','probe-cold-render','probe-warm-render','probe-cold-render-error','probe-warm-render-error','probe-grid-stamp','edit-render-cold','edit-render-warm')}
@@ -183,6 +187,7 @@ try{
     if($CpuProfile){[IO.File]::Open((Join-Path $arm 'cpu-profile'),[IO.FileMode]::CreateNew).Dispose()}
     if($VideoProbe){[IO.File]::Open((Join-Path $arm 'c11-video'),[IO.FileMode]::CreateNew).Dispose()}
     if($c4){[IO.File]::Open((Join-Path $arm 'c3-standard-latency'),[IO.FileMode]::CreateNew).Dispose()}
+    if($c6){[IO.File]::WriteAllText((Join-Path $arm 'c6-mask'),$C6Mask);if($C6Confirm){[IO.File]::Open((Join-Path $arm 'c6-confirm'),[IO.FileMode]::CreateNew).Dispose()}}
     # No benchmark or repeated scene workload in edit mode.
     if(-not $Edit){foreach($name in @('user-preset','smoke','performance')){[IO.File]::Open((Join-Path $arm $name),[IO.FileMode]::CreateNew).Dispose()}}
     $adapter=Get-DDSafePath $root 'BepInEx/plugins/DDScenario.dll'
@@ -265,6 +270,10 @@ try{
             $r.BenchmarkStatus=$b.Status
             if($b.Status -cne 'complete' -or $b.EditorPid -ne $ownedPid -or $b.PluginSHA256 -cne $pluginHash -or $b.ReferenceSHA256 -cne $storyHash -or $b.WorkloadSHA256 -cne $workloadHash){$r.Issues+=@('c11-sampler-incomplete')}
             if($c4 -and (-not $b.AblationSkipped -or @($b.Windows.'c11-a1').Count -ne 12 -or $r.Signals['c3-scope'] -cne 'two-fixed-h264-owned-copy')){$r.Issues+=@('c4-window-or-scope')}
+            if($c6){
+                $r.ForwardingVerified=$r.Signals['c6-scope'] -ceq 'two-fixed-h264-owned-copy' -and $r.Signals['c6-gate-before'] -ceq ('verified-'+$C6Mask) -and $r.Signals['c6-gate-after'] -ceq ('verified-'+$C6Mask)
+                if(-not $r.ForwardingVerified -or -not $b.AblationSkipped -or @($b.Windows.'c11-a1').Count -ne $(if($C6Confirm){12}else{6})){$r.Issues+=@('c6-functional-or-window')}
+            }
             $r.Ablation=if($b.AblationSkipped){'skipped-safety'}else{'five-windows'}
             $required=if($b.AblationSkipped){@('c11-a1')}else{@('c11-a1','c11-b','c11-a2','c11-c','c11-a3')}
             foreach($window in $required){
@@ -344,6 +353,7 @@ try{
         # Only bounded, fixed-format adapter aggregates; no raw Unity log.
         $r.CpuSignals=[ordered]@{}
         $names=@('cpu-main-tid','cpu-video-before','cpu-video-after')
+        if($c6){$names+=@('c6-native')}
         if($VideoProbe){
             $names+=@('c11-main-tid','c11-topology-initial','c11-players','c11-flags-initial','c11-flags-final','c11-counter-available','c11-counter-values','c11-restored','c11-ablation-skipped')
             foreach($n in @('c11-a1','c11-b','c11-a2','c11-c','c11-a3')){

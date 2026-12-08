@@ -8,9 +8,11 @@ param(
     [string]$ExtractSdkTo,
     [string]$ScenarioOutput,
     [switch]$ScenarioOnly,
-    [switch]$C3Candidate
+    [switch]$C3Candidate,
+    [switch]$C6Scenario
 )
 $ErrorActionPreference = 'Stop'
+if($C6Scenario -and (-not $ScenarioOnly -or $C3Candidate)){throw 'c6-scenario-only'}
 if ($ScenarioOnly -and (-not $ScenarioOutput -or $VerifyReproducible)) { throw 'scenario-only-output-required' }
 . (Join-Path $PSScriptRoot 'Common.ps1')
 $installation = Find-DDInstallation $GameRoot
@@ -70,8 +72,16 @@ try {
     }
     if ($ScenarioOutput) {
         $scenario = @('EditorScenario.cs','ReferenceStory.cs','ExternalImport.cs','Residual.cs') | ForEach-Object { Join-Path $PSScriptRoot ('../tools/benchmark/' + $_) }
+        $scenarioOptions=@($options)
+        if($C6Scenario){
+            . (Join-Path $PSScriptRoot 'C3-Bindings.ps1')
+            $pinSource=Join-Path $work 'AvProLatencyPins.cs'
+            $c6Pins=New-DDC3Pins $installation $loader $pinSource
+            $scenario+=@((Join-Path $PSScriptRoot '../tools/benchmark/C6VideoFactors.cs'),$pinSource)
+            $scenarioOptions+='/define:DD_C6_QA'
+        }
         $scenarioHashes = @($scenario | ForEach-Object { Get-DDHash $_ })
-        $diagnostics = @(& $dotnet $compiler @options "/reference:$($installation.Assembly)" "/out:$ScenarioOutput" @scenario 2>&1)
+        $diagnostics = @(& $dotnet $compiler @scenarioOptions "/reference:$($installation.Assembly)" "/out:$ScenarioOutput" @scenario 2>&1)
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $ScenarioOutput -PathType Leaf)) {
             $codes = @([regex]::Matches(($diagnostics -join "`n"), '\bCS\d{4}\b') | ForEach-Object Value | Select-Object -Unique)
             throw ('Compilation failed. Compiler diagnostics: ' + ($codes -join ', '))
@@ -81,6 +91,7 @@ try {
         for ($i=0; $i -lt $scenario.Count; $i++) { if ((Get-DDHash $scenario[$i]) -cne $scenarioHashes[$i]) { throw 'scenario-input-changed' } }
         foreach ($ref in $refs) { if ((Get-DDHash $ref) -cne $referenceHashes[[IO.Path]::GetFileName($ref)]) { throw 'scenario-reference-changed' } }
         if ((Get-DDHash $installation.Assembly) -cne $installation.GameHash) { throw 'scenario-game-changed' }
+        if($C6Scenario -and ((Get-DDHash $c6Pins.NativeFile) -cne $c6Pins.Pins.NativeSHA256 -or (Get-DDHash $c6Pins.AVProFile) -cne $c6Pins.Pins.AVProSHA256)){throw 'c6-native-input-changed'}
         return
     }
     if ($buildHashes[0] -ne $buildHashes[-1]) { throw 'Deterministic rebuild produced different bytes.' }
