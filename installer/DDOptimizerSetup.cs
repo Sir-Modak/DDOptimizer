@@ -26,7 +26,7 @@ namespace DDOptimizerSetup
         internal const string AppId = "1694430";
         internal const string BuildId = "26266074";
         internal const string GameHash = "A3416F140BE5EEF52E235E877E0D95219189B62C1CE3135D4461BD9D8900FE2A";
-        internal const string PluginHash = "7ACC140845D4C52BA750E5ADFAA8A1590445780D175A4086D29CE5219A75B811";
+        internal const string PluginHash = "B042F4A721003E0B42521E1D93576FDAB85B02B1A195C99D2B03457F1ABC4289";
         internal const string PreviousPluginHash = "00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36";
         internal const string BepInExName = "BepInEx_win_x64_5.4.23.4.zip";
         internal const string BepInExHash = "F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7";
