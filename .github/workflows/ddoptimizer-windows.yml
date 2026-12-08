@@ -1170,49 +1170,30 @@ jobs:
           repository: Sir-Modak/DDOptimizer
           run-id: 48105507299
 
-      - name: Download exact accepted 0.2.0 rollback source
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: DDOptimizer-0.2.0-release-candidate
-          path: ${{ runner.temp }}\DDOptimizer-0.2.0-Live-Accepted
-          github-token: ${{ github.token }}
-          repository: Sir-Modak/DDOptimizer
-          run-id: 47949165132
-
-      - name: Verify exact accepted artifacts
+      - name: Verify exact runtime and pinned loader payload
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
           $runtime=Join-Path $env:RUNNER_TEMP 'DDOptimizer-0.2.1-Live-Runtime'
           $installer=Join-Path $env:RUNNER_TEMP 'DDOptimizer-0.2.1-Live-Installer'
-          $accepted=Join-Path $env:RUNNER_TEMP 'DDOptimizer-0.2.0-Live-Accepted'
           $dll=Join-Path $runtime 'DDOptimizer.dll'
           $build=Join-Path $runtime 'build.json'
           $bep=Join-Path $installer 'BepInEx_win_x64_5.4.23.4.zip'
-          $oldZip=Join-Path $accepted 'DDOptimizer-0.2.0.zip'
-          if(-not(Test-Path -LiteralPath $oldZip -PathType Leaf) -or
-             (Get-FileHash -LiteralPath $oldZip -Algorithm SHA256).Hash -cne '9B6E94C732A198F838520F0139C7FD2533BE2757725E041F31371BEACC69585C'){throw 'live-stable-package'}
-          $oldPayload=Join-Path $env:RUNNER_TEMP 'DDOptimizer-0.2.0-Live-Payload'
-          if(Test-Path -LiteralPath $oldPayload){Remove-Item -LiteralPath $oldPayload -Recurse -Force}
-          Expand-Archive -LiteralPath $oldZip -DestinationPath $oldPayload
-          $oldDll=Join-Path $oldPayload 'build\DDOptimizer.dll'
-          if((Get-FileHash -LiteralPath $oldDll -Algorithm SHA256).Hash -cne '00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36'){throw 'live-stable-runtime'}
           if((Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash -cne 'B042F4A721003E0B42521E1D93576FDAB85B02B1A195C99D2B03457F1ABC4289'){throw 'live-runtime-hash'}
           if((Get-FileHash -LiteralPath $bep -Algorithm SHA256).Hash -cne 'F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7'){throw 'live-bep-hash'}
           $meta=Get-Content -LiteralPath $build -Raw|ConvertFrom-Json
           if($meta.PluginSHA256 -cne 'B042F4A721003E0B42521E1D93576FDAB85B02B1A195C99D2B03457F1ABC4289' -or $meta.Version -cne '0.2.1'){throw 'live-runtime-metadata'}
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD021_LIVE_RUNTIME='+$runtime) -Encoding UTF8
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD021_LIVE_BEP='+$bep) -Encoding UTF8
-          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD021_LIVE_PREVIOUS='+$oldDll) -Encoding UTF8
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD021_LIVE_OUT='+(Join-Path $env:RUNNER_TEMP 'DDOptimizer-0.2.1-Live-Acceptance')) -Encoding UTF8
 
-      - name: Run authorized 0.2.1 live acceptance
+      - name: Run authorized original-0.2.1 to final-0.2.1 live acceptance
         shell: powershell
         env:
           DD_STATUS_LIVE_AUTH: '1'
         run: |
           $ErrorActionPreference='Stop'
-          & .\tests\Windows-021LiveAcceptance.ps1 -RuntimeDirectory $env:DD021_LIVE_RUNTIME -BepInExZip $env:DD021_LIVE_BEP -PreviousRuntime $env:DD021_LIVE_PREVIOUS -OutputDirectory $env:DD021_LIVE_OUT
+          & .\tests\Windows-021LiveAcceptance.ps1 -RuntimeDirectory $env:DD021_LIVE_RUNTIME -BepInExZip $env:DD021_LIVE_BEP -OutputDirectory $env:DD021_LIVE_OUT
 
       - name: Upload sanitized live receipt
         if: always() && env.DD021_LIVE_OUT != ''
