@@ -36,6 +36,31 @@ function Restore-Env {
         else{Set-Item -Path ('Env:'+$key) -Value $oldEnv[$key]}
     }
 }
+function Get-RegistrationFingerprint {
+    $parts=[Collections.Generic.List[string]]::new()
+    $key=$null
+    try{
+        $key=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Uninstall\DDOptimizer',$false)
+        if($key){
+            [void]$parts.Add('key=present')
+            foreach($name in @($key.GetValueNames()|Sort-Object)){
+                $kind=[int]$key.GetValueKind($name)
+                $value=$key.GetValue($name,$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+                $encoded=if($value -is [byte[]]){[Convert]::ToBase64String($value)}
+                    elseif($value -is [string[]]){[string]::Join([char]31,$value)}
+                    else{[string]$value}
+                [void]$parts.Add(($kind.ToString()+'|'+$name+'|'+$encoded))
+            }
+        }else{[void]$parts.Add('key=absent')}
+    }finally{if($key){$key.Dispose()}}
+    $manager=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'DDOptimizer\DDOptimizer-Manager.exe'
+    if(Test-Path -LiteralPath $manager -PathType Leaf){
+        [void]$parts.Add('manager='+((Get-FileHash -LiteralPath $manager -Algorithm SHA256).Hash))
+    }else{[void]$parts.Add('manager=absent')}
+    $parts -join [Environment]::NewLine
+}
+$registrationBefore=Get-RegistrationFingerprint
+
 function New-StatusFixture([string]$Name,[bool]$Steam=$false){
     $base=Join-Path $env:SystemDrive ('DDO-E2E-'+[guid]::NewGuid().ToString('N').Substring(0,8))
     $root=if($Steam){Join-Path $base 'steamapps\common\Dynamic Dungeons Editor'}else{Join-Path $base ($Name+'\Dynamic Dungeons Editor')}
@@ -191,3 +216,5 @@ try{
         if($root -and (Test-Path -LiteralPath $root)){Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue}
     }
 }
+if((Get-RegistrationFingerprint) -cne $registrationBefore){throw 'status-local-e2e-registration-side-effect'}
+Write-Host 'STATUS_LOCAL_REGISTRATION_ISOLATION=PASS'
