@@ -62,28 +62,39 @@ Job: `147616026167 / status_release`
    - проверены фактические DD/Unity metadata, исходные IL boundaries и Harmony/transpiler bindings;
    - в логах: `Verified all lazy reflection bindings and the normalized Harmony instruction guards without a Unity player.`
 
-8. **Все пять оптимизаций фактически активны в работающем DD — NOT TESTED.**
-   - Workflow не запускал Dynamic Dungeons Editor.
-   - Fixture/metadata proof не заменяет runtime proof по действующему ТЗ.
+8. **Все пять оптимизаций фактически активны в работающем DD — PASS (live acceptance).**
+   - live run: `48125931084 / status_live_acceptance`, conclusion `success`;
+   - exact runtime: `B042F4A721003E0B42521E1D93576FDAB85B02B1A195C99D2B03457F1ABC4289`;
+   - receipt: `Features = "1 1 1 1 1"`;
+   - update выполнен точным автономным Setup, `SetupExitCode = 0`.
 
 9. **Изоляция несовместимой точки/минимальной группы — PASS на targeted model/unit fixture.**
    - `PASS thumbnail minimal-group fallback policy`.
    - Реальная несовместимая сторонняя сборка DD не запускалась.
 
-10. **Status lifecycle `menu -> editor -> playback/secondary -> menu` — NOT TESTED фактическим запуском DD.**
-    - unit fixture: `PASS main-menu lifecycle fail-closed policy`;
-    - metadata binding реального `DynamicDungeons.MainMenu.CampaignLoader` проверен;
-    - фактический UI переход в живом DD не выполнялся.
+10. **Status lifecycle `menu -> editor -> player output -> menu` — PASS фактическим запуском DD.**
+    - main menu до перехода: `true=4 false=0 eligible=2 rendered=2 active=1`;
+    - editor: `true=0 false=696 eligible=0 rendered=0 active=0`;
+    - player output: `true=0 false=996 eligible=0 rendered=0 active=0 shown=1 displays=1`;
+    - возврат в menu: `true=4 false=2 eligible=2 rendered=2 active=1`;
+    - player output считался открытым только после подтверждения штатного `MultiWindow.ProjectWindow()` и реального top-level окна `Dynamic Dungeon Player` того же PID.
 
-11. **Unsupported/Partial/Error не протекают в остальные экраны — NOT TESTED фактическим запуском DD.**
-    - код fail-closed/menu-only и unit fixture проверены;
-    - live UI proof отсутствует.
+11. **Badge не протекает из main menu в editor/player output — PASS фактическим запуском DD.**
+    - в editor и player output `true=0`, `eligible=0`, `rendered=0`, `active=0`;
+    - после возврата в menu badge снова подтверждён как `active=1`;
+    - отдельные состояния Unsupported/Partial/Error не форсировались в живом DD; их fail-closed поведение остаётся покрыто unit/policy fixtures.
 
-12. **Uninstall/rollback ownership — PASS в isolated E2E.**
+12. **Uninstall/rollback ownership — PASS в isolated E2E и live rollback.**
     - clean install/uninstall: `STATUS_LOCAL_CLEAN_E2E=PASS`;
     - post-DD-update reinstall/remove: `STATUS_LOCAL_POST_UPDATE_E2E=PASS`;
     - upgrade accepted 0.2.0 -> 0.2.1 -> remove/restore:
       `STATUS_LOCAL_UPGRADE_E2E=PASS`;
+    - exact predecessor `7ACC140845D4C52BA750E5ADFAA8A1590445780D175A4086D29CE5219A75B811` -> финальный 0.2.1:
+      `STATUS_LOCAL_UPGRADE_021_PREDECESSOR_E2E=PASS`;
+    - installer E2E не меняет реальную Windows registration/manager:
+      `STATUS_LOCAL_REGISTRATION_ISOLATION=PASS`;
+    - live acceptance после полного доказательства вернул личную установку к исходному `7ACC...B811`:
+      `Rollback = restored-original-0.2.1`, probe удалён, config и preset transaction сохранены;
     - источник 0.2.0: accepted package SHA256
       `9B6E94C732A198F838520F0139C7FD2533BE2757725E041F31371BEACC69585C`,
       runtime SHA256
@@ -115,11 +126,38 @@ Job: `147616026167 / status_release`
 
 Сторонний plugin без валидного/pinned loader по-прежнему не разрешает небезопасную установку loader; сам факт стороннего plugin при корректной общей BepInEx-инфраструктуре глобальным запретом не является.
 
+## Live acceptance 08.12.2026
+
+Финальный продуктовый gate перед live:
+- source revision: `e651cd79cd5a2e0ef977f49c4df68a9c36a6832c`;
+- workflow: `48122746191 / status_release` — `success`;
+- `DDOptimizer.dll` SHA256: `B042F4A721003E0B42521E1D93576FDAB85B02B1A195C99D2B03457F1ABC4289`;
+- `DDOptimizer-Setup.exe` SHA256: `1832111A0626C6C1D340847AEC7859EEC29AF05BDE69C9813FFBA7602272F3B3`;
+- user package ZIP SHA256: `6BC58CF61A9A41CF9D6CAB16594FC548DF9425D772B74A87637D25029370BCCA`;
+- legacy 0.2.1 predecessor upgrade E2E и registration-isolation gate — PASS.
+
+Финальный live:
+- acceptance harness revision: `37299c24afbeced72f33d1582b52f5943cba4e0b`;
+- workflow run: `48125931084` — `success`;
+- evidence artifact: `16197487956 / DDOptimizer-0.2.1-Live-Acceptance`;
+- artifact digest: `sha256:957e0990daa6a055edaa28ebef347ec7435f4e144a54f184108028c3c7e16985`;
+- `Status = pass`, `ProofComplete = true`, `ExitCode = 0`;
+- launcher: `direct` (Steam не был запущен в runner session);
+- точный переход runtime: `7ACC...B811 -> B042...4289`;
+- `ConfigUnchanged = true`;
+- `PresetTransactionUnchanged = true`;
+- временный acceptance probe установлен и удалён: `ProbeInstalled = true`, `ProbeRemoved = true`;
+- после PASS личная установка намеренно восстановлена к исходному `7ACC...B811`; замена личной установки остаётся отдельным решением владельца.
+
+В ходе live-подготовки адресно исправлены два выявленных продуктовых дефекта:
+- installer/update path теперь поддерживает точный ранее установленный predecessor `7ACC...B811`, не расширяя список неизвестными runtime;
+- внутренние installer E2E больше не трогают реальную HKCU registration/manager.
+
+Также исправлены только acceptance-harness дефекты: compiler flag, способ запуска без обязательного уже работающего Steam и штатный player-window caller contract `ProjectWindow/HideProjectedWindow`.
+
 ## Ограничения результата
 
-- Dynamic Dungeons Editor в этом финальном acceptance run не запускался.
-- Поэтому пункты 8, 10 и 11 остаются **NOT TESTED** по правилам активного ТЗ.
-- Не проверены реальные пользовательские переходы main menu/editor/player/secondary display.
-- Не выполнялась ручная визуальная приёмка badge.
+- Автоматический live acceptance по активному ТЗ выполнен и PASS; ручная визуальная приёмка badge отдельно не проводилась.
+- Отдельные live-состояния Unsupported/Partial/Error не форсировались; их policy/unit coverage сохранён.
 - Release/tag/merge/default branch не создавались и не менялись.
-- Этот receipt не объявляет релиз 0.2.1 принятым; финальную приёмку выполняет куратор.
+- Личная установка после теста восстановлена; финальная установка 0.2.1 и публичный release остаются отдельными решениями владельца/куратора.
