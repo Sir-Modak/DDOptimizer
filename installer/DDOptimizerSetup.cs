@@ -847,6 +847,69 @@ namespace DDOptimizerSetup
         }
     }
 
+    internal static class OfflineE2E
+    {
+        private static string HashOrAbsent(string path)
+        {
+            return File.Exists(path) ? HashUtil.Sha256(path) : "absent";
+        }
+
+        internal static int Run()
+        {
+            GameInstallation target = null;
+            foreach (GameInstallation item in SteamLocator.Find())
+            {
+                if (item.Supported) { target = item; break; }
+            }
+            if (target == null) return 40;
+            if (Process.GetProcessesByName("Dynamic Dungeons Editor").Length > 0) return 41;
+
+            string cfg = Path.Combine(target.Root, @"BepInEx\config\org.ddoptimizer.core.cfg");
+            string plugin = Path.Combine(target.Root, Constants.PluginRelative);
+            string journal = Path.Combine(target.Root, Constants.JournalName);
+            string winhttp = Path.Combine(target.Root, "winhttp.dll");
+            string bepCore = Path.Combine(target.Root, @"BepInEx\core\BepInEx.dll");
+
+            string beforeCfg = HashOrAbsent(cfg);
+            bool beforePlugin = File.Exists(plugin);
+            bool beforeJournal = File.Exists(journal);
+            bool beforeWinhttp = File.Exists(winhttp);
+            bool beforeCore = File.Exists(bepCore);
+            if (beforePlugin || beforeJournal || beforeWinhttp || beforeCore) return 42;
+
+            OperationResult install = InstallerEngine.Execute(new OperationRequest
+            {
+                Install = true,
+                Root = target.Root,
+                RestoreConfig = true
+            });
+            if (!install.Success) return 43;
+
+            try
+            {
+                if (!File.Exists(plugin) || !String.Equals(HashUtil.Sha256(plugin), Constants.PluginHash, StringComparison.OrdinalIgnoreCase)) return 44;
+                if (!File.Exists(journal) || !File.Exists(winhttp) || !File.Exists(bepCore)) return 45;
+                string config = File.Exists(cfg) ? File.ReadAllText(cfg) : "";
+                if (!Regex.IsMatch(config, @"(?mi)^\s*\[SessionMonitor\]\s*$[\s\S]*?^\s*Enabled\s*=\s*false\s*$")) return 46;
+                if (!Regex.IsMatch(config, @"(?mi)^\s*\[Diagnostics\]\s*$[\s\S]*?^\s*Enabled\s*=\s*false\s*$")) return 47;
+            }
+            finally
+            {
+                OperationResult uninstall = InstallerEngine.Execute(new OperationRequest
+                {
+                    Install = false,
+                    Root = target.Root,
+                    RestoreConfig = true
+                });
+                if (!uninstall.Success) return 48;
+            }
+
+            if (!String.Equals(HashOrAbsent(cfg), beforeCfg, StringComparison.OrdinalIgnoreCase)) return 49;
+            if (File.Exists(plugin) || File.Exists(journal) || File.Exists(winhttp) || File.Exists(bepCore)) return 50;
+            return 0;
+        }
+    }
+
     internal static class SelfTest
     {
         internal static int Run()
@@ -884,6 +947,8 @@ namespace DDOptimizerSetup
             if (!Environment.Is64BitOperatingSystem) return 30;
             foreach (string arg in args)
                 if (String.Equals(arg, "/selftest", StringComparison.OrdinalIgnoreCase)) return SelfTest.Run();
+            foreach (string arg in args)
+                if (String.Equals(arg, "/offline-e2e", StringComparison.OrdinalIgnoreCase)) return OfflineE2E.Run();
 
             bool uninstall = false;
             foreach (string arg in args)
