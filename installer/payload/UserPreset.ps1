@@ -1,9 +1,9 @@
 # GUI installer preset: stable 0.2.0, monitoring disabled.
-$script:DDPresetPlugin='00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36'
+$script:DDPresetPlugin='5891588B8361CADB62432DF02DA458F29A7818D2942C9435A1A48F5C5B0EFDB5'
 $script:DDPresetRelative='BepInEx/config/org.ddoptimizer.core.cfg'
 $script:DDPresetJournal='DDOptimizer-0.2-gui-preset'
 $script:DDPresetMonitor=$false
-$script:DDPresetPreviousPlugin=$null
+$script:DDPresetPreviousPlugin='00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36'
 function Get-DDPresetValues([bool]$Diagnostic) {
     $values=[ordered]@{
         General=[ordered]@{Enabled='true'}
@@ -12,6 +12,7 @@ function Get-DDPresetValues([bool]$Diagnostic) {
         Performance=[ordered]@{MaxFPS='0';OverrideVSync='false'}
         Diagnostics=[ordered]@{Enabled=if($Diagnostic){'true'}else{'false'}}
         SessionMonitor=[ordered]@{Enabled='false'}
+        StatusOverlay=[ordered]@{Enabled='true'}
     }
     $values
 }
