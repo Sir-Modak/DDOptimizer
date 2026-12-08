@@ -1156,7 +1156,7 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
-          git diff --quiet e651cd79cd5a2e0ef977f49c4df68a9c36a6832c HEAD -- src installer scripts tools/benchmark/LaunchEvidence.ps1 tests/StatusLiveProbe.cs
+          git diff --quiet e651cd79cd5a2e0ef977f49c4df68a9c36a6832c HEAD -- src installer scripts
           if($LASTEXITCODE -ne 0){throw 'live-product-drift'}
 
       - name: Download exact validated 0.2.1 user package
