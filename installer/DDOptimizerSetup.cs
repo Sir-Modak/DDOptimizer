@@ -958,7 +958,7 @@ namespace DDOptimizerSetup
             string root = Environment.GetEnvironmentVariable("DDOPTIMIZER_E2E_ROOT");
             if (String.IsNullOrWhiteSpace(root)) return 60;
             GameInstallation target = SteamLocator.ValidateBrowsedRoot(root);
-            if (target == null || !target.Supported) return 61;
+            if (target == null || (install && !target.Supported)) return 61;
             OperationResult result = InstallerEngine.Execute(new OperationRequest
             {
                 Install = install,
