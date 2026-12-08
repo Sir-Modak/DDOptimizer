@@ -1123,9 +1123,9 @@ jobs:
           if(Test-Path -LiteralPath $env:DDOPTIMIZER_E2E_LOG){Get-Content -LiteralPath $env:DDOPTIMIZER_E2E_LOG|ForEach-Object{Write-Host ('UPGRADE_RECEIPT='+$_)}}
           if($p.ExitCode -ne 0){throw ('status-upgrade-install-'+$p.ExitCode)}
           $plugin=Join-Path $env:DDOPTIMIZER_E2E_ROOT 'BepInEx\plugins\DDOptimizer.dll'
-          if((Get-FileHash -LiteralPath $plugin -Algorithm SHA256).Hash -cne 'BDD2E3F676B427D3E10A6D3FBFA1D4A5532A10DE299A0491120137D9CF6203CA'){throw 'status-upgrade-new-runtime'}
+          if((Get-FileHash -LiteralPath $plugin -Algorithm SHA256).Hash -cne '4419394A15CF13000CD34520341C2E5E93D08EDCD11A2B23892C1B3BD87276B4'){throw 'status-upgrade-new-runtime'}
           $journal=Get-Content -LiteralPath (Join-Path $env:DDOPTIMIZER_E2E_ROOT 'DDOptimizer-0.2-install.json') -Raw|ConvertFrom-Json
-          if($journal.PluginSHA256 -cne 'BDD2E3F676B427D3E10A6D3FBFA1D4A5532A10DE299A0491120137D9CF6203CA'){throw 'status-upgrade-new-journal'}
+          if($journal.PluginSHA256 -cne '4419394A15CF13000CD34520341C2E5E93D08EDCD11A2B23892C1B3BD87276B4'){throw 'status-upgrade-new-journal'}
           Write-Host 'STATUS_UPGRADE_INSTALL=PASS'
 
       - name: Uninstall upgraded 0.2.1 and verify original state
