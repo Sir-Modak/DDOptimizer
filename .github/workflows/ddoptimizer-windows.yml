@@ -946,6 +946,7 @@ jobs:
           if($runtimeSource -notmatch [regex]::Escape('statusOverlay = new StatusOverlay(true);')){throw 'status-overlay-not-mandatory'}
           if($preset -notmatch [regex]::Escape("SessionMonitor=[ordered]@{Enabled='false'}")){throw 'status-monitor-preset'}
           if($preset -notmatch [regex]::Escape("DDPresetPreviousPlugin='00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36'")){throw 'status-upgrade-predecessor-pin'}
+          if($preset -notmatch [regex]::Escape('7ACC140845D4C52BA750E5ADFAA8A1590445780D175A4086D29CE5219A75B811') -or $setup -notmatch [regex]::Escape('7ACC140845D4C52BA750E5ADFAA8A1590445780D175A4086D29CE5219A75B811')){throw 'status-upgrade-legacy021-pin'}
           $name='BepInEx_win_x64_5.4.23.4.zip'
           $expected='F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7'
           $dir=Join-Path $env:RUNNER_TEMP ('ddoptimizer-021-bep-'+[guid]::NewGuid().ToString('N'))
@@ -1071,11 +1072,29 @@ jobs:
           if((Get-FileHash -LiteralPath $oldDll -Algorithm SHA256).Hash -cne '00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36'){throw 'status-upgrade-old-runtime'}
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_STATUS_PREVIOUS_RUNTIME='+$oldDll) -Encoding UTF8
 
+      - name: Download exact original 0.2.1 predecessor runtime for upgrade E2E
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: DDOptimizer-0.2.1-status-runtime
+          path: ${{ runner.temp }}\DDOptimizer-0.2.1-Predecessor-E2E
+          github-token: ${{ github.token }}
+          repository: Sir-Modak/DDOptimizer
+          run-id: 48093261749
+
+      - name: Verify original 0.2.1 predecessor runtime
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $legacy=Join-Path $env:RUNNER_TEMP 'DDOptimizer-0.2.1-Predecessor-E2E\DDOptimizer.dll'
+          if(-not(Test-Path -LiteralPath $legacy -PathType Leaf) -or
+             (Get-FileHash -LiteralPath $legacy -Algorithm SHA256).Hash -cne '7ACC140845D4C52BA750E5ADFAA8A1590445780D175A4086D29CE5219A75B811'){throw 'status-upgrade-legacy021-runtime'}
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_STATUS_LEGACY021_RUNTIME='+$legacy) -Encoding UTF8
+
       - name: Run final 0.2.1 installer E2E locally without artifact download
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
-          & .\tests\Windows-StatusReleaseE2E.ps1 -SetupExe $env:DD_STATUS_EXE -BepInExZip $env:DD_STATUS_BEP -ExpectedRuntimeHash 'B042F4A721003E0B42521E1D93576FDAB85B02B1A195C99D2B03457F1ABC4289' -PreviousRuntime $env:DD_STATUS_PREVIOUS_RUNTIME
+          & .\tests\Windows-StatusReleaseE2E.ps1 -SetupExe $env:DD_STATUS_EXE -BepInExZip $env:DD_STATUS_BEP -ExpectedRuntimeHash 'B042F4A721003E0B42521E1D93576FDAB85B02B1A195C99D2B03457F1ABC4289' -PreviousRuntime $env:DD_STATUS_PREVIOUS_RUNTIME -Legacy021Runtime $env:DD_STATUS_LEGACY021_RUNTIME
           if(-not $?){throw 'status-local-final-e2e-failed'}
 
       - name: Upload 0.2.1 offline GUI package
