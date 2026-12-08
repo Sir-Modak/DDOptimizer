@@ -950,6 +950,13 @@ jobs:
           if((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -cne $expected){throw 'status-bepinex-hash'}
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_STATUS_BEP='+$archive) -Encoding UTF8
 
+      - name: Reject tampered bundled BepInEx input
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          & .\tests\Windows-021OwnPayloadIntegrity.ps1 -BepInExZip $env:DD_STATUS_BEP
+          if(-not $?){throw 'status-bepinex-integrity-fixture-failed'}
+
       - name: Compile and self-test 0.2.1 GUI installer
         shell: powershell
         run: |
