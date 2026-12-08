@@ -77,7 +77,14 @@ public sealed class DDOptimizer : BaseUnityPlugin
                 pluginHash = HashFile(typeof(DDOptimizer).Assembly.Location);
                 using (Process process = Process.GetCurrentProcess()) pid = process.Id;
             }
-            compatibility = CompatibilityGate.Evaluate(gameHash, Application.unityVersion, Application.dataPath);
+            string coreHash = HashAssembly(typeof(Application).Assembly);
+            string videoHash = HashAssembly(typeof(UnityEngine.Video.VideoPlayer).Assembly);
+            string unityUiHash = HashAssembly(typeof(UnityEngine.UI.Image).Assembly);
+            string uiModuleHash = HashAssembly(typeof(Canvas).Assembly);
+            string bepInExHash = HashAssembly(typeof(BaseUnityPlugin).Assembly);
+            string harmonyHash = HashAssembly(typeof(Harmony).Assembly);
+            compatibility = CompatibilityGate.Evaluate(gameHash, Application.unityVersion, Application.dataPath,
+                coreHash, videoHash, unityUiHash, uiModuleHash, bepInExHash, harmonyHash);
             if (!compatibility.Supported)
             {
                 patchState = "unsupported";
@@ -307,26 +314,31 @@ public sealed class DDOptimizer : BaseUnityPlugin
         if (requested == 0)
         {
             SetUserStatus(OptimizerUserState.Disabled,
-                "DDOptimizer " + Version + " — ОТКЛЮЧЁН",
-                "Все оптимизации отключены настройками.");
+                "DDOptimizer " + Version + " — ОТКЛЮЧЁН (0/5)",
+                "Все пять оптимизаций отключены настройками.");
+        }
+        else if (active == requested && requested == 5)
+        {
+            SetUserStatus(OptimizerUserState.Active,
+                "DDOptimizer " + Version + " — РАБОТАЕТ (5/5)",
+                compatibility != null && !compatibility.SteamLayout ? "Portable/non-Steam: совместимость подтверждена по SHA256 и Unity." : null);
         }
         else if (active == requested)
         {
-            string suffix = requested == 5 ? "(5/5)" : "(" + active + "/" + requested + " включено)";
-            SetUserStatus(OptimizerUserState.Active,
-                "DDOptimizer " + Version + " — РАБОТАЕТ " + suffix,
-                compatibility != null && !compatibility.SteamLayout ? "Portable/non-Steam: совместимость подтверждена по SHA256 и Unity." : null);
+            SetUserStatus(OptimizerUserState.Partial,
+                "DDOptimizer " + Version + " — РАБОТАЕТ ПО НАСТРОЙКАМ (" + active + "/5)",
+                (5 - requested) + " оптимизаций отключено в конфигурации.");
         }
         else if (active > 0)
         {
             SetUserStatus(OptimizerUserState.Partial,
-                "DDOptimizer " + Version + " — ЧАСТИЧНО (" + active + "/" + requested + ")",
-                "Часть оптимизаций отключена защитными проверками.");
+                "DDOptimizer " + Version + " — ЧАСТИЧНО (" + active + "/5)",
+                "Часть запрошенных оптимизаций отключена защитными проверками.");
         }
         else
         {
             SetUserStatus(OptimizerUserState.Error,
-                "DDOptimizer " + Version + " — НЕ РАБОТАЕТ",
+                "DDOptimizer " + Version + " — НЕ РАБОТАЕТ (0/5)",
                 "Запрошенные оптимизации не активировались.");
         }
 
@@ -410,6 +422,12 @@ public sealed class DDOptimizer : BaseUnityPlugin
             importHarmony = null;
         }
         RestoreSettings();
+    }
+
+    private static string HashAssembly(Assembly assembly)
+    {
+        if (assembly == null || String.IsNullOrEmpty(assembly.Location)) return null;
+        return HashFile(assembly.Location);
     }
 
     internal static string HashFile(string path)
