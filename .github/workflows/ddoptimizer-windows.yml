@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - 'codex/ddoptimizer-0.2.0'
+      - 'release/ddoptimizer-0.2.1-status'
     paths:
       - '*-DDOptimizer.cmd'
       - 'src/**'
@@ -774,6 +775,72 @@ jobs:
         with:
           name: DDOptimizer-GUI-Installer-Matrix
           path: ${{ env.DD_MATRIX_JSON }}
+          if-no-files-found: error
+          retention-days: 30
+
+  status_release:
+    if: github.repository == 'Sir-Modak/DDOptimizer' && github.event_name == 'push' && github.ref == 'refs/heads/release/ddoptimizer-0.2.1-status'
+    runs-on: [self-hosted, Windows, X64, ddoptimizer]
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact 0.2.1 candidate
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Verify optimization core continuity and test source syntax
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $expected=@{
+            'src/ThumbnailPatch.cs'='56f8d870453adbff72924a3875c66a2f192b7701'
+            'src/CatalogTexturePatch.cs'='657c8835ee4265046d49b2513ee9a238601ad1dd'
+            'src/CatalogLayoutPatch.cs'='b5dc49d693767a64f683739e4e176747ee522f13'
+          }
+          foreach($path in $expected.Keys){
+            $blob=(git hash-object -- $path).Trim()
+            if($LASTEXITCODE -ne 0 -or $blob -cne $expected[$path]){throw ('status-core-changed-'+$path)}
+          }
+          foreach($scriptPath in @('scripts/Build.ps1','installer/payload/UserPreset.ps1')){
+            [void][scriptblock]::Create((Get-Content -LiteralPath $scriptPath -Raw))
+          }
+
+      - name: Compile compatibility gate fixture
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $csc=Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+          if(-not(Test-Path -LiteralPath $csc -PathType Leaf)){throw 'status-framework-csc-missing'}
+          $out=Join-Path $env:RUNNER_TEMP 'DDOptimizer-CompatibilityGateTests.exe'
+          & $csc /nologo /target:exe /platform:x64 /optimize+ /out:$out src/CompatibilityGate.cs tests/CompatibilityGateTests.cs
+          if($LASTEXITCODE -ne 0 -or -not(Test-Path -LiteralPath $out -PathType Leaf)){throw 'status-compatibility-fixture-compile'}
+          & $out
+          if($LASTEXITCODE -ne 0){throw 'status-compatibility-fixture-failed'}
+
+      - name: Build exact 0.2.1 runtime twice
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $out=Join-Path $env:RUNNER_TEMP ('ddoptimizer-021-'+[guid]::NewGuid().ToString('N'))
+          & .\scripts\Build.ps1 -OutputDirectory $out -VerifyReproducible
+          $build=Get-Content -LiteralPath (Join-Path $out 'build.json') -Raw|ConvertFrom-Json
+          if($build.Version -cne '0.2.1'){throw 'status-version'}
+          if([string]$build.SteamBuildId -cne '26266074'){throw 'status-steam-build'}
+          if($build.GameSHA256 -cne 'A3416F140BE5EEF52E235E877E0D95219189B62C1CE3135D4461BD9D8900FE2A'){throw 'status-game-hash'}
+          if([int]$build.MatchingBuilds -ne 2){throw 'status-reproducible'}
+          if(-not $build.References.'UnityEngine.IMGUIModule.dll'){throw 'status-imgui-reference'}
+          $dll=Join-Path $out 'DDOptimizer.dll'
+          if((Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash -cne $build.PluginSHA256){throw 'status-plugin-hash'}
+          Write-Host ('DDOPTIMIZER_021_SHA256='+$build.PluginSHA256)
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_STATUS_OUT='+$out) -Encoding UTF8
+
+      - name: Upload 0.2.1 runtime candidate
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: DDOptimizer-0.2.1-status-runtime
+          path: ${{ env.DD_STATUS_OUT }}
           if-no-files-found: error
           retention-days: 30
 
