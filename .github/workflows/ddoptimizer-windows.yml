@@ -351,7 +351,7 @@ jobs:
           $offlineCommon=Get-Content -LiteralPath 'installer/payload/Common.ps1' -Raw
           $offlineDeps=Get-Content -LiteralPath 'installer/payload/Dependencies.psd1' -Raw
           # Offline release payload must parse before C# packaging or E2E.
-          foreach($scriptPath in @('installer/payload/Common.ps1','installer/payload/UserPreset.ps1','installer/payload/Test-PresetParser.ps1')){
+          foreach($scriptPath in @('installer/payload/Common.ps1','installer/payload/UserPreset.ps1','installer/payload/Test-PresetParser.ps1','tests/Windows-StatusReleaseE2E.ps1')){
             try{[void][scriptblock]::Create((Get-Content -LiteralPath $scriptPath -Raw))}catch{throw ('gui-installer-powershell-syntax-'+$scriptPath)}
           }
           if($offlineCommon -match 'Invoke-WebRequest|DownloadFile|WebClient' -or $offlineDeps -match 'SdkUrl|SdkVersion|SdkHash|https?://'){throw 'gui-installer-runtime-network-path'}
@@ -956,6 +956,13 @@ jobs:
           Write-Host ('DDOPTIMIZER_021_ZIP_SHA256='+(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash)
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_STATUS_PACKAGE='+$package) -Encoding UTF8
 
+      - name: Run final 0.2.1 installer E2E locally without artifact download
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          & .\tests\Windows-StatusReleaseE2E.ps1 -SetupExe $env:DD_STATUS_EXE -BepInExZip $env:DD_STATUS_BEP -ExpectedRuntimeHash '7ACC140845D4C52BA750E5ADFAA8A1590445780D175A4086D29CE5219A75B811'
+          if(-not $?){throw 'status-local-final-e2e-failed'}
+
       - name: Upload 0.2.1 offline GUI package
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -966,7 +973,9 @@ jobs:
 
   status_e2e:
     needs: status_release
-    if: github.repository == 'Sir-Modak/DDOptimizer' && github.event_name == 'push' && github.ref == 'refs/heads/release/ddoptimizer-0.2.1-status' && needs.status_release.result == 'success'
+    # Final E2E now runs in status_release before the package is published.
+    # Keep this legacy job disabled to avoid redundant artifact egress.
+    if: ${{ false }}
     runs-on: [self-hosted, Windows, X64, ddoptimizer]
     timeout-minutes: 15
     steps:
