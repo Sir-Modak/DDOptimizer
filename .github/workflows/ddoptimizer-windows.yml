@@ -349,6 +349,9 @@ jobs:
           if((Get-Content -LiteralPath 'installer/payload/Test-PresetParser.ps1' -Raw) -notmatch [regex]::Escape('restart to change.", false')){throw 'gui-installer-parser-monitor'}
           $offlineCommon=Get-Content -LiteralPath 'installer/payload/Common.ps1' -Raw
           $offlineDeps=Get-Content -LiteralPath 'installer/payload/Dependencies.psd1' -Raw
+          foreach($scriptPath in @('installer/payload/Common.ps1','installer/payload/UserPreset.ps1','installer/payload/Test-PresetParser.ps1')){
+            try{[void][scriptblock]::Create((Get-Content -LiteralPath $scriptPath -Raw))}catch{throw ('gui-installer-powershell-syntax-'+$scriptPath)}
+          }
           if($offlineCommon -match 'Invoke-WebRequest|DownloadFile|WebClient' -or $offlineDeps -match 'SdkUrl|SdkVersion|SdkHash|https?://'){throw 'gui-installer-runtime-network-path'}
           if((Get-FileHash -LiteralPath $env:DD_GUI_BEPINEX -Algorithm SHA256).Hash -cne 'F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7'){throw 'gui-installer-bepinex-input'}
 
