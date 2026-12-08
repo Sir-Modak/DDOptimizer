@@ -516,6 +516,7 @@ namespace DDOptimizerSetup
         internal string Root;
         internal bool RestoreConfig;
         internal bool IgnoreUnrelatedEditorProcesses;
+        internal bool SuppressRegistration;
     }
 
     internal sealed class OperationResult
@@ -559,8 +560,11 @@ namespace DDOptimizerSetup
                     if (result.ExitCode != 0) return Fail(FriendlyFailure(result.Output, true), result.Output);
 
                     string managerWarning = null;
-                    try { RegistryIntegration.Register(request.Root); }
-                    catch (Exception ex) { managerWarning = " Мод установлен, но запись удаления Windows создать не удалось: " + ex.Message; }
+                    if (!request.SuppressRegistration)
+                    {
+                        try { RegistryIntegration.Register(request.Root); }
+                        catch (Exception ex) { managerWarning = " Мод установлен, но запись удаления Windows создать не удалось: " + ex.Message; }
+                    }
 
                     return new OperationResult
                     {
@@ -589,7 +593,7 @@ namespace DDOptimizerSetup
                     if (uninstall.TimedOut) return Fail("Удаление превысило допустимое время. Проверьте состояние перед запуском редактора.", details.ToString());
                     if (uninstall.ExitCode != 0) return Fail(FriendlyFailure(uninstall.Output, false), details.ToString());
 
-                    RegistryIntegration.Unregister();
+                    if (!request.SuppressRegistration) RegistryIntegration.Unregister();
                     return new OperationResult
                     {
                         Success = true,
@@ -965,7 +969,8 @@ namespace DDOptimizerSetup
                 Install = install,
                 Root = target.Root,
                 RestoreConfig = true,
-                IgnoreUnrelatedEditorProcesses = true
+                IgnoreUnrelatedEditorProcesses = true,
+                SuppressRegistration = true
             });
             Receipt((install ? "SINGLE_INSTALL: " : "SINGLE_UNINSTALL: ") + result.Summary);
             Receipt(result.Details ?? "");
@@ -1014,7 +1019,8 @@ namespace DDOptimizerSetup
                 Install = true,
                 Root = target.Root,
                 RestoreConfig = true,
-                IgnoreUnrelatedEditorProcesses = !String.IsNullOrWhiteSpace(fixtureRoot)
+                IgnoreUnrelatedEditorProcesses = !String.IsNullOrWhiteSpace(fixtureRoot),
+                SuppressRegistration = true
             });
             if (expectFailure)
             {
@@ -1028,7 +1034,8 @@ namespace DDOptimizerSetup
                             Install = false,
                             Root = target.Root,
                             RestoreConfig = true,
-                            IgnoreUnrelatedEditorProcesses = !String.IsNullOrWhiteSpace(fixtureRoot)
+                            IgnoreUnrelatedEditorProcesses = !String.IsNullOrWhiteSpace(fixtureRoot),
+                            SuppressRegistration = true
                         });
                     }
                     catch { }
@@ -1084,7 +1091,8 @@ namespace DDOptimizerSetup
                     Install = false,
                     Root = target.Root,
                     RestoreConfig = true,
-                    IgnoreUnrelatedEditorProcesses = !String.IsNullOrWhiteSpace(fixtureRoot)
+                    IgnoreUnrelatedEditorProcesses = !String.IsNullOrWhiteSpace(fixtureRoot),
+                    SuppressRegistration = true
                 });
                 uninstallFailed = !uninstall.Success;
             }
