@@ -892,13 +892,16 @@ namespace DDOptimizerSetup
             string bepCore = Path.Combine(target.Root, @"BepInEx\core\BepInEx.dll");
 
             string beforeCfg = HashOrAbsent(cfg);
+            string beforeWinhttpHash = HashOrAbsent(winhttp);
+            string beforeCoreHash = HashOrAbsent(bepCore);
             bool beforePlugin = File.Exists(plugin);
             bool beforeJournal = File.Exists(journal);
             bool beforeWinhttp = File.Exists(winhttp);
             bool beforeCore = File.Exists(bepCore);
             bool expectFailure = String.Equals(Environment.GetEnvironmentVariable("DDOPTIMIZER_E2E_EXPECT_FAILURE"), "1", StringComparison.Ordinal);
+            bool allowExistingLoader = String.Equals(Environment.GetEnvironmentVariable("DDOPTIMIZER_E2E_ALLOW_EXISTING_LOADER"), "1", StringComparison.Ordinal);
 
-            if (!expectFailure && (beforePlugin || beforeJournal || beforeWinhttp || beforeCore)) return 42;
+            if (!expectFailure && (beforePlugin || beforeJournal || (!allowExistingLoader && (beforeWinhttp || beforeCore)))) return 42;
 
             OperationResult install = InstallerEngine.Execute(new OperationRequest
             {
@@ -984,7 +987,13 @@ namespace DDOptimizerSetup
             Receipt("UNINSTALL_PASS");
             if (verificationCode != 0) return verificationCode;
             if (!String.Equals(HashOrAbsent(cfg), beforeCfg, StringComparison.OrdinalIgnoreCase)) { Receipt("ROLLBACK_CFG_MISMATCH"); return 49; }
-            if (File.Exists(plugin) || File.Exists(journal) || File.Exists(winhttp) || File.Exists(bepCore)) { Receipt("ROLLBACK_PAYLOAD_REMAINS"); return 50; }
+            if (File.Exists(plugin) || File.Exists(journal)) { Receipt("ROLLBACK_PRODUCT_PAYLOAD_REMAINS"); return 50; }
+            if (!String.Equals(HashOrAbsent(winhttp), beforeWinhttpHash, StringComparison.OrdinalIgnoreCase) ||
+                !String.Equals(HashOrAbsent(bepCore), beforeCoreHash, StringComparison.OrdinalIgnoreCase))
+            {
+                Receipt("ROLLBACK_LOADER_STATE_MISMATCH");
+                return 53;
+            }
             Receipt("OFFLINE_E2E_PASS");
             return 0;
         }
