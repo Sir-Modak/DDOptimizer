@@ -10,14 +10,14 @@ using BepInEx;
 using HarmonyLib;
 using UnityEngine;
 
-[assembly: AssemblyVersion("0.2.0.0")]
+[assembly: AssemblyVersion("0.2.1.0")]
 
 [BepInPlugin(Id, "DD Optimizer", Version)]
 public sealed class DDOptimizer : BaseUnityPlugin
 {
     internal const string Id = "org.ddoptimizer.core";
-    private const string Version = "0.2.0";
-    private const string GameHash = "A3416F140BE5EEF52E235E877E0D95219189B62C1CE3135D4461BD9D8900FE2A";
+    private const string Version = "0.2.1";
+    private const string GameHash = CompatibilityGate.GameSHA256;
     private static DDOptimizer measurement;
     private Harmony harmony, layoutHarmony, lazyHarmony, importHarmony;
     private string layoutState = "disabled", lazyState = "disabled", allocationState = "disabled";
@@ -27,6 +27,11 @@ public sealed class DDOptimizer : BaseUnityPlugin
     private float nextReport;
     private readonly Stopwatch frameTimer = Stopwatch.StartNew();
     private SessionMonitor sessionMonitor;
+    private StatusOverlay statusOverlay;
+    private CompatibilityResult compatibility;
+    private bool generalEnabled, requestedPreviews, requestedDecoders, requestedDirect, requestedLayout, requestedLazy;
+    private bool initializationFailed, controlMode, trialMode;
+    private float nextStatusRefresh;
     private double lastFrameTime;
     private int lastFrameCount;
 
@@ -34,17 +39,28 @@ public sealed class DDOptimizer : BaseUnityPlugin
     {
         bool enabled = Config.Bind("General", "Enabled", true, "Enable optimizations.").Value;
         bool trial = Environment.GetCommandLineArgs().Contains("-ddoptimizer-trial", StringComparer.Ordinal);
+        trialMode = trial;
+        generalEnabled = enabled;
+        bool showStatus = Config.Bind("StatusOverlay", "Enabled", true,
+            "Show a small non-interactive DDOptimizer status badge in the editor.").Value;
+        statusOverlay = new StatusOverlay(showStatus);
         previews = Feature("Thumbnails", "ExperimentalReleaseCpuCopy", trial, "-ddoptimizer-no-cpu-copy");
         decoders = Feature("Thumbnails", "ExperimentalReleasePooledDecoder", trial, "-ddoptimizer-no-decoder");
         bool direct = Feature("Thumbnails", "ExperimentalDirectAllocation", trial, "-ddoptimizer-no-direct");
         bool layout = Feature("Catalog", "ExperimentalDeferredLayout", trial, "-ddoptimizer-no-layout");
         bool lazy = Feature("Catalog", "ExperimentalLazyVideoThumbnails", trial, "-ddoptimizer-no-lazy");
+        requestedPreviews = previews;
+        requestedDecoders = decoders;
+        requestedDirect = direct;
+        requestedLayout = layout;
+        requestedLazy = lazy;
         int edge = Math.Max(128, Math.Min(4096, Config.Bind("Thumbnails", "MinimumEdgeToReleaseCpuCopy", 512,
             "Minimum long edge of a video preview eligible for CPU-copy release.").Value));
         int fps = Config.Bind("Performance", "MaxFPS", 60, "FPS cap when VSync is off. Set 0 to disable.").Value;
         bool overrideVsync = Config.Bind("Performance", "OverrideVSync", false, "Opt in to replacing VSync with the FPS cap.").Value;
         report = Config.Bind("Diagnostics", "Enabled", false, "Write structured local benchmark markers.").Value || trial;
         bool control = Environment.GetCommandLineArgs().Contains("-ddoptimizer-control", StringComparer.Ordinal);
+        controlMode = control;
         if (control)
         {
             enabled = previews = decoders = direct = layout = lazy = false;
@@ -61,10 +77,14 @@ public sealed class DDOptimizer : BaseUnityPlugin
                 pluginHash = HashFile(typeof(DDOptimizer).Assembly.Location);
                 using (Process process = Process.GetCurrentProcess()) pid = process.Id;
             }
-            if (!String.Equals(gameHash, GameHash, StringComparison.Ordinal))
+            compatibility = CompatibilityGate.Evaluate(gameHash, Application.unityVersion, Application.dataPath);
+            if (!compatibility.Supported)
             {
                 patchState = "unsupported";
-                Logger.LogWarning("Unsupported game assembly. Optimizations disabled.");
+                Logger.LogWarning("DDOptimizer compatibility rejected: " + compatibility.Reason + ". " + compatibility.Detail);
+                SetUserStatus(OptimizerUserState.Unsupported,
+                    "DDOptimizer " + Version + " — НЕ РАБОТАЕТ",
+                    compatibility.Detail + " Оптимизации не применены.");
                 return;
             }
             if (control || trial) CatalogTexturePatch.ConfigureImportFingerprint(Environment.GetCommandLineArgs());
@@ -81,8 +101,20 @@ public sealed class DDOptimizer : BaseUnityPlugin
                     Logger.LogWarning("Native import observation rejected.");
                 }
             }
-            if (control) return;
-            if (!enabled && !trial) return;
+            if (control)
+            {
+                SetUserStatus(OptimizerUserState.Disabled,
+                    "DDOptimizer " + Version + " — КОНТРОЛЬНЫЙ РЕЖИМ",
+                    "Оптимизации намеренно отключены.");
+                return;
+            }
+            if (!enabled && !trial)
+            {
+                SetUserStatus(OptimizerUserState.Disabled,
+                    "DDOptimizer " + Version + " — ОТКЛЮЧЁН",
+                    "General.Enabled = false.");
+                return;
+            }
             if (previews || decoders || direct || lazy)
             {
                 harmony = new Harmony(Id);
@@ -149,14 +181,19 @@ public sealed class DDOptimizer : BaseUnityPlugin
         }
         catch (Exception)
         {
+            initializationFailed = true;
             patchState = "rejected";
             ThumbnailPatch.Disable();
             RemovePatch();
             RestoreSettings();
+            SetUserStatus(OptimizerUserState.Error,
+                "DDOptimizer " + Version + " — ОШИБКА",
+                "Инициализация не завершена. Оптимизации отключены.");
             Logger.LogWarning("DDOptimizer initialization failed. Optimizations disabled.");
         }
         finally
         {
+            RefreshUserStatus(true);
             Logger.LogInfo("Video preview patch: " + patchState);
             if (report && pluginHash != null && gameHash != null && pid > 0)
             {
@@ -215,6 +252,11 @@ public sealed class DDOptimizer : BaseUnityPlugin
     private void Update()
     {
         if (lazyState == "active") CatalogTexturePatch.Tick();
+        if (Time.realtimeSinceStartup >= nextStatusRefresh)
+        {
+            nextStatusRefresh = Time.realtimeSinceStartup + 1f;
+            RefreshUserStatus(false);
+        }
         if (sessionMonitor != null)
         {
             sessionMonitor.Poll();
@@ -233,6 +275,62 @@ public sealed class DDOptimizer : BaseUnityPlugin
         lastFrameCount = frames;
         lastFrameTime = now;
         WriteMarker("sample", fps);
+    }
+
+    private void OnGUI()
+    {
+        if (statusOverlay != null) statusOverlay.Draw();
+    }
+
+    private void SetUserStatus(OptimizerUserState state, string title, string detail)
+    {
+        if (statusOverlay != null) statusOverlay.Set(state, title, detail);
+    }
+
+    private void RefreshUserStatus(bool force)
+    {
+        if (statusOverlay == null) return;
+        if (compatibility != null && !compatibility.Supported) return;
+        if (initializationFailed) return;
+        if (controlMode) return;
+        if (!generalEnabled && !trialMode) return;
+
+        int requested = 0, active = 0;
+        if (requestedPreviews) { requested++; if (ThumbnailPatch.IsEnabled) active++; }
+        if (requestedDecoders) { requested++; if (ThumbnailPatch.DecoderEnabled) active++; }
+        if (requestedDirect) { requested++; if (allocationState == "active" && ThumbnailPatch.DirectEnabled) active++; }
+        if (requestedLayout) { requested++; if (layoutState == "active" && CatalogLayoutPatch.Active) active++; }
+        if (requestedLazy) { requested++; if (lazyState == "active" && CatalogTexturePatch.Active) active++; }
+
+        if (requested == 0)
+        {
+            SetUserStatus(OptimizerUserState.Disabled,
+                "DDOptimizer " + Version + " — ОТКЛЮЧЁН",
+                "Все оптимизации отключены настройками.");
+        }
+        else if (active == requested)
+        {
+            string suffix = requested == 5 ? "(5/5)" : "(" + active + "/" + requested + " включено)";
+            SetUserStatus(OptimizerUserState.Active,
+                "DDOptimizer " + Version + " — РАБОТАЕТ " + suffix,
+                compatibility != null && !compatibility.SteamLayout ? "Portable/non-Steam: совместимость подтверждена по SHA256 и Unity." : null);
+        }
+        else if (active > 0)
+        {
+            SetUserStatus(OptimizerUserState.Partial,
+                "DDOptimizer " + Version + " — ЧАСТИЧНО (" + active + "/" + requested + ")",
+                "Часть оптимизаций отключена защитными проверками.");
+        }
+        else
+        {
+            SetUserStatus(OptimizerUserState.Error,
+                "DDOptimizer " + Version + " — НЕ РАБОТАЕТ",
+                "Запрошенные оптимизации не активировались.");
+        }
+
+        if (force)
+            Logger.LogInfo("User status: requested=" + requested + " active=" + active +
+                (compatibility == null ? "" : " compatibility=" + compatibility.Reason));
     }
 
     internal static void MeasureBoundary()
