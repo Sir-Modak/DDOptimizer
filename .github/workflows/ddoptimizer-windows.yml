@@ -28,7 +28,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    if: github.repository == 'Sir-Modak/DDOptimizer' && github.event_name == 'push' && github.ref == 'refs/heads/cpu/ddoptimizer-0.3.0' && (contains(github.event.head_commit.message, '[c1-prepare]') || contains(github.event.head_commit.message, '[c1-profile-authorized]'))
+    if: github.repository == 'Sir-Modak/DDOptimizer' && github.event_name == 'push' && github.ref == 'refs/heads/cpu/ddoptimizer-0.3.0' && (contains(github.event.head_commit.message, '[c1-prepare]') || contains(github.event.head_commit.message, '[c1-profile-authorized]') || contains(github.event.head_commit.message, '[c11-video-bindings]'))
     runs-on: [self-hosted, Windows, X64, ddoptimizer]
     timeout-minutes: 15
     steps:
@@ -84,6 +84,7 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $changes.Count) { throw 'P5 checkout is not clean.' }
           try {
             $testScript=if ('${{ contains(github.event.head_commit.message, '[c1-profile-authorized]') }}' -eq 'true') {'tests/Windows-C1Profile.ps1'} else {'tests/Windows-C1Prepare.ps1'}
+            if ('${{ contains(github.event.head_commit.message, '[c11-video-bindings]') }}' -eq 'true') {$testScript='tests/Windows-C11VideoBindings.ps1'}
             & (Join-Path $checkout $testScript) -RunDirectory (Join-Path $env:RUNNER_TEMP $env:DD_QA_CHECKOUT) -PackageDirectory (Join-Path $env:GITHUB_WORKSPACE ($env:DD_QA_CHECKOUT + '-package'))
           } catch { throw 'C1 failed; see receipt.' }
       - name: Publish C1 aggregate evidence
