@@ -59,12 +59,18 @@ A3416F140BE5EEF52E235E877E0D95219189B62C1CE3135D4461BD9D8900FE2A
 - удаление DDOptimizer не должно изменять обновлённые игровые DLL.
 
 Обновления DDOptimizer:
-- 0.2.1 не скачивает обновления автоматически и не выполняет фоновых сетевых проверок;
-- в коде установщика подготовлена только foundation-модель источников обновления: GitHub Releases
-  репозитория Sir-Modak/DDOptimizer и явно заданный direct manifest URL;
-- manifest предусматривает version, package URL, SHA256 пакета, опциональные версии установщика и release notes;
-- будущая установка обновления должна быть только по явному действию пользователя и только после SHA256-проверки временного пакета.
-В 0.2.1 пользовательской кнопки/автоматического updater workflow ещё нет.
+- после установки DDOptimizer Manager сохраняется для текущего пользователя и доступен через стандартное Windows действие «Изменить/Modify» для DDOptimizer;
+- Manager показывает текущую версию и выполняет проверку сети только после нажатия «Проверить обновления»;
+- основной канал — latest stable GitHub Release репозитория Sir-Modak/DDOptimizer; prerelease по умолчанию игнорируются;
+- второй канал — явно введённый пользователем direct HTTPS manifest URL;
+- HTTP и file URL отклоняются; package/release-notes URL также должны быть HTTPS;
+- manifest содержит version, packageUrl, packageSHA256 и может содержать minimumInstallerVersion, recommendedInstallerVersion и releaseNotes;
+- более старая или равная версия не предлагается как downgrade; minimumInstallerVersion блокирует небезопасный handoff;
+- после подтверждения Manager скачивает пакет во временную папку, проверяет SHA256 и только затем запускает новый Setup с уже выбранным корнем DD;
+- новый Setup ждёт завершения старого Manager и использует существующий transactional install/update path, journal, backup, сохранение cfg и rollback;
+- фоновых проверок, tray/service, telemetry и сетевых вызовов из DDOptimizer.dll нет.
+
+До отдельного решения владельца репозиторий остаётся private и публичный GitHub Releases channel не считается live-проверенным внешним каналом. Его контракт проверяется fixture/offline; tag/release/visibility этим пакетом не создаются и не меняются.
 
 Ограничения DDOptimizer 0.2.1:
 - повторное открытие кампании в том же процессе может дать missing asset/placeholder; проверенный обход — перезапустить редактор;
