@@ -42,8 +42,9 @@ public sealed class DDOptimizer : BaseUnityPlugin
         bool trial = Environment.GetCommandLineArgs().Contains("-ddoptimizer-trial", StringComparer.Ordinal);
         trialMode = trial;
         generalEnabled = enabled;
-        // Status is deliberately always-on: absence of the badge must mean the plugin did not load.
-        // Keeping it out of BepInEx config also preserves byte-exact 0.2.0 config rollback during upgrades.
+        // Status state is always maintained, but the renderer is visible only
+        // while MainMenuGate proves the real DD main menu. Keeping the status
+        // out of BepInEx config preserves byte-exact 0.2.0 config rollback.
         statusOverlay = new StatusOverlay(true);
         previews = Feature("Thumbnails", "ExperimentalReleaseCpuCopy", trial, "-ddoptimizer-no-cpu-copy");
         decoders = Feature("Thumbnails", "ExperimentalReleasePooledDecoder", trial, "-ddoptimizer-no-decoder");
