@@ -108,11 +108,12 @@ function New-DDWorkDirectory {
     [IO.Directory]::CreateDirectory($path).FullName
 }
 
-function Get-DDArchive([string]$Path, [string]$Url, [string]$Hash, [string]$Algorithm) {
+function Get-DDArchive([string]$Path, [string]$Url, [string]$Hash, [string]$Algorithm, [int]$TimeoutSec = 300) {
+    if ($TimeoutSec -lt 5 -or $TimeoutSec -gt 300) { throw 'Dependency timeout is outside the permitted range.' }
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         $ProgressPreference = 'SilentlyContinue'
-        Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $Path -TimeoutSec 300 -ErrorAction Stop
+        Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $Path -TimeoutSec $TimeoutSec -ErrorAction Stop
     }
     if ((Get-FileHash -LiteralPath $Path -Algorithm $Algorithm).Hash -ne $Hash) {
         throw "Dependency checksum mismatch ($Algorithm)."
