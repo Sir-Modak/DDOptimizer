@@ -114,57 +114,57 @@ function Invoke-MatrixCase(
 }
 
 try{
-    $f=New-MatrixFixture 'steam-supported' $true
+    Write-Host 'SCENARIO=steam-supported'; $f=New-MatrixFixture -Name 'steam-supported' -Steam $true
     Invoke-MatrixCase $f 0
 
-    $f=New-MatrixFixture 'nonsteam-supported' $false '26266074' 'Portable DD\Dynamic Dungeons Editor'
+    Write-Host 'SCENARIO=nonsteam-supported'; $f=New-MatrixFixture -Name 'nonsteam-supported' -Steam $false -Build '26266074' -PortableSub 'Portable DD\Dynamic Dungeons Editor'
     Invoke-MatrixCase $f 0
 
-    $f=New-MatrixFixture 'nonsteam-unicode-spaces' $false '26266074' 'Портативная копия DD\Dynamic Dungeons Editor'
+    Write-Host 'SCENARIO=nonsteam-unicode-spaces'; $f=New-MatrixFixture -Name 'nonsteam-unicode-spaces' -Steam $false -Build '26266074' -PortableSub 'Портативная копия DD\Dynamic Dungeons Editor'
     Invoke-MatrixCase $f 0
 
-    $f=New-MatrixFixture 'repeat-install-nonsteam' $false
+    Write-Host 'SCENARIO=repeat-install-nonsteam'; $f=New-MatrixFixture -Name 'repeat-install-nonsteam' -Steam $false
     Invoke-MatrixCase $f 0 -Repeat
 
-    $f=New-MatrixFixture 'steam-wrong-build-same-hash' $true '99999999'
+    Write-Host 'SCENARIO=steam-wrong-build-same-hash'; $f=New-MatrixFixture -Name 'steam-wrong-build-same-hash' -Steam $true -Build '99999999'
     Invoke-MatrixCase $f 40
 
-    $f=New-MatrixFixture 'steam-correct-build-wrong-hash' $true '26266074' 'Portable DD\Dynamic Dungeons Editor' $true
+    Write-Host 'SCENARIO=steam-correct-build-wrong-hash'; $f=New-MatrixFixture -Name 'steam-correct-build-wrong-hash' -Steam $true -Build '26266074' -WrongHash $true
     Invoke-MatrixCase $f 40
 
-    $f=New-MatrixFixture 'nonsteam-wrong-hash' $false '26266074' 'Portable DD\Dynamic Dungeons Editor' $true
+    Write-Host 'SCENARIO=nonsteam-wrong-hash'; $f=New-MatrixFixture -Name 'nonsteam-wrong-hash' -Steam $false -WrongHash $true
     Invoke-MatrixCase $f 40
 
-    $f=New-MatrixFixture 'missing-exe' $false '26266074' 'Portable DD\Dynamic Dungeons Editor' $false $true
+    Write-Host 'SCENARIO=missing-exe'; $f=New-MatrixFixture -Name 'missing-exe' -Steam $false -MissingExe $true
     Invoke-MatrixCase $f 40
 
-    $f=New-MatrixFixture 'missing-assembly' $false '26266074' 'Portable DD\Dynamic Dungeons Editor' $false $false $true
+    Write-Host 'SCENARIO=missing-assembly'; $f=New-MatrixFixture -Name 'missing-assembly' -Steam $false -MissingAssembly $true
     Invoke-MatrixCase $f 40
 
-    $f=New-MatrixFixture 'conflict-incomplete-loader' $false
+    Write-Host 'SCENARIO=conflict-incomplete-loader'; $f=New-MatrixFixture -Name 'conflict-incomplete-loader' -Steam $false
     $foreign=Join-Path $f.Root 'winhttp.dll'
     [IO.File]::WriteAllText($foreign,'foreign-loader',[Text.Encoding]::ASCII)
     Invoke-MatrixCase $f 0 -ExpectedFailure -Preserve @{foreign_loader=$foreign}
 
-    $f=New-MatrixFixture 'foreign-plugin-without-loader' $false
+    Write-Host 'SCENARIO=foreign-plugin-without-loader'; $f=New-MatrixFixture -Name 'foreign-plugin-without-loader' -Steam $false
     $foreign=Join-Path $f.Root 'BepInEx\plugins\Foreign.dll'
     [void][IO.Directory]::CreateDirectory((Split-Path -Parent $foreign))
     [IO.File]::WriteAllText($foreign,'not-an-assembly',[Text.Encoding]::ASCII)
     Invoke-MatrixCase $f 0 -ExpectedFailure -Preserve @{foreign_plugin=$foreign}
 
-    $f=New-MatrixFixture 'preexisting-ddoptimizer-destination' $false
+    Write-Host 'SCENARIO=preexisting-ddoptimizer-destination'; $f=New-MatrixFixture -Name 'preexisting-ddoptimizer-destination' -Steam $false
     $foreign=Join-Path $f.Root 'BepInEx\plugins\DDOptimizer.dll'
     [void][IO.Directory]::CreateDirectory((Split-Path -Parent $foreign))
     [IO.File]::WriteAllText($foreign,'foreign-ddoptimizer',[Text.Encoding]::ASCII)
     Invoke-MatrixCase $f 0 -ExpectedFailure -Preserve @{foreign_ddoptimizer=$foreign}
 
-    $f=New-MatrixFixture 'oversized-config-rejected' $false
+    Write-Host 'SCENARIO=oversized-config-rejected'; $f=New-MatrixFixture -Name 'oversized-config-rejected' -Steam $false
     $bytes=New-Object byte[] (1048577)
     for($i=0;$i -lt $bytes.Length;$i++){$bytes[$i]=65}
     [IO.File]::WriteAllBytes($f.Config,$bytes)
     Invoke-MatrixCase $f 0 -ExpectedFailure -Preserve @{oversized_config=$f.Config}
 
-    $f=New-MatrixFixture 'shared-pinned-bepinex-foreign-plugin' $false
+    Write-Host 'SCENARIO=shared-pinned-bepinex-foreign-plugin'; $f=New-MatrixFixture -Name 'shared-pinned-bepinex-foreign-plugin' -Steam $false
     Expand-Archive -LiteralPath $BepInExZip -DestinationPath $f.Root
     $foreign=Join-Path $f.Root 'BepInEx\plugins\ForeignHarmony.dll'
     [void][IO.Directory]::CreateDirectory((Split-Path -Parent $foreign))
