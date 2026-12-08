@@ -4,7 +4,7 @@ param(
     [Parameter(Mandatory=$true)][string]$BepInExZip,
     [Parameter(Mandatory=$true)][string]$OutputDirectory
 )
-# Owner live acceptance authorization: 2026-12-08. Test behavior unchanged; execution remains commit-message gated.
+# Owner live acceptance authorization: 2026-12-08. Final trigger after probe ownership-gate correction; execution remains commit-message gated.
 $ErrorActionPreference='Stop'
 # Live execution is authorized only by a fresh push; Actions reruns remain fail-closed.
 . (Join-Path $PSScriptRoot '../scripts/Deployment.ps1')
