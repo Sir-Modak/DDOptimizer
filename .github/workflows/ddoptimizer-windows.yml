@@ -687,13 +687,16 @@ jobs:
         shell: powershell
         env:
           DDOPTIMIZER_E2E_ROOT: ${{ env.DD_OFFLINE_FIXTURE }}
+          DDOPTIMIZER_E2E_LOG: ${{ runner.temp }}\ddoptimizer-offline-e2e-receipt.txt
           HTTP_PROXY: http://127.0.0.1:9
           HTTPS_PROXY: http://127.0.0.1:9
           ALL_PROXY: http://127.0.0.1:9
           NO_PROXY: ''
         run: |
           $ErrorActionPreference='Stop'
+          Remove-Item -LiteralPath $env:DDOPTIMIZER_E2E_LOG -Force -ErrorAction SilentlyContinue
           $p=Start-Process -FilePath $env:DD_OFFLINE_EXE -ArgumentList '/offline-e2e' -PassThru -Wait -WindowStyle Hidden
+          if(Test-Path -LiteralPath $env:DDOPTIMIZER_E2E_LOG){Get-Content -LiteralPath $env:DDOPTIMIZER_E2E_LOG|ForEach-Object{Write-Host ('E2E_RECEIPT='+$_)}}
           if($p.ExitCode -ne 0){throw ('gui-offline-e2e-exit-'+$p.ExitCode)}
           Write-Host 'GUI_OFFLINE_E2E=PASS'
 
