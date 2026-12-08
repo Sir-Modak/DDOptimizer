@@ -317,6 +317,24 @@ jobs:
           if((Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash -cne '00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36'){throw 'gui-installer-p7-runtime-hash'}
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_GUI_PAYLOAD='+$payload) -Encoding UTF8
 
+      - name: Materialize pinned BepInEx for offline package
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $name='BepInEx_win_x64_5.4.23.4.zip'
+          $expected='F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7'
+          $dir=Join-Path $env:RUNNER_TEMP ('ddoptimizer-bepinex-'+[guid]::NewGuid().ToString('N'))
+          [void][IO.Directory]::CreateDirectory($dir)
+          $archive=Join-Path $dir $name
+          $cached=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) ('DDOptimizer\cache\'+$name)
+          if((Test-Path -LiteralPath $cached -PathType Leaf) -and (Get-FileHash -LiteralPath $cached -Algorithm SHA256).Hash -ceq $expected){
+            Copy-Item -LiteralPath $cached -Destination $archive
+          } else {
+            Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.4/BepInEx_win_x64_5.4.23.4.zip' -OutFile $archive -TimeoutSec 120
+          }
+          if((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -cne $expected){throw 'gui-installer-bepinex-hash'}
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_GUI_BEPINEX='+$archive) -Encoding UTF8
+
       - name: Verify frozen runtime and clean installer inputs
         shell: powershell
         run: |
@@ -329,6 +347,10 @@ jobs:
           $preset=Get-Content -LiteralPath 'installer/payload/UserPreset.ps1' -Raw
           if($preset -cnotmatch [regex]::Escape("SessionMonitor=[ordered]@{Enabled='false'}") -or $preset -notmatch [regex]::Escape($runtime)){throw 'gui-installer-preset'}
           if((Get-Content -LiteralPath 'installer/payload/Test-PresetParser.ps1' -Raw) -notmatch [regex]::Escape('restart to change.", false')){throw 'gui-installer-parser-monitor'}
+          $offlineCommon=Get-Content -LiteralPath 'installer/payload/Common.ps1' -Raw
+          $offlineDeps=Get-Content -LiteralPath 'installer/payload/Dependencies.psd1' -Raw
+          if($offlineCommon -match 'Invoke-WebRequest|DownloadFile|WebClient' -or $offlineDeps -match 'SdkUrl|SdkVersion|SdkHash|https?://'){throw 'gui-installer-runtime-network-path'}
+          if((Get-FileHash -LiteralPath $env:DD_GUI_BEPINEX -Algorithm SHA256).Hash -cne 'F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7'){throw 'gui-installer-bepinex-input'}
 
       - name: Compile and self-test GUI installer
         shell: powershell
@@ -347,8 +369,8 @@ jobs:
             ('/out:'+$exe),
             ('/resource:'+(Join-Path $env:DD_GUI_PAYLOAD 'build/DDOptimizer.dll')+',DDOptimizer.Payload.DDOptimizer.dll'),
             ('/resource:'+(Join-Path $env:DD_GUI_PAYLOAD 'build/build.json')+',DDOptimizer.Payload.build.json'),
-            ('/resource:'+([IO.Path]::GetFullPath('scripts/Common.ps1'))+',DDOptimizer.Payload.Common.ps1'),
-            ('/resource:'+([IO.Path]::GetFullPath('scripts/Dependencies.psd1'))+',DDOptimizer.Payload.Dependencies.psd1'),
+            ('/resource:'+([IO.Path]::GetFullPath('installer/payload/Common.ps1'))+',DDOptimizer.Payload.Common.ps1'),
+            ('/resource:'+([IO.Path]::GetFullPath('installer/payload/Dependencies.psd1'))+',DDOptimizer.Payload.Dependencies.psd1'),
             ('/resource:'+([IO.Path]::GetFullPath('scripts/LoaderFiles.json'))+',DDOptimizer.Payload.LoaderFiles.json'),
             ('/resource:'+([IO.Path]::GetFullPath('scripts/Deployment.ps1'))+',DDOptimizer.Payload.Deployment.ps1'),
             ('/resource:'+([IO.Path]::GetFullPath('installer/payload/UserPreset.ps1'))+',DDOptimizer.Payload.UserPreset.ps1'),
@@ -356,6 +378,7 @@ jobs:
             ('/resource:'+([IO.Path]::GetFullPath('scripts/Install-UserPreset.ps1'))+',DDOptimizer.Payload.InstallUserPreset.ps1'),
             ('/resource:'+([IO.Path]::GetFullPath('scripts/Restore-UserPreset.ps1'))+',DDOptimizer.Payload.RestoreUserPreset.ps1'),
             ('/resource:'+([IO.Path]::GetFullPath('scripts/Uninstall.ps1'))+',DDOptimizer.Payload.Uninstall.ps1'),
+            ('/resource:'+$env:DD_GUI_BEPINEX+',DDOptimizer.Payload.BepInEx.zip'),
             ([IO.Path]::GetFullPath('installer/DDOptimizerSetup.cs'))
           )
           $diag=@(& $csc @args 2>&1)
@@ -375,21 +398,24 @@ jobs:
           [void][IO.Directory]::CreateDirectory($package)
           Copy-Item -LiteralPath (Join-Path $env:DD_GUI_OUT 'DDOptimizer-Setup.exe') -Destination $package
           Copy-Item -LiteralPath 'installer/README.txt' -Destination (Join-Path $package 'README.txt')
+          Copy-Item -LiteralPath $env:DD_GUI_BEPINEX -Destination (Join-Path $package 'BepInEx_win_x64_5.4.23.4.zip')
           $exeHash=(Get-FileHash -LiteralPath (Join-Path $package 'DDOptimizer-Setup.exe') -Algorithm SHA256).Hash
           @(
             ('DDOptimizer-Setup.exe SHA256 '+$exeHash),
             'Embedded DDOptimizer.dll SHA256 00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36',
+            'BepInEx_win_x64_5.4.23.4.zip SHA256 F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7',
             ('Source revision '+$env:GITHUB_SHA)
           )|Set-Content -LiteralPath (Join-Path $package 'SHA256.txt') -Encoding ASCII
           $zip=Join-Path $package 'DDOptimizer-0.2.0-GUI-Setup.zip'
-          Compress-Archive -LiteralPath (Join-Path $package 'DDOptimizer-Setup.exe'),(Join-Path $package 'README.txt'),(Join-Path $package 'SHA256.txt') -DestinationPath $zip -CompressionLevel Optimal
+          Compress-Archive -LiteralPath (Join-Path $package 'DDOptimizer-Setup.exe'),(Join-Path $package 'BepInEx_win_x64_5.4.23.4.zip'),(Join-Path $package 'README.txt'),(Join-Path $package 'SHA256.txt') -DestinationPath $zip -CompressionLevel Optimal
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $z=[IO.Compression.ZipFile]::OpenRead($zip)
           try{
             $names=@($z.Entries|ForEach-Object FullName|Sort-Object)
-            $expected=@('DDOptimizer-Setup.exe','README.txt','SHA256.txt')|Sort-Object
+            $expected=@('DDOptimizer-Setup.exe','BepInEx_win_x64_5.4.23.4.zip','README.txt','SHA256.txt')|Sort-Object
             if(($names -join '|') -cne ($expected -join '|')){throw 'gui-installer-package-members'}
           }finally{$z.Dispose()}
+          if((Get-FileHash -LiteralPath (Join-Path $package 'BepInEx_win_x64_5.4.23.4.zip') -Algorithm SHA256).Hash -cne 'F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7'){throw 'gui-installer-packaged-bepinex'}
           Write-Host ('GUI installer EXE SHA256 '+$exeHash)
           Write-Host ('GUI installer ZIP SHA256 '+(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash)
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_GUI_PACKAGE='+$package) -Encoding UTF8
