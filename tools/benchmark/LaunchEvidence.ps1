@@ -190,7 +190,7 @@ function Update-DDLaunchObservation($Observation,[string]$Directory,[string]$Tok
                     $matchesToken = $true
                 } else {
                     $command = (Get-CimInstance Win32_Process -Filter ('ProcessId=' + $process.Id) -ErrorAction Stop).CommandLine
-                    $matchesToken = $command -match ('(?:^|\s)-ddoptimizer-scenario\s+["]?' + $Token + '(?:["\s]|$)')
+                    $matchesToken = $command -match ('(?:^|\s)-ddoptimizer-(?:scenario|status-live)\s+["]?' + $Token + '(?:["\s]|$)')
                 }
                 if (-not $matchesToken) { $Observation.IdentityUnknown = $true; $state = 'editor-token-unconfirmed'; continue }
                 if (-not $Observation.Handle) {

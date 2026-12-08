@@ -18,7 +18,7 @@ $bepHash='F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7'
 $receipt=[ordered]@{
     Schema=1;Status='blocked';Stage='preflight';Reason=$null;Authorized=$false
     FromSHA256=$oldHash;ToSHA256=$newHash;RuntimeUpdated=$false;Rollback='not-required'
-    SetupSHA256=$null;SetupExitCode=$null;OriginalOwnsLoader=$null
+    SetupSHA256=$null;SetupExitCode=$null;OriginalOwnsLoader=$null;SteamInitiallyRunning=$null
     ProbeSHA256=$null;ProbeInstalled=$false;ProbeRemoved=$false;ConfigUnchanged=$false
     PresetTransactionBeforeSHA256=$null;PresetTransactionUnchanged=$false;ProofComplete=$false
     Requested=$false;OwnedProcess=$false;Exited=$false;ExitCode=$null
@@ -91,6 +91,37 @@ function Compile-Probe {
         throw 'live-probe-compile'
     }
     $out
+}
+function Resolve-SteamLauncher([int]$Session) {
+    $clients=@(Get-Process -Name steam -ErrorAction SilentlyContinue|Where-Object SessionId -eq $Session)
+    try{
+        $runningPaths=@($clients|ForEach-Object{$_.Path}|Where-Object{$_}|Select-Object -Unique)
+        if($runningPaths.Count -eq 1 -and (Test-Path -LiteralPath $runningPaths[0] -PathType Leaf)){
+            return [pscustomobject]@{Path=$runningPaths[0];WasRunning=$true}
+        }
+    }finally{foreach($client in $clients){$client.Dispose()}}
+    $candidates=[Collections.Generic.List[string]]::new()
+    foreach($regPath in @('HKCU:\Software\Valve\Steam','HKLM:\SOFTWARE\WOW6432Node\Valve\Steam')){
+        try{
+            $reg=Get-ItemProperty -LiteralPath $regPath -ErrorAction Stop
+            if($reg.SteamExe){[void]$candidates.Add(([string]$reg.SteamExe).Trim('"'))}
+            if($reg.SteamPath){[void]$candidates.Add((Join-Path ([string]$reg.SteamPath) 'steam.exe'))}
+            if($reg.InstallPath){[void]$candidates.Add((Join-Path ([string]$reg.InstallPath) 'steam.exe'))}
+        }catch{}
+    }
+    $pf86=[Environment]::GetFolderPath('ProgramFilesX86')
+    if($pf86){[void]$candidates.Add((Join-Path $pf86 'Steam\steam.exe'))}
+    foreach($candidate in @($candidates|Select-Object -Unique)){
+        try{
+            $full=[IO.Path]::GetFullPath($candidate)
+            $item=Get-Item -LiteralPath $full -Force -ErrorAction Stop
+            if(-not $item.PSIsContainer -and -not($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+               $item.Name -ieq 'steam.exe'){
+                return [pscustomobject]@{Path=$item.FullName;WasRunning=$false}
+            }
+        }catch{}
+    }
+    throw 'live-steam-unavailable'
 }
 function Test-OwnedCommand {
     if(-not $observation -or -not $observation.Handle -or $observation.Exited -or $observation.ForeignObserved -or $observation.IdentityUnknown){return $false}
@@ -274,11 +305,9 @@ try{
     if((Get-DDHash $probe) -cne $probeHash -or (Test-DDOtherExtensions $root $probeHash)){throw 'live-probe-install'}
 
     $session=(Get-Process -Id $PID).SessionId
-    $clients=@(Get-Process -Name steam -ErrorAction SilentlyContinue|Where-Object SessionId -eq $session)
-    try{
-        if($clients.Count -ne 1 -or -not $clients[0].Path){throw 'live-steam-unavailable'}
-        $steam=$clients[0].Path
-    }finally{foreach($client in $clients){$client.Dispose()}}
+    $steamInfo=Resolve-SteamLauncher $session
+    $steam=$steamInfo.Path
+    $receipt.SteamInitiallyRunning=[bool]$steamInfo.WasRunning
     $idle=Wait-DDSteamIdle $root
     if($idle.Status -ne 'ready'){throw 'live-steam-busy'}
 
@@ -295,7 +324,10 @@ try{
     Assert-DDEditorClosed $root
     $launch=[datetime]::UtcNow
     $receipt.Requested=$true
-    $launcher=Start-Process -FilePath $steam -ArgumentList @('-applaunch','1694430','-ddoptimizer-status-live',$token,'-logFile',('"'+(Join-Path $launchDir 'unity.log')+'"')) -PassThru
+    $steamArgs=@()
+    if(-not $steamInfo.WasRunning){$steamArgs+=@('-silent')}
+    $steamArgs+=@('-applaunch','1694430','-ddoptimizer-status-live',$token,'-logFile',('"'+(Join-Path $launchDir 'unity.log')+'"'))
+    $launcher=Start-Process -FilePath $steam -ArgumentList $steamArgs -PassThru
     try{}finally{$launcher.Dispose()}
 
     $receipt.Stage='observe'
