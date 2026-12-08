@@ -896,7 +896,8 @@ jobs:
           $installation=Find-DDInstallation ''
           if(@(Get-Process -Name 'Dynamic Dungeons Editor' -ErrorAction SilentlyContinue).Count){throw 'status-realbinding-editor-active'}
           $dotnet=Join-Path $env:DD_STATUS_SDK 'dotnet.exe'
-          $compiler=Join-Path $env:DD_STATUS_SDK 'sdk\8.0.415\Roslyn\bincore\csc.dll'
+          $build=Get-Content -LiteralPath (Join-Path $env:DD_STATUS_OUT 'build.json') -Raw|ConvertFrom-Json
+          $compiler=Join-Path $env:DD_STATUS_SDK ('sdk\'+[string]$build.SdkVersion+'\Roslyn\bincore\csc.dll')
           if(-not(Test-Path -LiteralPath $dotnet -PathType Leaf) -or -not(Test-Path -LiteralPath $compiler -PathType Leaf)){throw 'status-realbinding-sdk'}
           $refPack=@(Get-ChildItem -LiteralPath (Join-Path $env:DD_STATUS_SDK 'packs\Microsoft.NETCore.App.Ref') -Directory | Where-Object Name -Like '8.0.*')
           if($refPack.Count -ne 1){throw 'status-realbinding-refpack'}
