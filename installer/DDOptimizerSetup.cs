@@ -473,13 +473,17 @@ namespace DDOptimizerSetup
 
         internal static string Register(string gameRoot)
         {
-            string manager = ManagerPath;
+            return RegisterCore(gameRoot, ManagerPath, Constants.UninstallKey);
+        }
+
+        private static string RegisterCore(string gameRoot, string manager, string keyPath)
+        {
             string dir = Path.GetDirectoryName(manager);
             Directory.CreateDirectory(dir);
             if (!String.Equals(Path.GetFullPath(Application.ExecutablePath), Path.GetFullPath(manager), StringComparison.OrdinalIgnoreCase))
                 File.Copy(Application.ExecutablePath, manager, true);
 
-            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(Constants.UninstallKey))
+            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(keyPath))
             {
                 key.SetValue("DisplayName", "DDOptimizer 0.2.1");
                 key.SetValue("DisplayVersion", Constants.Version);
@@ -496,8 +500,12 @@ namespace DDOptimizerSetup
 
         internal static void Unregister()
         {
-            try { Registry.CurrentUser.DeleteSubKeyTree(Constants.UninstallKey, false); } catch { }
-            string manager = ManagerPath;
+            UnregisterCore(ManagerPath, Constants.UninstallKey);
+        }
+
+        private static void UnregisterCore(string manager, string keyPath)
+        {
+            try { Registry.CurrentUser.DeleteSubKeyTree(keyPath, false); } catch { }
             try
             {
                 if (!File.Exists(manager)) return;
@@ -506,6 +514,37 @@ namespace DDOptimizerSetup
                 else MoveFileEx(manager, null, 4);
             }
             catch { }
+        }
+
+        internal static bool SelfTest()
+        {
+            string token = Guid.NewGuid().ToString("N");
+            string keyPath = @"Software\DDOptimizer-SelfTest-" + token;
+            string directory = Path.Combine(Path.GetTempPath(), "DDOptimizer-Manager-SelfTest-" + token);
+            string manager = Path.Combine(directory, "DDOptimizer-Manager.exe");
+            string root = Path.Combine(Path.GetTempPath(), "DD Root " + token);
+            try
+            {
+                RegisterCore(root, manager, keyPath);
+                if (!File.Exists(manager)) return false;
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(keyPath))
+                {
+                    if (key == null) return false;
+                    if (!String.Equals(key.GetValue("InstallLocation") as string, root, StringComparison.Ordinal)) return false;
+                    if (!String.Equals(key.GetValue("ModifyPath") as string, "\"" + manager + "\"", StringComparison.Ordinal)) return false;
+                    object noModify = key.GetValue("NoModify");
+                    if (!(noModify is int) || (int)noModify != 0) return false;
+                }
+                UnregisterCore(manager, keyPath);
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(keyPath))
+                    if (key != null) return false;
+                return !File.Exists(manager);
+            }
+            finally
+            {
+                try { Registry.CurrentUser.DeleteSubKeyTree(keyPath, false); } catch { }
+                try { if (Directory.Exists(directory)) Directory.Delete(directory, true); } catch { }
+            }
         }
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -704,7 +743,8 @@ namespace DDOptimizerSetup
 
             ProcessStartInfo info = new ProcessStartInfo();
             info.FileName = update.SetupPath;
-            info.Arguments = "/apply-update /update-root \"" + EscapeArgument(target.Root) + "\" /update-cleanup \"" + EscapeArgument(update.Directory) + "\"";
+            info.Arguments = "/apply-update /update-root \"" + EscapeArgument(target.Root) + "\" /update-cleanup \"" + EscapeArgument(update.Directory) +
+                "\" /update-parent-pid " + Process.GetCurrentProcess().Id.ToString();
             info.WorkingDirectory = update.Directory;
             info.UseShellExecute = false;
             Process process = Process.Start(info);
@@ -753,6 +793,7 @@ namespace DDOptimizerSetup
         internal bool ApplyUpdate;
         internal string UpdateRoot;
         internal string UpdateCleanup;
+        internal int UpdateParentPid;
 
         internal static CommandLineOptions Parse(string[] args)
         {
@@ -772,6 +813,12 @@ namespace DDOptimizerSetup
                     if (++i >= args.Length || String.IsNullOrWhiteSpace(args[i])) throw new ArgumentException("Missing /update-cleanup value.");
                     result.UpdateCleanup = Path.GetFullPath(args[i]);
                 }
+                else if (String.Equals(arg, "/update-parent-pid", StringComparison.OrdinalIgnoreCase))
+                {
+                    int pid;
+                    if (++i >= args.Length || !Int32.TryParse(args[i], out pid) || pid <= 0) throw new ArgumentException("Invalid /update-parent-pid value.");
+                    result.UpdateParentPid = pid;
+                }
             }
             if (result.ApplyUpdate && String.IsNullOrEmpty(result.UpdateRoot))
                 throw new ArgumentException("/apply-update requires /update-root.");
@@ -781,8 +828,8 @@ namespace DDOptimizerSetup
         internal static bool SelfTest()
         {
             string root = Path.Combine(Path.GetTempPath(), "DD Root");
-            CommandLineOptions value = Parse(new string[] { "/apply-update", "/update-root", root, "/update-cleanup", Path.GetTempPath() });
-            return value.ApplyUpdate && !value.Uninstall &&
+            CommandLineOptions value = Parse(new string[] { "/apply-update", "/update-root", root, "/update-cleanup", Path.GetTempPath(), "/update-parent-pid", "42" });
+            return value.ApplyUpdate && !value.Uninstall && value.UpdateParentPid == 42 &&
                 String.Equals(value.UpdateRoot, Path.GetFullPath(root), StringComparison.OrdinalIgnoreCase);
         }
     }
@@ -828,12 +875,15 @@ namespace DDOptimizerSetup
         private readonly string cleanupAfterExit;
         private UpdateCheckResult checkedUpdate;
 
-        internal MainForm(bool uninstallMode, string preferredRoot, bool autoApplyUpdate, string cleanupDirectory)
+        private readonly int updateParentPid;
+
+        internal MainForm(bool uninstallMode, string preferredRoot, bool autoApplyUpdate, string cleanupDirectory, int parentPid)
         {
             uninstallRequested = uninstallMode;
             preferredGameRoot = preferredRoot;
             applyUpdateOnShown = autoApplyUpdate;
             cleanupAfterExit = cleanupDirectory;
+            updateParentPid = parentPid;
             Text = uninstallMode ? "DDOptimizer 0.2.1 — удаление" : "DDOptimizer 0.2.1 — установка";
             Font = new Font("Segoe UI", 9F);
             StartPosition = FormStartPosition.CenterScreen;
@@ -1022,13 +1072,35 @@ namespace DDOptimizerSetup
             {
                 LoadInstallations(preferredGameRoot);
                 if (uninstallRequested) uninstall.Focus();
-                else if (applyUpdateOnShown) BeginOperation(true);
+                else if (applyUpdateOnShown)
+                {
+                    if (!WaitForUpdateParent()) { Close(); return; }
+                    BeginOperation(true);
+                }
             };
         }
 
         private GameInstallation Selected
         {
             get { return installations.SelectedItem as GameInstallation; }
+        }
+
+        private bool WaitForUpdateParent()
+        {
+            if (updateParentPid <= 0) return true;
+            try
+            {
+                using (Process parent = Process.GetProcessById(updateParentPid))
+                {
+                    if (!parent.WaitForExit(15000))
+                    {
+                        MessageBox.Show(this, "Предыдущий DDOptimizer Manager не завершился. Обновление не запускалось.", "DDOptimizer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return false;
+                    }
+                }
+            }
+            catch (ArgumentException) { }
+            return true;
         }
 
         private void LoadInstallations(string preferredRootOverride = null)
@@ -1501,6 +1573,7 @@ namespace DDOptimizerSetup
                 if (!File.Exists(dependency) || !String.Equals(HashUtil.Sha256(dependency), Constants.BepInExHash, StringComparison.OrdinalIgnoreCase)) return 14;
                 if (!UpdateManifestParser.SelfTest()) return 16;
                 if (!CommandLineOptions.SelfTest()) return 17;
+                if (!RegistryIntegration.SelfTest()) return 18;
                 return 0;
             }
             catch { return 20; }
@@ -1530,7 +1603,7 @@ namespace DDOptimizerSetup
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new MainForm(options.Uninstall, options.UpdateRoot, options.ApplyUpdate, options.UpdateCleanup));
+            Application.Run(new MainForm(options.Uninstall, options.UpdateRoot, options.ApplyUpdate, options.UpdateCleanup, options.UpdateParentPid));
             return 0;
         }
     }
