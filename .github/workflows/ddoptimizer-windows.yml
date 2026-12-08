@@ -712,3 +712,68 @@ jobs:
             Remove-Item -LiteralPath $env:DD_OFFLINE_LIBRARY -Recurse -Force -ErrorAction Stop
           }
 
+  gui_matrix:
+    needs: gui_installer
+    if: github.repository == 'Sir-Modak/DDOptimizer' && github.event_name == 'push' && github.ref == 'refs/heads/codex/ddoptimizer-0.2.0' && contains(github.event.head_commit.message, '[gui-matrix]') && needs.gui_installer.result == 'success'
+    runs-on: [self-hosted, Windows, X64, ddoptimizer]
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact matrix revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Fetch exact installer artifact
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $headers=@{
+            Authorization=('Bearer '+$env:GH_TOKEN)
+            Accept='application/vnd.github+json'
+            'X-GitHub-Api-Version'='2022-11-28'
+            'User-Agent'='DDOptimizer-GUI-Matrix'
+          }
+          $list=Invoke-RestMethod -Headers $headers -Uri ('https://api.github.com/repos/Sir-Modak/DDOptimizer/actions/runs/'+$env:RUN_ID+'/artifacts')
+          $artifact=@($list.artifacts|Where-Object{$_.name -ceq 'DDOptimizer-0.2.0-GUI-Setup' -and -not $_.expired})
+          if($artifact.Count -ne 1){throw 'gui-matrix-artifact'}
+          $root=Join-Path $env:RUNNER_TEMP ('ddoptimizer-gui-matrix-'+[guid]::NewGuid().ToString('N'))
+          [void][IO.Directory]::CreateDirectory($root)
+          $outer=Join-Path $root 'artifact.zip'
+          Invoke-WebRequest -UseBasicParsing -Headers $headers -Uri $artifact[0].archive_download_url -OutFile $outer -TimeoutSec 120
+          Expand-Archive -LiteralPath $outer -DestinationPath $root
+          $exe=Join-Path $root 'DDOptimizer-Setup.exe'
+          $bep=Join-Path $root 'BepInEx_win_x64_5.4.23.4.zip'
+          if(-not(Test-Path -LiteralPath $exe -PathType Leaf)){throw 'gui-matrix-exe'}
+          if(-not(Test-Path -LiteralPath $bep -PathType Leaf)){throw 'gui-matrix-bepinex'}
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_MATRIX_EXE='+$exe) -Encoding UTF8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_MATRIX_BEP='+$bep) -Encoding UTF8
+
+      - name: Parse simulation harness
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          [void][scriptblock]::Create((Get-Content -LiteralPath 'tests/Windows-GuiInstallerMatrix.ps1' -Raw))
+
+      - name: Run isolated installer compatibility matrix
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          & .\tests\Windows-GuiInstallerMatrix.ps1 -SetupExe $env:DD_MATRIX_EXE -BepInExZip $env:DD_MATRIX_BEP
+          if($LASTEXITCODE -ne 0){throw ('gui-matrix-exit-'+$LASTEXITCODE)}
+          $json=Join-Path $env:RUNNER_TEMP 'DDOptimizer-GUI-Matrix.json'
+          if(-not(Test-Path -LiteralPath $json -PathType Leaf)){throw 'gui-matrix-json-missing'}
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_MATRIX_JSON='+$json) -Encoding UTF8
+
+      - name: Upload matrix receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: DDOptimizer-GUI-Installer-Matrix
+          path: ${{ env.DD_MATRIX_JSON }}
+          if-no-files-found: error
+          retention-days: 30
+
