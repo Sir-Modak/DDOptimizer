@@ -74,12 +74,76 @@ try{
             $installState.JournalValid=$false
         }
     }
+    function Get-AllTypeDefinitions($types){
+        foreach($type in $types){
+            $type
+            if($type.HasNestedTypes){Get-AllTypeDefinitions $type.NestedTypes}
+        }
+    }
+    function Format-ILOperand($operand){
+        if($null -eq $operand){return $null}
+        if($operand -is [Mono.Cecil.MethodReference]){return ('method:'+([string]$operand.FullName))}
+        if($operand -is [Mono.Cecil.FieldReference]){return ('field:'+([string]$operand.FullName))}
+        if($operand -is [Mono.Cecil.TypeReference]){return ('type:'+([string]$operand.FullName))}
+        if($operand -is [Mono.Cecil.Cil.Instruction]){return ('IL_'+('{0:X4}' -f $operand.Offset))}
+        if($operand -is [Mono.Cecil.Cil.Instruction[]]){return (@($operand|ForEach-Object{'IL_'+('{0:X4}' -f $_.Offset)}) -join ',')}
+        if($operand -is [string]){
+            $value=($operand -replace '[\x00-\x1F]',' ')
+            if($value.Length -gt 160){$value=$value.Substring(0,160)}
+            return ('str:'+$value)
+        }
+        $value=[string]$operand
+        if($value.Length -gt 200){$value=$value.Substring(0,200)}
+        $value
+    }
+    function Get-ILView($method){
+        if(-not $method.HasBody){return @()}
+        @($method.Body.Instructions|Select-Object -First 320|ForEach-Object{
+            [pscustomobject]@{
+                Offset=('IL_'+('{0:X4}' -f $_.Offset))
+                Op=[string]$_.OpCode.Code
+                Operand=Format-ILOperand $_.Operand
+            }
+        })
+    }
+    $allTypes=@(Get-AllTypeDefinitions $module.Types)
+    $multi=@($allTypes|Where-Object FullName -eq 'DynamicDungeons.MultiWindowSystem.MultiWindow')
+    $pluginInterface=@($allTypes|Where-Object FullName -eq 'DynamicDungeons.MultiWindowSystem.PluginInterface')
+    $showMachines=@($allTypes|Where-Object{
+        $_.FullName -like 'DynamicDungeons.MultiWindowSystem.MultiWindow/*' -and $_.Name -match 'ShowWindow'
+    })
+    $playerWindow=[ordered]@{
+        MultiWindowCount=$multi.Count
+        PluginInterfaceCount=$pluginInterface.Count
+        StateMachineTypes=@($showMachines|ForEach-Object{[string]$_.FullName})
+        MultiWindowFields=if($multi.Count -eq 1){@($multi[0].Fields|ForEach-Object{
+            [pscustomobject]@{Name=$_.Name;Type=[string]$_.FieldType.FullName;Static=$_.IsStatic}
+        })}else{@()}
+        Methods=@()
+    }
+    $targets=@()
+    if($multi.Count -eq 1){$targets+=@($multi[0].Methods|Where-Object{$_.Name -in @('ShowWindow','HideWindow','HideProjectedWindow','OnSceneTransition','get_IsPlayerWindowShown')})}
+    if($pluginInterface.Count -eq 1){$targets+=@($pluginInterface[0].Methods|Where-Object{$_.Name -in @('Start','StartWindow','StartFullscreenById','StartWindowById','ShowBorderlessWindow','ShowExternalWindow','CloseExternalWindow')})}
+    foreach($state in $showMachines){$targets+=@($state.Methods|Where-Object{$_.Name -in @('MoveNext','.ctor')})}
+    $playerWindow.Methods=@($targets|ForEach-Object{
+        [pscustomobject]@{
+            Type=[string]$_.DeclaringType.FullName
+            Name=$_.Name
+            Static=$_.IsStatic
+            Return=[string]$_.ReturnType.FullName
+            Parameters=@($_.Parameters|ForEach-Object{[string]$_.ParameterType.FullName})
+            BodySize=if($_.HasBody){$_.Body.CodeSize}else{0}
+            IL=Get-ILView $_
+        }
+    })
+
     $result=[ordered]@{
         Schema=1
         Revision=$env:GITHUB_SHA
         ReadOnly=$true
         AssemblySHA256=(Get-FileHash -LiteralPath $installation.Assembly -Algorithm SHA256).Hash
         InstalledState=$installState
+        PlayerWindowDiagnostic=$playerWindow
         Candidates=@($rows|Sort-Object Type|Select-Object -First 200)
     }
     $result|ConvertTo-Json -Depth 8|Set-Content -LiteralPath $OutputPath -Encoding UTF8
