@@ -103,6 +103,10 @@ jobs:
                 [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $checkout $relative),[ref]$tokens,[ref]$parseErrors)
                 if($parseErrors.Count){throw ('c6f-powershell-syntax-'+$parseErrors[0].ErrorId)}
               }
+              $c6Command=Get-Command -Name (Join-Path $checkout 'tests/Windows-C6Batch.ps1') -CommandType ExternalScript -ErrorAction Stop
+              foreach($required in @('RunDirectory','PackageDirectory','Mode')){if(-not $c6Command.Parameters.ContainsKey($required)){throw ('c6f-entrypoint-parameter-'+$required)}}
+              $buildCommand=Get-Command -Name (Join-Path $checkout 'scripts/Build.ps1') -CommandType ExternalScript -ErrorAction Stop
+              foreach($required in @('GameRoot','ScenarioOutput','ScenarioOnly','C6Scenario')){if(-not $buildCommand.Parameters.ContainsKey($required)){throw ('c6f-build-parameter-'+$required)}}
               & (Join-Path $checkout $testScript) -RunDirectory (Join-Path $env:RUNNER_TEMP $env:DD_QA_CHECKOUT) -PackageDirectory (Join-Path $env:GITHUB_WORKSPACE ($env:DD_QA_CHECKOUT + '-package')) -Mode $c6Mode
             } else {
               & (Join-Path $checkout $testScript) -RunDirectory (Join-Path $env:RUNNER_TEMP $env:DD_QA_CHECKOUT) -PackageDirectory (Join-Path $env:GITHUB_WORKSPACE ($env:DD_QA_CHECKOUT + '-package'))
