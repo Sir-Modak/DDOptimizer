@@ -734,6 +734,43 @@ namespace DDOptimizerSetup
             }
         }
 
+        internal static bool SelfTest(string dependencyPath)
+        {
+            string root = Path.Combine(Path.GetTempPath(), "DDOptimizer-Update-SelfTest-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            string package = Path.Combine(root, "fixture.zip");
+            PreparedUpdate prepared = null;
+            try
+            {
+                using (ZipArchive archive = ZipFile.Open(package, ZipArchiveMode.Create))
+                {
+                    archive.CreateEntryFromFile(Application.ExecutablePath, "DDOptimizer-Setup.exe", CompressionLevel.NoCompression);
+                    archive.CreateEntryFromFile(dependencyPath, Constants.BepInExName, CompressionLevel.NoCompression);
+                    ZipArchiveEntry readme = archive.CreateEntry("README.txt", CompressionLevel.NoCompression);
+                    using (StreamWriter writer = new StreamWriter(readme.Open())) writer.Write("fixture");
+                }
+                prepared = Prepare(package);
+                if (!File.Exists(prepared.SetupPath) || !File.Exists(Path.Combine(prepared.Directory, Constants.BepInExName))) return false;
+                TryCleanup(prepared.Directory);
+                prepared = null;
+
+                string bad = Path.Combine(root, "bad.zip");
+                using (ZipArchive archive = ZipFile.Open(bad, ZipArchiveMode.Create))
+                {
+                    ZipArchiveEntry entry = archive.CreateEntry("README.txt", CompressionLevel.NoCompression);
+                    using (StreamWriter writer = new StreamWriter(entry.Open())) writer.Write("missing setup");
+                }
+                try { Prepare(bad); return false; }
+                catch (InvalidDataException) { }
+                return true;
+            }
+            finally
+            {
+                if (prepared != null) TryCleanup(prepared.Directory);
+                try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch { }
+            }
+        }
+
         internal static Process Launch(PreparedUpdate update, string gameRoot)
         {
             if (update == null || String.IsNullOrEmpty(update.SetupPath) || !File.Exists(update.SetupPath))
@@ -1574,6 +1611,7 @@ namespace DDOptimizerSetup
                 if (!UpdateManifestParser.SelfTest()) return 16;
                 if (!CommandLineOptions.SelfTest()) return 17;
                 if (!RegistryIntegration.SelfTest()) return 18;
+                if (!UpdatePackage.SelfTest(dependency)) return 19;
                 return 0;
             }
             catch { return 20; }
