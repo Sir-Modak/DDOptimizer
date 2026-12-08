@@ -66,7 +66,15 @@ internal sealed class StatusLiveProbe : BaseUnityPlugin
 
     private void Update()
     {
-        if (root == null || scenario == null) return;
+        if (root == null) return;
+        if (File.Exists(Path.Combine(root, "quit")))
+        {
+            try { Write("quit-accepted", "native-force-quit"); } catch { }
+            scenario = null;
+            try { ConfirmExitOnApplication.ForceQuit(); } catch { try { Application.Quit(); } catch { } }
+            return;
+        }
+        if (scenario == null) return;
         try
         {
             if (!scenario.MoveNext()) scenario = null;
