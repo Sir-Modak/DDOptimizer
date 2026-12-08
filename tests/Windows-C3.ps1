@@ -2,7 +2,7 @@
 param([string]$RunDirectory,[string]$PackageDirectory)
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '../scripts/Deployment.ps1')
-$env:DD_P5_TOKEN=$null
+$token=$env:DD_P5_TOKEN;$env:DD_P5_TOKEN=$null
 [void][IO.Directory]::CreateDirectory($RunDirectory)
 [void][IO.Directory]::CreateDirectory($PackageDirectory)
 $repo=Split-Path -Parent $PSScriptRoot
@@ -20,7 +20,36 @@ try{
     $build=Join-Path $RunDirectory 'build'
     $sdk=Join-Path $RunDirectory 'sdk'
     $adapter=Join-Path $RunDirectory 'DDScenario.dll'
-    & (Join-Path $repo 'scripts/Build.ps1') -GameRoot $i.Root -C3Candidate -VerifyReproducible -ExtractSdkTo $sdk -OutputDirectory $build -ScenarioOutput $adapter
+    # Reuse the already twice-deterministic compiled candidate and QA adapter
+    # after the fixture harness failed, never rebuild for a compiler invocation
+    # correction. Exact upstream artifact and every payload hash are pinned.
+    if(-not $token){throw 'c3-resume-token'}
+    $r.Stage='reuse-verified-compiled-artifact'
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
+    $ProgressPreference='SilentlyContinue'
+    $zip=Join-Path $RunDirectory 'compiled.zip'
+    $headers=@{Authorization='Bearer '+$token;Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}
+    try{Invoke-WebRequest -UseBasicParsing -Uri 'https://api.github.com/repos/Sir-Modak/DDOptimizer/actions/artifacts/16149604237/zip' -Headers $headers -OutFile $zip -TimeoutSec 60}finally{$headers=$null;$token=$null}
+    if((Get-DDHash $zip) -cne 'DEA0212C1A4808A2927A727F1EC29A034C4AF977CBB68E771BCDB961EA93E1F7'){throw 'c3-resume-artifact-hash'}
+    [void][IO.Directory]::CreateDirectory($build)
+    $z=[IO.Compression.ZipFile]::OpenRead($zip)
+    try{
+        foreach($n in @('DDOptimizer.dll','build.json','AvProLatencyPins.cs','DDScenario.dll')){
+            $entry=@($z.Entries|Where-Object FullName -ceq $n)
+            if($entry.Count -ne 1 -or $entry[0].Length -gt 1048576){throw 'c3-resume-entry'}
+            $dest=if($n -eq 'DDScenario.dll'){$adapter}else{Join-Path $build $n}
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry[0],$dest,$false)
+        }
+    }finally{$z.Dispose()}
+    if((Get-DDHash (Join-Path $build 'DDOptimizer.dll')) -cne '6D49B7711657ED6DD71160088A3B7F740F6F4B56F67C7099B8FF1D09E9BEBEA7' -or
+       (Get-DDHash $adapter) -cne '8FD3EB222671E8C28D5DF21D974A2FAC409D3DBDD847B988AB299241701AF102'){throw 'c3-resume-binary-hash'}
+    $r.RuntimeRebuilt=$false;$r.CompiledArtifact=16149604237;$r.CompiledRevision='008260197561918904a087b771abd7d9e58dc4b7'
+    $r.Stage='fixture-sdk'
+    $sdkZip=Join-Path $RunDirectory 'sdk.zip'
+    Get-DDArchive $sdkZip $script:DDDependencies.SdkUrl $script:DDDependencies.SdkHash SHA512
+    [IO.Compression.ZipFile]::ExtractToDirectory($sdkZip,$sdk)
+    [IO.File]::Delete($sdkZip)
     $manifest=Get-Content -LiteralPath (Join-Path $build 'build.json') -Raw|ConvertFrom-Json
     $candidate=Join-Path $build 'DDOptimizer.dll'
     if($manifest.MatchingBuilds -ne 2 -or $manifest.PluginSHA256 -cne (Get-DDHash $candidate) -or $manifest.PluginSHA256 -ceq $r.BaselineRuntimeSHA256){throw 'c3-candidate-identity'}
@@ -47,10 +76,14 @@ try{
     # Windows CreateProcess limit: full .NET reference-pack paths can exceed
     # 32767 characters. Roslyn response file keeps the actual command short.
     $response=Join-Path $RunDirectory 'fixture.rsp'
-    $args=@($options)+@($refs)+@('/out:'+$exe,(Join-Path $PSScriptRoot 'C3Fixture.cs'))
-    [IO.File]::WriteAllLines($response,[string[]]@($args|ForEach-Object {'"'+$_+'"'}),[Text.UTF8Encoding]::new($false))
+    $compilerArgs=@($options|Where-Object {$_ -ne '/noconfig'})+@($refs)+@(
+        ('/out:'+$exe),
+        (Join-Path $PSScriptRoot 'C3Fixture.cs')
+    )
+    if($compilerArgs[-1] -cnotlike '*C3Fixture.cs' -or -not(Test-Path -LiteralPath $compilerArgs[-1] -PathType Leaf)){throw 'c3-fixture-source-argument'}
+    [IO.File]::WriteAllLines($response,[string[]]@($compilerArgs|ForEach-Object {'"'+$_+'"'}),[Text.UTF8Encoding]::new($false))
     $oldEA=$ErrorActionPreference;$ErrorActionPreference='Continue'
-    try{$diagnostics=@(& $dotnet $compiler ('@'+$response) 2>&1);$compileCode=$LASTEXITCODE}finally{$ErrorActionPreference=$oldEA}
+    try{$diagnostics=@(& $dotnet $compiler '/noconfig' ('@'+$response) 2>&1);$compileCode=$LASTEXITCODE}finally{$ErrorActionPreference=$oldEA}
     if($compileCode -ne 0 -or -not(Test-Path -LiteralPath $exe -PathType Leaf)){
         $r.CompilerCodes=@([regex]::Matches(($diagnostics -join " "),'CS\d{4}')|ForEach-Object Value|Select-Object -Unique)
         throw 'c3-fixture-compile'
