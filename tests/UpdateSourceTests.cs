@@ -150,12 +150,25 @@ internal static class UpdateSourceTests
                 ghTransport.Requests[0] == "GET " + gh.MetadataUri.AbsoluteUri &&
                 ghTransport.Requests[1] == "GET " + manifestUrl, "github-request-sequence");
 
-            FakeTransport networkFail = new FakeTransport();
-            networkFail.FailNetwork = true;
-            bool failed = false;
-            try { UpdateClient.Check(direct, networkFail, "0.2.1", "0.2.1"); }
-            catch (InvalidOperationException) { failed = true; }
-            Need(failed, "network-failure-propagated");
+            string previousStateDir = Path.Combine(Path.GetTempPath(), "ddoptimizer-update-previous-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(previousStateDir);
+            string previousState = Path.Combine(previousStateDir, "installed-state.bin");
+            File.WriteAllBytes(previousState, Encoding.ASCII.GetBytes("working-version"));
+            string previousHash = Sha256(File.ReadAllBytes(previousState));
+            try
+            {
+                FakeTransport networkFail = new FakeTransport();
+                networkFail.FailNetwork = true;
+                bool failed = false;
+                try { UpdateClient.Check(direct, networkFail, "0.2.1", "0.2.1"); }
+                catch (InvalidOperationException) { failed = true; }
+                Need(failed, "network-failure-propagated");
+                Need(Sha256(File.ReadAllBytes(previousState)) == previousHash, "network-failure-preserves-previous-state");
+            }
+            finally
+            {
+                try { Directory.Delete(previousStateDir, true); } catch { }
+            }
 
             directTransport.Text[manifestUrl] = json;
             available = UpdateClient.Check(direct, directTransport, "0.2.1", "0.2.1");
@@ -168,10 +181,17 @@ internal static class UpdateSourceTests
             byte[] tampered = Encoding.UTF8.GetBytes("tampered-update-fixture");
             FakeTransport tamperTransport = new FakeTransport();
             tamperTransport.Files[packageUrl] = tampered;
+            string preservedDir = Path.Combine(Path.GetTempPath(), "ddoptimizer-update-preserved-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(preservedDir);
+            string preserved = Path.Combine(preservedDir, "installed-state.bin");
+            File.WriteAllBytes(preserved, Encoding.ASCII.GetBytes("previous-version"));
+            string preservedHash = Sha256(File.ReadAllBytes(preserved));
             bool tamperRejected = false;
             try { UpdateClient.DownloadVerified(available.Manifest, tamperTransport, temp); }
             catch (InvalidDataException) { tamperRejected = true; }
             Need(tamperRejected, "reject-tamper-before-setup");
+            Need(Sha256(File.ReadAllBytes(preserved)) == preservedHash, "tamper-preserves-previous-state");
+            try { Directory.Delete(preservedDir, true); } catch { }
 
             string packageRoot = Path.Combine(Path.GetTempPath(), "ddoptimizer-update-package-test-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(packageRoot);
