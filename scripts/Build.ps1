@@ -33,7 +33,7 @@ try {
     [IO.Compression.ZipFile]::ExtractToDirectory($sdkArchive, $sdk)
     $dotnet = Join-Path $sdk 'dotnet.exe'
     $compiler = Join-Path $sdk ("sdk/{0}/Roslyn/bincore/csc.dll" -f $script:DDDependencies.SdkVersion)
-    $sources = @('DDOptimizer.cs', 'CompatibilityGate.cs', 'StatusOverlay.cs', 'ThumbnailPatch.cs', 'CatalogTexturePatch.cs', 'CatalogLayoutPatch.cs', 'SessionMonitor.cs') | ForEach-Object { Join-Path $PSScriptRoot "../src/$_" }
+    $sources = @('DDOptimizer.cs', 'CompatibilityGate.cs', 'StatusOverlay.cs', 'MainMenuGate.cs', 'ThumbnailPatch.cs', 'CatalogTexturePatch.cs', 'CatalogLayoutPatch.cs', 'SessionMonitor.cs') | ForEach-Object { Join-Path $PSScriptRoot "../src/$_" }
     $refs = @('mscorlib.dll', 'System.dll', 'System.Core.dll', 'netstandard.dll', 'UnityEngine.dll',
         'UnityEngine.CoreModule.dll', 'UnityEngine.VideoModule.dll', 'UnityEngine.UI.dll', 'UnityEngine.UIModule.dll') | ForEach-Object { Join-Path $installation.Root "$script:DDManaged/$_" }
     $refs += @('BepInEx.dll', '0Harmony.dll') | ForEach-Object { Join-Path $loader "BepInEx/core/$_" }
