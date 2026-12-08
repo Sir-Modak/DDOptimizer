@@ -779,7 +779,7 @@ jobs:
           retention-days: 30
 
   status_release:
-    if: github.repository == 'Sir-Modak/DDOptimizer' && github.event_name == 'push' && github.ref == 'refs/heads/release/ddoptimizer-0.2.1-status'
+    if: github.repository == 'Sir-Modak/DDOptimizer' && github.event_name == 'push' && github.ref == 'refs/heads/release/ddoptimizer-0.2.1-status' && !contains(github.event.head_commit.message, '[lifecycle-diag]') && !contains(github.event.head_commit.message, '[status-live-authorized]')
     runs-on: [self-hosted, Windows, X64, ddoptimizer]
     timeout-minutes: 15
     steps:
@@ -1083,6 +1083,40 @@ jobs:
         with:
           name: DDOptimizer-0.2.1-GUI-Setup
           path: ${{ env.DD_STATUS_PACKAGE }}
+          if-no-files-found: error
+          retention-days: 30
+
+
+  status_lifecycle_diag:
+    if: github.repository == 'Sir-Modak/DDOptimizer' && github.event_name == 'push' && github.ref == 'refs/heads/release/ddoptimizer-0.2.1-status' && contains(github.event.head_commit.message, '[lifecycle-diag]')
+    runs-on: [self-hosted, Windows, X64, ddoptimizer]
+    timeout-minutes: 5
+    steps:
+      - name: Checkout exact lifecycle diagnostic revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Collect read-only menu/editor/player lifecycle metadata
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:GITHUB_REPOSITORY -cne 'Sir-Modak/DDOptimizer' -or
+             $env:GITHUB_REF -cne 'refs/heads/release/ddoptimizer-0.2.1-status'){throw 'lifecycle-diagnostic-scope'}
+          $out=Join-Path $env:RUNNER_TEMP 'DDOptimizer-0.2.1-lifecycle-expanded.json'
+          & .\tests\Windows-021MenuLifecycleDiagnostic.ps1 -OutputPath $out
+          if(-not(Test-Path -LiteralPath $out -PathType Leaf)){throw 'lifecycle-diagnostic-missing'}
+          $d=Get-Content -LiteralPath $out -Raw|ConvertFrom-Json
+          if(-not $d.ReadOnly -or @($d.Candidates).Count -lt 1){throw 'lifecycle-diagnostic-empty'}
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD021_LIFECYCLE_DIAG='+$out) -Encoding UTF8
+
+      - name: Upload expanded lifecycle metadata
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: DDOptimizer-0.2.1-Lifecycle-Expanded
+          path: ${{ env.DD021_LIFECYCLE_DIAG }}
           if-no-files-found: error
           retention-days: 30
 
