@@ -36,6 +36,17 @@ internal static class RealBinding
         using var unity = AssemblyDefinition.ReadAssembly(args[1]);
         using var plugin = AssemblyDefinition.ReadAssembly(args[2]);
         var patch = plugin.MainModule.GetType("ThumbnailPatch");
+        var menu = game.MainModule.GetType("DynamicDungeons.MainMenu.CampaignLoader");
+        Require(menu != null && menu.BaseType != null && menu.BaseType.FullName == "UnityEngine.MonoBehaviour" &&
+            menu.Methods.Any(m => m.Name == "Start" && !m.IsStatic && m.ReturnType.FullName == "System.Void" && m.Parameters.Count == 0),
+            "DD main-menu controller binding changed.");
+        var unityObject = unity.MainModule.GetType("UnityEngine.Object");
+        Require(unityObject != null && unityObject.Methods.Any(m => m.Name == "FindObjectsOfType" && m.IsStatic &&
+            m.ReturnType.FullName == "UnityEngine.Object[]" && m.Parameters.Count == 1 &&
+            m.Parameters[0].ParameterType.FullName == "System.Type"),
+            "Unity main-menu object discovery binding changed.");
+        Require(plugin.MainModule.GetType("MainMenuGate") != null && plugin.MainModule.GetType("StatusOverlay") != null,
+            "Compiled status lifecycle components are missing.");
         var type = game.MainModule.GetType("DynamicDungeons.FileHandling.LoadedFiles.LoadedVideoUrl");
         var frame = type.Methods.Single(m => Signature(m, type.FullName, "ProcessFrame", "System.Void",
             "UnityEngine.Video.VideoPlayer", "System.Int64"));
