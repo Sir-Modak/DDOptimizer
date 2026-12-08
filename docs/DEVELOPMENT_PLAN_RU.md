@@ -2,7 +2,7 @@
 
 ## Актуальное решение куратора — 08.12.2026
 
-Владелец утвердил переход к пересмотренному плану [аудита](CURATOR_AUDIT_P5_RU.md). **Единственное активное задание в ветке cpu/ddoptimizer-0.3.0: [C3 — AVPro Standard Latency](CHAT_DEVELOPER_TASK_C3_RU.md)**. C0/C1/C1.1 приняты в измеренном объёме; C2 завершён выбором одного кандидата. C4/C5 не активированы. P7 версии 0.2.0 технически принят; её ветка и пакет защищены. Владелец разрешил переход с конкретными остаточными рисками P6 (решение куратора 4ec074f); это не полный PASS P6 и не разрешение на публикацию или merge. Исторические записи ниже сохраняются как история.
+Владелец утвердил переход к пересмотренному плану [аудита](CURATOR_AUDIT_P5_RU.md). **Единственное активное задание в ветке cpu/ddoptimizer-0.3.0: [C4 — подготовка обратимого практического сравнения](CHAT_DEVELOPER_TASK_C4_RU.md)**. C0/C1/C1.1 приняты в измеренном объёме; C2 завершён выбором одного кандидата, C3 принят в offline scope. Практический C4 — после отдельного необходимого допуска на временную замену установленной DLL; C5 не активирован. P7 версии 0.2.0 технически принят; её ветка и пакет защищены. Владелец разрешил переход с конкретными остаточными рисками P6 (решение куратора 4ec074f); это не полный PASS P6 и не разрешение на публикацию или merge. Исторические записи ниже сохраняются как история.
 
 | Этап | Текущий статус |
 | --- | --- |
@@ -19,8 +19,9 @@
 | P7 | Технически принят: проверенный ZIP, без публикации |
 | C0/C1/C1.1 | Приняты в измеренном объёме |
 | C2 | Выбран AVPro Standard Latency |
-| C3 | Активен: один opt-in кандидат, сборка и целевые offline tests |
-| C4/C5 | Не активированы |
+| C3 | Принят в offline scope; кандидат 6D49B771… заморожен, QA-only |
+| C4 | Активна подготовка обратимого практического A/B; фактическая замена DLL пока не разрешена |
+| C5 | Не активирован |
 
 Результат [P4 run 47439747930](https://github.com/Sir-Modak/DDOptimizer/actions/runs/47439747930), artifact 15897816440, revision 5c7a43f83cd0333e4062da8c25cb8f9c078a7020: обе фазы valid, execution complete, overall invalid/partially-matched, 2/4 valid windows, rollback/source verified, profile rollback not verified. Статика Private −48.91%, Dedicated −39.23%; динамика Private −42.30%, Dedicated −39.17%, main-camera FPS +24.97%, CPU +1.59% относительных. Детали, исходные хеши и ограничения — в аудите. Пройденные тесты не повторять.
 
@@ -358,3 +359,7 @@ Final read-only [run 47887614475](https://github.com/Sir-Modak/DDOptimizer/actio
 ### 0.3.0 — C3 compiled candidate, partial offline evidence
 
 [Отчёт C3](C3_AVPRO_STANDARD_LATENCY_REPORT_RU.md), [DLL and bridge fixture 16149567768](https://github.com/Sir-Modak/DDOptimizer/actions/runs/48021374261/artifacts/16149567768), [config fixture 16149924291](https://github.com/Sir-Modak/DDOptimizer/actions/runs/48022182811/artifacts/16149924291). Candidate 6D49B771…BEA7 deterministic, 46 actual compiled bridge/binding fixture checks PASS, native config fixture PASS. Actual Harmony detour lifecycle not confirmed (synthetic .NET8 NullReferenceException), remaining fixture tail not run; C3 partial, no C4. QA-only scope, default false, five optimization/monitor sources preserved, owner DLL/config/journal/game unchanged. No editor run or installation mutation.
+
+### Решение куратора C3 → C4
+
+[ТЗ C4, §1](CHAT_DEVELOPER_TASK_C4_RU.md): независимо сверены 4 архива, exact candidate 6D49B771…, 46 binding/bridge PASS, config PASS, Desktop CLR actual transpiler lifecycle PASS. Сбой .NET8 не является доказанным дефектом runtime. Unity Mono и экономия CPU не измерены. Подготовить одну обратимую временную замену с точным rollback; сравнивать same DLL off/on, остановка при функциональном отказе. Не повторять C3. 0.2.0 защищена.
