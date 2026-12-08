@@ -28,6 +28,12 @@ namespace DDOptimizerSetup
         internal const string GameHash = "A3416F140BE5EEF52E235E877E0D95219189B62C1CE3135D4461BD9D8900FE2A";
         internal const string PluginHash = "B042F4A721003E0B42521E1D93576FDAB85B02B1A195C99D2B03457F1ABC4289";
         internal const string PreviousPluginHash = "00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36";
+        internal const string Legacy021PluginHash = "7ACC140845D4C52BA750E5ADFAA8A1590445780D175A4086D29CE5219A75B811";
+        internal static bool IsPreviousPluginHash(string hash)
+        {
+            return String.Equals(hash, PreviousPluginHash, StringComparison.OrdinalIgnoreCase) ||
+                   String.Equals(hash, Legacy021PluginHash, StringComparison.OrdinalIgnoreCase);
+        }
         internal const string BepInExName = "BepInEx_win_x64_5.4.23.4.zip";
         internal const string BepInExHash = "F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7";
         internal const string JournalName = "DDOptimizer-0.2-install.json";
@@ -143,7 +149,7 @@ namespace DDOptimizerSetup
         {
             string state = Supported ? (VerifiedBaseline ? "verified baseline" : "структурно распознана") : "НЕ РАСПОЗНАНА";
             if (Installed) state += ", DDOptimizer 0.2.1 установлен";
-            else if (PreviousInstalled) state += ", DDOptimizer 0.2.0 установлен";
+            else if (PreviousInstalled) state += ", совместимая предыдущая версия DDOptimizer установлена";
             if (HasJournal && !EnvironmentHealthy) state += ", УСТАНОВКА ПОВРЕЖДЕНА/КОНФЛИКТ";
             string identity = String.IsNullOrEmpty(BuildId) ? "manual/portable" : ("Steam build " + BuildId);
             return Root + "  —  " + identity + "  —  " + state;
@@ -314,7 +320,7 @@ namespace DDOptimizerSetup
                 bool hasJournal = File.Exists(journal);
                 string pluginHash = File.Exists(plugin) ? HashUtil.Sha256(plugin) : null;
                 bool currentPlugin = String.Equals(pluginHash, Constants.PluginHash, StringComparison.OrdinalIgnoreCase);
-                bool previousPlugin = String.Equals(pluginHash, Constants.PreviousPluginHash, StringComparison.OrdinalIgnoreCase);
+                bool previousPlugin = Constants.IsPreviousPluginHash(pluginHash);
                 bool installed = hasJournal && currentPlugin;
                 bool previousInstalled = hasJournal && previousPlugin;
                 string environmentProblem = null;
@@ -538,18 +544,18 @@ namespace DDOptimizerSetup
                         return Fail("Встроенный BepInEx 5.4.23.4 повреждён или отсутствует.", null);
 
                     string installedPlugin = Path.Combine(request.Root, Constants.PluginRelative);
-                    bool upgradeFrom020 = File.Exists(installedPlugin) &&
-                        String.Equals(HashUtil.Sha256(installedPlugin), Constants.PreviousPluginHash, StringComparison.OrdinalIgnoreCase) &&
+                    bool upgradeFromKnownPredecessor = File.Exists(installedPlugin) &&
+                        Constants.IsPreviousPluginHash(HashUtil.Sha256(installedPlugin)) &&
                         File.Exists(Path.Combine(request.Root, Constants.JournalName));
 
                     ProcessResult result = PowerShellRunner.Run(
-                        Path.Combine(scripts, upgradeFrom020 ? "Update-UserPreset.ps1" : "Install-UserPreset.ps1"),
+                        Path.Combine(scripts, upgradeFromKnownPredecessor ? "Update-UserPreset.ps1" : "Install-UserPreset.ps1"),
                         request.Root,
                         Path.Combine(payload, "build"),
                         archive,
                         "Apply");
 
-                    if (result.TimedOut) return Fail((upgradeFrom020 ? "Обновление" : "Установка") + " превысило допустимое время. Не запускайте редактор; откройте менеджер и проверьте состояние.", result.Output);
+                    if (result.TimedOut) return Fail((upgradeFromKnownPredecessor ? "Обновление" : "Установка") + " превысило допустимое время. Не запускайте редактор; откройте менеджер и проверьте состояние.", result.Output);
                     if (result.ExitCode != 0) return Fail(FriendlyFailure(result.Output, true), result.Output);
 
                     string managerWarning = null;
@@ -559,7 +565,7 @@ namespace DDOptimizerSetup
                     return new OperationResult
                     {
                         Success = true,
-                        Summary = (upgradeFrom020 ? "DDOptimizer обновлён до 0.2.1." : "DDOptimizer 0.2.1 установлен.") + " Мониторинг и диагностика отключены; status badge показывается только в главном меню." + (managerWarning ?? ""),
+                        Summary = (upgradeFromKnownPredecessor ? "DDOptimizer обновлён до 0.2.1." : "DDOptimizer 0.2.1 установлен.") + " Мониторинг и диагностика отключены; status badge показывается только в главном меню." + (managerWarning ?? ""),
                         Details = result.Output
                     };
                 }
