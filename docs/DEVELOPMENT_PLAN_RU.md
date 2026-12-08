@@ -2,7 +2,7 @@
 
 ## Актуальное решение куратора — 08.12.2026
 
-Владелец утвердил переход к пересмотренному плану [аудита](CURATOR_AUDIT_P5_RU.md). **Единственное активное задание: [P7 — подготовка релизного кандидата](CHAT_DEVELOPER_TASK_P7_RU.md)**. Владелец разрешил переход с конкретными остаточными рисками P6 (решение куратора 4ec074f); это не полный PASS P6 и не разрешение на публикацию или merge. Исторические записи ниже сохраняются как история.
+Владелец 08.12.2026 принял [DDOptimizer 0.2.0 как стабильную эффективную базу](STABLE_BASELINE_0.2.0_RU.md). **Активных этапов P0–P7 больше нет.** P6 завершён с конкретными принятыми остаточными рисками, P7 технически PASS, пользовательский пакет проверен. Runtime и пакет заморожены; публикация, merge, tag/release и изменение личной установки — отдельные решения. Исторические записи ниже сохраняются как история.
 
 | Этап | Текущий статус |
 | --- | --- |
@@ -16,7 +16,7 @@
 | P5.3 | Не требуется без нового безопасного кандидата |
 | P5.M | Принят в проверенном объёме; RAM fix и реальные измерения P6 подтверждены |
 | P6 | Завершён с принятыми владельцем остаточными рисками; workload, edit/save/cold reopen/grid приняты, warm reopen и новый импорт ограничены |
-| P7 | Активен: подготовка проверенного пользовательского ZIP, без публикации |
+| P7 | Завершён: технический PASS пакета; владелец принял 0.2.0 как стабильную базу, без автоматической публикации |
 
 Результат [P4 run 47439747930](https://github.com/Sir-Modak/DDOptimizer/actions/runs/47439747930), artifact 15897816440, revision 5c7a43f83cd0333e4062da8c25cb8f9c078a7020: обе фазы valid, execution complete, overall invalid/partially-matched, 2/4 valid windows, rollback/source verified, profile rollback not verified. Статика Private −48.91%, Dedicated −39.23%; динамика Private −42.30%, Dedicated −39.17%, main-camera FPS +24.97%, CPU +1.59% относительных. Детали, исходные хеши и ограничения — в аудите. Пройденные тесты не повторять.
 
@@ -342,3 +342,7 @@ Final read-only [run 47887614475](https://github.com/Sir-Modak/DDOptimizer/actio
 ### P6 — editing persistence and native warm-binding risk
 
 [Artifact 16115389191](https://github.com/Sir-Modak/DDOptimizer/actions/runs/47943729273/artifacts/16115389191): exact serialized prop IDs/path/geometry retained, native ship 12 exists but MainAsset absent after warm reopen. Immutable closed test archive retained locally. [Control 16114864588](https://github.com/Sir-Modak/DDOptimizer/actions/runs/47945350425/artifacts/16114864588): all five optimizations disabled, cold load/render PASS, same warm ship missing signaller FAIL. Diagnostic observer present; not pure native, no optimization-causal regression demonstrated. [Cold ordinary 16116681149](https://github.com/Sir-Modak/DDOptimizer/actions/runs/47946308594/artifacts/16116681149): edited archive IDs/content/geometry and render PASS, persisted QuadThick grid pixel PASS (.0781, 12/7 crossings). Cfg hash changed on control and normal rebind, effective 11 values and exact installed DLL/journal verified afterward in 16114264965; no exact byte restoration claimed. No runtime change; warm reopen native risk and external import/alpha/WebP not accepted. See P6 report section 9. No P7/merge/release.
+
+## Финальная фиксация 0.2.0 — 08.12.2026
+
+Владелец принял текущую 0.2.0 как готовый эффективный результат. Контрольная идентичность: runtime `00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36`, пользовательский ZIP `9B6E94C732A198F838520F0139C7FD2533BE2757725E041F31371BEACC69585C`, P7 artifact `16117747410`, поддержанная Steam build `26266074`. Точные ограничения и политика заморозки — [STABLE_BASELINE_0.2.0_RU.md](STABLE_BASELINE_0.2.0_RU.md). Не повторять P0–P7 и не менять runtime без конкретного нового дефекта или отдельного решения владельца. Экспериментальные ветки не влияют на статус этой базы.
