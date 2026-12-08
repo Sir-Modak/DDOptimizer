@@ -774,7 +774,7 @@ namespace DDOptimizerSetup
             root.Controls.Add(log);
 
             Label footer = new Label();
-            footer.Text = "DDOptimizer 0.2.1: SHA256 7ACC1408…75B811. BepInEx встроен; сеть не используется. В игре всегда виден статус оптимизатора.";
+            footer.Text = "DDOptimizer 0.2.1: SHA256 7ACC1408…75B811. После загрузки статус виден в заголовке главного окна и на бейдже; отсутствие обоих означает, что мод/BepInEx не загрузился.";
             footer.AutoSize = true;
             footer.MaximumSize = new Size(720, 0);
             footer.Margin = new Padding(0, 10, 0, 0);
