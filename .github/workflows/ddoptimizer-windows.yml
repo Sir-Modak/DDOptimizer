@@ -1125,18 +1125,20 @@ jobs:
     if: github.repository == 'Sir-Modak/DDOptimizer' && github.event_name == 'push' && github.ref == 'refs/heads/release/ddoptimizer-0.2.1-status' && contains(github.event.head_commit.message, '[status-live-authorized]')
     runs-on: [self-hosted, Windows, X64, ddoptimizer]
     timeout-minutes: 10
+    env:
+      DD021_LIVE_OUT: ${{ runner.temp }}\DDOptimizer-0.2.1-Live-Acceptance
     steps:
       - name: Checkout exact authorized live revision
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: \${{ github.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 1
           persist-credentials: false
 
       - name: Materialize exact accepted 0.2.1 artifacts
         shell: powershell
         env:
-          GH_TOKEN: \${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference='Stop'
           $headers=@{
@@ -1164,7 +1166,6 @@ jobs:
           if((Get-FileHash -LiteralPath $bep -Algorithm SHA256).Hash -cne 'F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7'){throw 'live-bep-hash'}
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD021_LIVE_RUNTIME='+$runtime) -Encoding UTF8
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD021_LIVE_BEP='+$bep) -Encoding UTF8
-          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD021_LIVE_OUT='+(Join-Path $env:RUNNER_TEMP 'DDOptimizer-0.2.1-Live-Acceptance')) -Encoding UTF8
 
       - name: Run authorized 0.2.1 live acceptance
         shell: powershell
@@ -1179,7 +1180,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: DDOptimizer-0.2.1-Live-Acceptance
-          path: \${{ env.DD021_LIVE_OUT }}\live-acceptance.json
+          path: ${{ env.DD021_LIVE_OUT }}\live-acceptance.json
           if-no-files-found: warn
           retention-days: 30
 
