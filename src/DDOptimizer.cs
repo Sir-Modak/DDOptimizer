@@ -129,13 +129,11 @@ public sealed class DDOptimizer : BaseUnityPlugin
             if (previews || decoders || direct || lazy)
             {
                 bool installed = TryInstallThumbnailGroup(game, edge, previews, decoders, direct, lazy);
-                bool decoderRejected = false;
                 bool trackingRejected = false;
 
                 if (!installed && decoders)
                 {
                     installed = TryInstallThumbnailGroup(game, edge, previews, false, direct, lazy);
-                    if (installed) decoderRejected = true;
                 }
                 if (!installed && lazy)
                 {
@@ -145,7 +143,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
                 if (!installed && decoders && lazy)
                 {
                     installed = TryInstallThumbnailGroup(game, edge, previews, false, direct, false);
-                    if (installed) { decoderRejected = true; trackingRejected = true; }
+                    if (installed) trackingRejected = true;
                 }
 
                 if (installed)
@@ -156,7 +154,6 @@ public sealed class DDOptimizer : BaseUnityPlugin
                         : "disabled";
                     if (decoders && !ThumbnailPatch.DecoderEnabled)
                     {
-                        decoderRejected = true;
                         Logger.LogWarning("Pooled decoder release rejected by its address guard; other compatible thumbnail functions remain eligible.");
                     }
                     if (direct) allocationState = ThumbnailPatch.DirectEnabled ? "active" : "rejected";
