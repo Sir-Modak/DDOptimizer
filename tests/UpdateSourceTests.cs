@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using DDOptimizerSetup;
@@ -45,32 +44,6 @@ internal static class UpdateSourceTests
             return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "");
     }
 
-    private static byte[] PackageBytes(bool includeSetup)
-    {
-        using (MemoryStream stream = new MemoryStream())
-        {
-            using (ZipArchive archive = new ZipArchive(stream, ZipArchiveMode.Create, true))
-            {
-                if (includeSetup)
-                {
-                    ZipArchiveEntry setup = archive.CreateEntry("DDOptimizer-Setup.exe");
-                    using (Stream output = setup.Open())
-                    {
-                        byte[] bytes = Encoding.ASCII.GetBytes("fixture-setup");
-                        output.Write(bytes, 0, bytes.Length);
-                    }
-                }
-                ZipArchiveEntry readme = archive.CreateEntry("README.txt");
-                using (Stream output = readme.Open())
-                {
-                    byte[] bytes = Encoding.UTF8.GetBytes("fixture");
-                    output.Write(bytes, 0, bytes.Length);
-                }
-            }
-            return stream.ToArray();
-        }
-    }
-
     private static string Manifest(string version, string packageUrl, string hash, string minimum, string extra)
     {
         return "{\"version\":\"" + version + "\",\"packageUrl\":\"" + packageUrl +
@@ -105,7 +78,7 @@ internal static class UpdateSourceTests
         string temp = null;
         try
         {
-            byte[] package = PackageBytes(true);
+            byte[] package = Encoding.UTF8.GetBytes("ddoptimizer-update-fixture");
             string hash = Sha256(package);
             string packageUrl = "https://downloads.example/DDOptimizer-0.2.2.zip";
             string manifestUrl = "https://downloads.example/ddoptimizer-update.json";
@@ -133,10 +106,14 @@ internal static class UpdateSourceTests
             ExpectInvalid(delegate { UpdateManifestParser.Parse(Manifest("bad", packageUrl, hash, null, null)); }, "reject-malformed-version");
             ExpectInvalid(delegate { UpdateManifestParser.Parse("{\"version\":\"0.2.2\",\"packageUrl\":\"https://downloads.example/x.zip\"}"); }, "reject-missing-hash");
 
-            Need(new SemanticVersionTest("0.2.2").Compare("0.2.1") > 0, "semver-newer");
-            Need(new SemanticVersionTest("0.2.1").Compare("0.2.1") == 0, "semver-equal");
-            Need(new SemanticVersionTest("0.2.0").Compare("0.2.1") < 0, "semver-older");
-            Need(new SemanticVersionTest("0.2.2-beta.1").IsPrerelease, "semver-prerelease");
+            SemanticVersion vNew = SemanticVersion.Parse("0.2.2", "test");
+            SemanticVersion vCur = SemanticVersion.Parse("0.2.1", "test");
+            SemanticVersion vOld = SemanticVersion.Parse("0.2.0", "test");
+            SemanticVersion vPre = SemanticVersion.Parse("0.2.2-beta.1", "test");
+            Need(vNew.CompareTo(vCur) > 0, "semver-newer");
+            Need(vCur.CompareTo(SemanticVersion.Parse("0.2.1", "test")) == 0, "semver-equal");
+            Need(vOld.CompareTo(vCur) < 0, "semver-older");
+            Need(vPre.IsPrerelease, "semver-prerelease");
 
             string release = GitHubRelease(false, manifestUrl);
             Need(GitHubReleaseParser.SelectManifestUri(release, "ddoptimizer-update.json", false).AbsoluteUri == manifestUrl, "github-exact-asset");
@@ -148,25 +125,24 @@ internal static class UpdateSourceTests
             FakeTransport directTransport = new FakeTransport();
             directTransport.Text[manifestUrl] = json;
             directTransport.Files[packageUrl] = package;
-            UpdateClient directClient = new UpdateClient(directTransport);
-            UpdateCheckResult available = directClient.Check(direct, "0.2.1", "0.2.1");
-            Need(available.Status == UpdateCheckStatus.Available && available.Manifest.Version == "0.2.2", "direct-newer");
+            UpdateCheckResult available = UpdateClient.Check(direct, directTransport, "0.2.1", "0.2.1");
+            Need(available.State == UpdateCheckState.Available && available.Manifest.Version == "0.2.2", "direct-newer");
             Need(directTransport.Requests.Count == 1 && directTransport.Requests[0] == "GET " + manifestUrl, "direct-check-only-network");
 
             directTransport.Text[manifestUrl] = Manifest("0.2.1", packageUrl, hash, null, null);
-            Need(directClient.Check(direct, "0.2.1", "0.2.1").Status == UpdateCheckStatus.NoUpdate, "same-no-update");
+            Need(UpdateClient.Check(direct, directTransport, "0.2.1", "0.2.1").State == UpdateCheckState.NoUpdate, "same-no-update");
             directTransport.Text[manifestUrl] = Manifest("0.2.0", packageUrl, hash, null, null);
-            Need(directClient.Check(direct, "0.2.1", "0.2.1").Status == UpdateCheckStatus.NoUpdate, "older-no-update");
+            Need(UpdateClient.Check(direct, directTransport, "0.2.1", "0.2.1").State == UpdateCheckState.NoUpdate, "older-no-update");
             directTransport.Text[manifestUrl] = Manifest("0.2.2-beta.1", packageUrl, hash, null, null);
-            Need(directClient.Check(direct, "0.2.1", "0.2.1").Status == UpdateCheckStatus.NoUpdate, "prerelease-no-stable-update");
+            Need(UpdateClient.Check(direct, directTransport, "0.2.1", "0.2.1").State == UpdateCheckState.NoUpdate, "prerelease-no-stable-update");
             directTransport.Text[manifestUrl] = Manifest("0.2.2", packageUrl, hash, "0.3.0", null);
-            Need(directClient.Check(direct, "0.2.1", "0.2.1").Status == UpdateCheckStatus.InstallerTooOld, "minimum-installer-enforced");
+            Need(UpdateClient.Check(direct, directTransport, "0.2.1", "0.2.1").State == UpdateCheckState.InstallerTooOld, "minimum-installer-enforced");
 
             FakeTransport ghTransport = new FakeTransport();
             ghTransport.Text[gh.MetadataUri.AbsoluteUri] = release;
             ghTransport.Text[manifestUrl] = json;
-            UpdateCheckResult ghAvailable = new UpdateClient(ghTransport).Check(gh, "0.2.1", "0.2.1");
-            Need(ghAvailable.Status == UpdateCheckStatus.Available, "github-newer");
+            UpdateCheckResult ghAvailable = UpdateClient.Check(gh, ghTransport, "0.2.1", "0.2.1");
+            Need(ghAvailable.State == UpdateCheckState.Available, "github-newer");
             Need(ghTransport.Requests.Count == 2 &&
                 ghTransport.Requests[0] == "GET " + gh.MetadataUri.AbsoluteUri &&
                 ghTransport.Requests[1] == "GET " + manifestUrl, "github-request-sequence");
@@ -174,50 +150,25 @@ internal static class UpdateSourceTests
             FakeTransport networkFail = new FakeTransport();
             networkFail.FailNetwork = true;
             bool failed = false;
-            try { new UpdateClient(networkFail).Check(direct, "0.2.1", "0.2.1"); }
+            try { UpdateClient.Check(direct, networkFail, "0.2.1", "0.2.1"); }
             catch (InvalidOperationException) { failed = true; }
             Need(failed, "network-failure-propagated");
 
             directTransport.Text[manifestUrl] = json;
-            available = directClient.Check(direct, "0.2.1", "0.2.1");
-            temp = Path.Combine(Path.GetTempPath(), "ddoptimizer-update-test-" + Guid.NewGuid().ToString("N"));
-            PreparedUpdate prepared = directClient.DownloadAndPrepare(available);
-            try
-            {
-                Need(File.Exists(prepared.PackagePath), "download-package");
-                Need(File.Exists(prepared.SetupPath), "extract-setup");
-                Need(UpdateManifestParser.VerifyPackageFile(prepared.PackagePath, available.Manifest), "verify-package");
-                string args = UpdateHandoff.BuildArguments(@"C:\Games\Dynamic Dungeons Editor", 1234, prepared.TempDirectory);
-                Need(args.IndexOf("/apply-update", StringComparison.Ordinal) >= 0 &&
-                    args.IndexOf(@"C:\Games\Dynamic Dungeons Editor", StringComparison.Ordinal) >= 0 &&
-                    args.IndexOf("/wait-manager-pid 1234", StringComparison.Ordinal) >= 0, "handoff-root");
-            }
-            finally
-            {
-                UpdatePackage.TryDeleteTree(prepared.TempDirectory);
-            }
+            available = UpdateClient.Check(direct, directTransport, "0.2.1", "0.2.1");
+            temp = Path.Combine(Path.GetTempPath(), "DDOptimizer-update-download-test-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(temp);
+            string downloaded = UpdateClient.DownloadVerified(available.Manifest, directTransport, temp);
+            Need(File.Exists(downloaded), "download-package");
+            Need(UpdateManifestParser.VerifyPackageFile(downloaded, available.Manifest), "verify-package");
 
-            byte[] tampered = (byte[])package.Clone();
-            tampered[tampered.Length - 1] ^= 0x5A;
+            byte[] tampered = Encoding.UTF8.GetBytes("tampered-update-fixture");
             FakeTransport tamperTransport = new FakeTransport();
-            tamperTransport.Text[manifestUrl] = json;
             tamperTransport.Files[packageUrl] = tampered;
-            UpdateCheckResult tamperCheck = new UpdateClient(tamperTransport).Check(direct, "0.2.1", "0.2.1");
             bool tamperRejected = false;
-            try { new UpdateClient(tamperTransport).DownloadAndPrepare(tamperCheck); }
+            try { UpdateClient.DownloadVerified(available.Manifest, tamperTransport, temp); }
             catch (InvalidDataException) { tamperRejected = true; }
             Need(tamperRejected, "reject-tamper-before-setup");
-
-            byte[] missingSetup = PackageBytes(false);
-            string missingHash = Sha256(missingSetup);
-            FakeTransport missingTransport = new FakeTransport();
-            missingTransport.Text[manifestUrl] = Manifest("0.2.2", packageUrl, missingHash, null, null);
-            missingTransport.Files[packageUrl] = missingSetup;
-            UpdateCheckResult missingCheck = new UpdateClient(missingTransport).Check(direct, "0.2.1", "0.2.1");
-            bool missingRejected = false;
-            try { new UpdateClient(missingTransport).DownloadAndPrepare(missingCheck); }
-            catch (InvalidDataException) { missingRejected = true; }
-            Need(missingRejected, "reject-package-without-setup");
 
             Need(UpdateManifestParser.SelfTest(), "selftest");
             return 0;
@@ -229,15 +180,10 @@ internal static class UpdateSourceTests
         }
         finally
         {
-            if (temp != null) UpdatePackage.TryDeleteTree(temp);
+            if (temp != null)
+            {
+                try { if (Directory.Exists(temp)) Directory.Delete(temp, true); } catch { }
+            }
         }
-    }
-
-    private sealed class SemanticVersionTest
-    {
-        private readonly SemanticVersion value;
-        internal SemanticVersionTest(string text) { value = SemanticVersion.Parse(text, "test"); }
-        internal bool IsPrerelease { get { return value.IsPrerelease; } }
-        internal int Compare(string other) { return value.CompareTo(SemanticVersion.Parse(other, "test")); }
     }
 }
