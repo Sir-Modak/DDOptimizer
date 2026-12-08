@@ -653,7 +653,7 @@ jobs:
           $ErrorActionPreference='Stop'
           . .\scripts\Deployment.ps1
           $installation=Find-DDInstallation ''
-          $library=Join-Path $env:RUNNER_TEMP ('ddoptimizer-offline-steam-'+[guid]::NewGuid().ToString('N'))
+          $library=Join-Path $env:SystemDrive ('DDO-E2E-'+[guid]::NewGuid().ToString('N').Substring(0,8))
           $root=Join-Path $library 'steamapps\common\Dynamic Dungeons Editor'
           $managed=Join-Path $root 'Dynamic Dungeons Editor_Data\Managed'
           [void][IO.Directory]::CreateDirectory($managed)
@@ -681,6 +681,7 @@ jobs:
           ) | Set-Content -LiteralPath (Join-Path $steamapps 'appmanifest_1694430.acf') -Encoding ASCII
           if((Get-FileHash -LiteralPath (Join-Path $managed 'Assembly-CSharp.dll') -Algorithm SHA256).Hash -cne 'A3416F140BE5EEF52E235E877E0D95219189B62C1CE3135D4461BD9D8900FE2A'){throw 'gui-offline-fixture-game-hash'}
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_OFFLINE_FIXTURE='+$root) -Encoding UTF8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_OFFLINE_LIBRARY='+$library) -Encoding UTF8
 
       - name: Run exact installer end-to-end with network disabled for child
         shell: powershell
@@ -695,4 +696,12 @@ jobs:
           $p=Start-Process -FilePath $env:DD_OFFLINE_EXE -ArgumentList '/offline-e2e' -PassThru -Wait -WindowStyle Hidden
           if($p.ExitCode -ne 0){throw ('gui-offline-e2e-exit-'+$p.ExitCode)}
           Write-Host 'GUI_OFFLINE_E2E=PASS'
+
+      - name: Remove isolated fixture
+        if: always()
+        shell: powershell
+        run: |
+          if($env:DD_OFFLINE_LIBRARY -and (Test-Path -LiteralPath $env:DD_OFFLINE_LIBRARY)){
+            Remove-Item -LiteralPath $env:DD_OFFLINE_LIBRARY -Recurse -Force -ErrorAction Stop
+          }
 
