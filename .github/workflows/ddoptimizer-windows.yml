@@ -1027,11 +1027,38 @@ jobs:
           Write-Host ('DDOPTIMIZER_021_ZIP_SHA256='+(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash)
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_STATUS_PACKAGE='+$package) -Encoding UTF8
 
+      - name: Materialize exact accepted 0.2.0 runtime for upgrade E2E
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $headers=@{
+            Authorization=('Bearer '+$env:GH_TOKEN)
+            Accept='application/vnd.github+json'
+            'X-GitHub-Api-Version'='2022-11-28'
+            'User-Agent'='DDOptimizer-0.2.1-Upgrade-E2E'
+          }
+          $work=Join-Path $env:RUNNER_TEMP ('ddoptimizer-020-source-'+[guid]::NewGuid().ToString('N'))
+          [void][IO.Directory]::CreateDirectory($work)
+          $outer=Join-Path $work 'artifact.zip'
+          Invoke-WebRequest -UseBasicParsing -Headers $headers -Uri 'https://api.github.com/repos/Sir-Modak/DDOptimizer/actions/artifacts/16117747410/zip' -OutFile $outer -TimeoutSec 120
+          $expanded=Join-Path $work 'outer'
+          Expand-Archive -LiteralPath $outer -DestinationPath $expanded
+          $userZip=Join-Path $expanded 'DDOptimizer-0.2.0.zip'
+          if(-not(Test-Path -LiteralPath $userZip -PathType Leaf) -or
+             (Get-FileHash -LiteralPath $userZip -Algorithm SHA256).Hash -cne '9B6E94C732A198F838520F0139C7FD2533BE2757725E041F31371BEACC69585C'){throw 'status-upgrade-old-package'}
+          $payload=Join-Path $work 'payload'
+          Expand-Archive -LiteralPath $userZip -DestinationPath $payload
+          $oldDll=Join-Path $payload 'build\DDOptimizer.dll'
+          if((Get-FileHash -LiteralPath $oldDll -Algorithm SHA256).Hash -cne '00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36'){throw 'status-upgrade-old-runtime'}
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_STATUS_PREVIOUS_RUNTIME='+$oldDll) -Encoding UTF8
+
       - name: Run final 0.2.1 installer E2E locally without artifact download
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
-          & .\tests\Windows-StatusReleaseE2E.ps1 -SetupExe $env:DD_STATUS_EXE -BepInExZip $env:DD_STATUS_BEP -ExpectedRuntimeHash 'B042F4A721003E0B42521E1D93576FDAB85B02B1A195C99D2B03457F1ABC4289'
+          & .\tests\Windows-StatusReleaseE2E.ps1 -SetupExe $env:DD_STATUS_EXE -BepInExZip $env:DD_STATUS_BEP -ExpectedRuntimeHash 'B042F4A721003E0B42521E1D93576FDAB85B02B1A195C99D2B03457F1ABC4289' -PreviousRuntime $env:DD_STATUS_PREVIOUS_RUNTIME
           if(-not $?){throw 'status-local-final-e2e-failed'}
 
       - name: Upload 0.2.1 offline GUI package
