@@ -15,18 +15,19 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("DDOptimizer Setup")]
 [assembly: AssemblyProduct("DDOptimizer")]
 [assembly: AssemblyCompany("DDOptimizer")]
-[assembly: AssemblyVersion("0.2.0.0")]
-[assembly: AssemblyFileVersion("0.2.0.0")]
+[assembly: AssemblyVersion("0.2.1.0")]
+[assembly: AssemblyFileVersion("0.2.1.0")]
 
 namespace DDOptimizerSetup
 {
     internal static class Constants
     {
-        internal const string Version = "0.2.0";
+        internal const string Version = "0.2.1";
         internal const string AppId = "1694430";
         internal const string BuildId = "26266074";
         internal const string GameHash = "A3416F140BE5EEF52E235E877E0D95219189B62C1CE3135D4461BD9D8900FE2A";
-        internal const string PluginHash = "00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36";
+        internal const string PluginHash = "5891588B8361CADB62432DF02DA458F29A7818D2942C9435A1A48F5C5B0EFDB5";
+        internal const string PreviousPluginHash = "00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36";
         internal const string BepInExName = "BepInEx_win_x64_5.4.23.4.zip";
         internal const string BepInExHash = "F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7";
         internal const string JournalName = "DDOptimizer-0.2-install.json";
@@ -70,6 +71,7 @@ namespace DDOptimizerSetup
             new PayloadItem("DDOptimizer.Payload.UserPreset.ps1", @"scripts\UserPreset.ps1"),
             new PayloadItem("DDOptimizer.Payload.TestPresetParser.ps1", @"scripts\Test-PresetParser.ps1"),
             new PayloadItem("DDOptimizer.Payload.InstallUserPreset.ps1", @"scripts\Install-UserPreset.ps1"),
+            new PayloadItem("DDOptimizer.Payload.UpdateUserPreset.ps1", @"scripts\Update-UserPreset.ps1"),
             new PayloadItem("DDOptimizer.Payload.RestoreUserPreset.ps1", @"scripts\Restore-UserPreset.ps1"),
             new PayloadItem("DDOptimizer.Payload.Uninstall.ps1", @"scripts\Uninstall.ps1"),
             new PayloadItem("DDOptimizer.Payload.BepInEx.zip", @"dependencies\BepInEx_win_x64_5.4.23.4.zip")
@@ -98,7 +100,7 @@ namespace DDOptimizerSetup
                 }
                 string plugin = Path.Combine(root, @"build\DDOptimizer.dll");
                 if (!String.Equals(HashUtil.Sha256(plugin), Constants.PluginHash, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("Встроенная DDOptimizer.dll не совпадает с принятой 0.2.0.");
+                    throw new InvalidDataException("Встроенная DDOptimizer.dll не совпадает с DDOptimizer 0.2.1.");
                 string bepInEx = Path.Combine(root, @"dependencies\BepInEx_win_x64_5.4.23.4.zip");
                 if (!String.Equals(HashUtil.Sha256(bepInEx), Constants.BepInExHash, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("Встроенный BepInEx 5.4.23.4 не прошёл проверку SHA256.");
@@ -413,7 +415,7 @@ namespace DDOptimizerSetup
 
             using (RegistryKey key = Registry.CurrentUser.CreateSubKey(Constants.UninstallKey))
             {
-                key.SetValue("DisplayName", "DDOptimizer 0.2.0");
+                key.SetValue("DisplayName", "DDOptimizer 0.2.1");
                 key.SetValue("DisplayVersion", Constants.Version);
                 key.SetValue("Publisher", "DDOptimizer");
                 key.SetValue("InstallLocation", gameRoot);
@@ -476,14 +478,19 @@ namespace DDOptimizerSetup
                     if (!File.Exists(archive) || !String.Equals(HashUtil.Sha256(archive), Constants.BepInExHash, StringComparison.OrdinalIgnoreCase))
                         return Fail("Встроенный BepInEx 5.4.23.4 повреждён или отсутствует.", null);
 
+                    string installedPlugin = Path.Combine(request.Root, Constants.PluginRelative);
+                    bool upgradeFrom020 = File.Exists(installedPlugin) &&
+                        String.Equals(HashUtil.Sha256(installedPlugin), Constants.PreviousPluginHash, StringComparison.OrdinalIgnoreCase) &&
+                        File.Exists(Path.Combine(request.Root, Constants.JournalName));
+
                     ProcessResult result = PowerShellRunner.Run(
-                        Path.Combine(scripts, "Install-UserPreset.ps1"),
+                        Path.Combine(scripts, upgradeFrom020 ? "Update-UserPreset.ps1" : "Install-UserPreset.ps1"),
                         request.Root,
                         Path.Combine(payload, "build"),
                         archive,
                         "Apply");
 
-                    if (result.TimedOut) return Fail("Установка превысила допустимое время. Не запускайте редактор; откройте менеджер и проверьте состояние/удаление.", result.Output);
+                    if (result.TimedOut) return Fail((upgradeFrom020 ? "Обновление" : "Установка") + " превысило допустимое время. Не запускайте редактор; откройте менеджер и проверьте состояние.", result.Output);
                     if (result.ExitCode != 0) return Fail(FriendlyFailure(result.Output, true), result.Output);
 
                     string managerWarning = null;
@@ -493,7 +500,7 @@ namespace DDOptimizerSetup
                     return new OperationResult
                     {
                         Success = true,
-                        Summary = "DDOptimizer 0.2.0 установлен. Мониторинг и диагностика отключены." + (managerWarning ?? ""),
+                        Summary = (upgradeFrom020 ? "DDOptimizer обновлён до 0.2.1." : "DDOptimizer 0.2.1 установлен.") + " Мониторинг и диагностика отключены; статусный индикатор включён." + (managerWarning ?? ""),
                         Details = result.Output
                     };
                 }
@@ -581,7 +588,7 @@ namespace DDOptimizerSetup
         internal MainForm(bool uninstallMode)
         {
             uninstallRequested = uninstallMode;
-            Text = uninstallMode ? "DDOptimizer 0.2.0 — удаление" : "DDOptimizer 0.2.0 — установка";
+            Text = uninstallMode ? "DDOptimizer 0.2.1 — удаление" : "DDOptimizer 0.2.1 — установка";
             Font = new Font("Segoe UI", 9F);
             StartPosition = FormStartPosition.CenterScreen;
             MinimumSize = new Size(720, 535);
@@ -606,7 +613,7 @@ namespace DDOptimizerSetup
             Controls.Add(root);
 
             Label title = new Label();
-            title.Text = "DDOptimizer 0.2.0";
+            title.Text = "DDOptimizer 0.2.1";
             title.Font = new Font(Font.FontFamily, 18F, FontStyle.Bold);
             title.AutoSize = true;
             title.Margin = new Padding(0, 0, 0, 4);
@@ -700,7 +707,7 @@ namespace DDOptimizerSetup
             root.Controls.Add(log);
 
             Label footer = new Label();
-            footer.Text = "Принятая DDOptimizer.dll: SHA256 00569D1E…D3A36. BepInEx встроен; сеть не используется. Установщик не заменяет игровые DLL.";
+            footer.Text = "DDOptimizer 0.2.1: SHA256 5891588B…EFDB5. BepInEx встроен; сеть не используется. В игре всегда виден статус оптимизатора.";
             footer.AutoSize = true;
             footer.MaximumSize = new Size(720, 0);
             footer.Margin = new Padding(0, 10, 0, 0);
@@ -751,7 +758,7 @@ namespace DDOptimizerSetup
                 GameInstallation item = SteamLocator.ValidateBrowsedRoot(dialog.SelectedPath);
                 if (item == null)
                 {
-                    MessageBox.Show(this, "В выбранной папке не найдена корректная Steam-установка Dynamic Dungeons Editor.", "DDOptimizer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show(this, "В выбранной папке не найдена корректная установка Dynamic Dungeons Editor.", "DDOptimizer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
                 for (int i = 0; i < installations.Items.Count; i++)
@@ -783,9 +790,13 @@ namespace DDOptimizerSetup
                 uninstall.Enabled = item.Installed;
                 return;
             }
+                        bool previousInstalled = File.Exists(Path.Combine(item.Root, Constants.PluginRelative)) &&
+                String.Equals(HashUtil.Sha256(Path.Combine(item.Root, Constants.PluginRelative)), Constants.PreviousPluginHash, StringComparison.OrdinalIgnoreCase);
             status.Text = item.Installed
-                ? "Поддерживаемая сборка подтверждена. DDOptimizer 0.2.0 уже установлен."
-                : "Поддерживаемая сборка подтверждена. Можно установить DDOptimizer 0.2.0.";
+                ? "Поддерживаемая сборка подтверждена. DDOptimizer 0.2.1 уже установлен."
+                : previousInstalled
+                    ? "Найдена DDOptimizer 0.2.0. Можно безопасно обновить до 0.2.1."
+                    : "Поддерживаемая сборка подтверждена. Можно установить DDOptimizer 0.2.1.";
             status.ForeColor = Color.DarkGreen;
             install.Enabled = true;
             uninstall.Enabled = item.Installed || File.Exists(Path.Combine(item.Root, Constants.JournalName));
@@ -1019,6 +1030,7 @@ namespace DDOptimizerSetup
                 if (!File.Exists(Path.Combine(root, @"scripts\Install-UserPreset.ps1"))) return 11;
                 if (!File.Exists(Path.Combine(root, @"scripts\Uninstall.ps1"))) return 12;
                 if (!File.Exists(Path.Combine(root, @"scripts\Restore-UserPreset.ps1"))) return 13;
+                if (!File.Exists(Path.Combine(root, @"scripts\Update-UserPreset.ps1"))) return 15;
                 string dependency = Path.Combine(root, @"dependencies\BepInEx_win_x64_5.4.23.4.zip");
                 if (!File.Exists(dependency) || !String.Equals(HashUtil.Sha256(dependency), Constants.BepInExHash, StringComparison.OrdinalIgnoreCase)) return 14;
                 return 0;
