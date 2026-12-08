@@ -103,6 +103,8 @@ namespace DDOptimizerSetup
                 string preset = File.ReadAllText(Path.Combine(root, @"scripts\UserPreset.ps1"), Encoding.UTF8);
                 if (preset.IndexOf("SessionMonitor=[ordered]@{Enabled='false'}", StringComparison.Ordinal) < 0)
                     throw new InvalidDataException("Встроенный пользовательский preset не отключает мониторинг.");
+                if (preset.IndexOf("$script:DDPresetJournal='DDOptimizer-0.2-gui-preset'", StringComparison.Ordinal) < 0)
+                    throw new InvalidDataException("Встроенный preset использует неверный журнал конфигурации.");
                 return root;
             }
             catch
