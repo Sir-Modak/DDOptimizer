@@ -2,7 +2,7 @@
 param(
     [string]$RunDirectory,
     [string]$PackageDirectory,
-    [ValidateSet('Preflight','Control')]
+    [ValidateSet('Preflight','Control','HBlock')]
     [string]$Mode = 'Preflight'
 )
 $ErrorActionPreference='Stop'
@@ -27,19 +27,30 @@ $matrix=[ordered]@{
     Stage='preflight'
     ProductRebuilt=$false
     PowerShellValidation='parser-and-entrypoint-parameter-check; legacy-helper-StrictMode-incompatible-not-forced'
+    PriorColdArms=$(if($Mode -ceq 'HBlock'){1}else{0})
     ColdArms=0
+    TotalColdArms=0
     UniqueMasks=@()
-    Factors=[ordered]@{
-        L='pending-applicability-after-valid-control'
-        H='pending-applicability-after-valid-control'
-        S='pending-applicability-after-valid-control'
-        D='pending-applicability-after-valid-control'
-        U='inapplicable-proven-current-reference-no-demonstrated-extra-copy'
-        V='pending-applicability-after-valid-control'
-        R='inapplicable-proven-current-reference-eight-distinct-sources'
-        C='pending-applicability-after-valid-control'
-        M='pending-applicability-after-valid-control'
+    Applicability=[ordered]@{
+        L=[ordered]@{Decision='deferred-not-proven';Boundary='AVPro BeginOpenSource low-latency bool on two fixed H264 streams';Evidence='C4 measured -4.72565% relative CPU but focus mismatch and camera FPS -5.1100%';Missing='comparable material effect above drift/KPI';Risk='latency/playback behavior';Cost='low';Effect='steady scene CPU'}
+        H=[ordered]@{Decision='admitted';Boundary='Native.SetHapNotchLCEnabled bool on two fixed H264 streams';Evidence='C1.1 effective true; exact H264 streams; exact setter pinned at backend open';Missing='steady-state CPU magnitude';Risk='codec compatibility if scope escapes H264';Cost='low';Effect='steady scene CPU or load'}
+        S=[ordered]@{Decision='deferred-not-proven';Boundary='Native.SetStereoDetectEnabled';Evidence='effective true, fallback packing None';Missing='proved 2D/stereo semantics and consumer safety';Risk='stereo interpretation';Cost='low';Effect='load or steady scene CPU'}
+        D=[ordered]@{Decision='deferred-not-proven';Boundary='six Unity exact-size RT depth D16';Evidence='depth 16 D16_UNorm on all six';Missing='depth/stencil consumers, alpha/pixel equivalence, CPU attribution';Risk='render/alpha/dual-output correctness';Cost='medium';Effect='RAM/VRAM primarily'}
+        U=[ordered]@{Decision='inapplicable-proven';Boundary='presentation copy';Evidence='no demonstrated redundant copy/resolve on observed path';Missing='none for current reference';Risk='pixel continuity';Cost='high';Effect='steady scene CPU/GPU'}
+        V=[ordered]@{Decision='deferred-not-proven';Boundary='visibility/presentation work';Evidence='three active cameras and one renderer consumer per player';Missing='multi-camera phase-safe invisibility boundary';Risk='phase/visibility/second-output correctness';Cost='high';Effect='steady scene CPU'}
+        R=[ordered]@{Decision='inapplicable-proven';Boundary='decoder sharing';Evidence='eight distinct sources and eight distinct players';Missing='none for current reference';Risk='phase mismatch';Cost='high';Effect='steady scene CPU'}
+        C=[ordered]@{Decision='deferred-not-proven';Boundary='CatalogTexturePatch Tick visibility work';Evidence='known periodic managed path';Missing='measured catalog CPU attribution under relevant workload';Risk='catalog lifecycle/drag/eviction';Cost='medium';Effect='catalog CPU'}
+        M=[ordered]@{Decision='deferred-not-proven';Boundary='native/media active work';Evidence='lifecycle already closes media on static';Missing='proved unnecessary active native workload';Risk='playback/lifecycle correctness';Cost='medium';Effect='steady scene CPU'}
     }
+    Factors=[ordered]@{L='deferred-not-proven';H='admitted';S='deferred-not-proven';D='deferred-not-proven';U='inapplicable-proven';V='deferred-not-proven';R='inapplicable-proven';C='deferred-not-proven';M='deferred-not-proven'}
+    PriorControl=[ordered]@{
+        Run=48042600539
+        ArtifactSHA256='2fe997dfcf952827f25d584174e33a3dbaa71fa2dd1b9a66582aa215f80733d3'
+        CPUmsPerSecond=3138.023314770932
+        FPS=112.069
+        Comparable=$true
+    }
+    Comparison=$null
     OriginalHashes=$null
     AdapterSHA256=$null
     PreflightEvidence=[ordered]@{
@@ -149,11 +160,10 @@ function Test-C6NegativeCleanupReceipt {
     }
     if($accepted){throw 'c6f-negative-cleanup-selftest'}
 }
-function C6ObserveControl {
+function C6Observe([string]$mask,[string]$label) {
     C6Closed
     C6Unchanged
-    $mask='0000'
-    $label='control-0000'
+    if($mask -cnotin @('0000','0010')){throw 'c6f-mask-not-admitted'}
     $dest=Join-Path $PackageDirectory $label
     [void][IO.Directory]::CreateDirectory($dest)
     $row=[ordered]@{
@@ -165,7 +175,10 @@ function C6ObserveControl {
         Functional=$false;Comparable=$false;Issues=@();InvocationError=$null
     }
     $matrix.ColdArms++
-    $matrix.UniqueMasks=@('0000')
+    $matrix.TotalColdArms=$matrix.PriorColdArms+$matrix.ColdArms
+    if($matrix.TotalColdArms -gt 12){throw 'c6f-cold-arm-budget'}
+    $matrix.UniqueMasks=@($matrix.UniqueMasks+$mask|Select-Object -Unique)
+    if($matrix.UniqueMasks.Count -gt 8){throw 'c6f-mask-budget'}
     Save-C6Matrix
     $invokeError=$null
     $env:DD_P5_TOKEN=$token
@@ -174,7 +187,7 @@ function C6ObserveControl {
     } catch {
         $invokeError=$_
         $row.InvocationError=$_.Exception.GetType().Name
-        Add-C6Error $_ 'control-reference'
+        Add-C6Error $_ ('reference-'+$mask)
     } finally {
         $env:DD_P5_TOKEN=$null
     }
@@ -232,8 +245,8 @@ function C6ObserveControl {
     Save-C6Matrix
     C6Closed
     C6Unchanged
-    if(-not $row.Cleanup){throw 'c6f-control-cleanup-invalid'}
-    if(-not $row.Comparable){throw 'c6f-control-invalid'}
+    if(-not $row.Cleanup){throw ('c6f-cleanup-invalid-'+$mask)}
+    if(-not $row.Comparable){throw ('c6f-arm-invalid-'+$mask)}
     return $row
 }
 
@@ -276,7 +289,7 @@ try {
     & (Join-Path $PSScriptRoot '../scripts/Build.ps1') -GameRoot $i.Root -ScenarioOnly -ScenarioOutput $adapter -C6Scenario
     $matrix.AdapterSHA256=Get-DDHash $adapter
     if($matrix.AdapterSHA256 -cnotmatch '^[A-F0-9]{64}$'){throw 'c6f-adapter-hash'}
-    if($Mode -ceq 'Control' -and $matrix.AdapterSHA256 -cne $matrix.PreflightEvidence.AdapterSHA256){throw 'c6f-adapter-preflight-mismatch'}
+    if($Mode -cne 'Preflight' -and $matrix.AdapterSHA256 -cne $matrix.PreflightEvidence.AdapterSHA256){throw 'c6f-adapter-preflight-mismatch'}
     $matrix.Stage='post-compile'
     C6Unchanged
 
@@ -287,9 +300,44 @@ try {
         return
     }
 
-    $matrix.Stage='control'
-    $row=C6ObserveControl
-    $matrix.Status='control-valid'
+    if($Mode -ceq 'Control'){
+        $matrix.Stage='control'
+        $row=C6Observe '0000' 'control-0000'
+        $matrix.Status='control-valid'
+        $matrix.Stage='complete'
+        Save-C6Matrix
+        return
+    }
+
+    $matrix.Stage='h-block'
+    $a=C6Observe '0000' 'h-control-start'
+    $h=C6Observe '0010' 'h-single'
+    $b=C6Observe '0000' 'h-control-end'
+    $same=($a.Focus -ceq $h.Focus -and $a.Focus -ceq $b.Focus -and
+        $a.View -ceq $h.View -and $a.View -ceq $b.View -and
+        $a.Topology -ceq $h.Topology -and $a.Topology -ceq $b.Topology)
+    $base=($a.CPUmsPerSecond+$b.CPUmsPerSecond)/2.0
+    $fpsBase=($a.FPS+$b.FPS)/2.0
+    $drift=[math]::Abs($b.CPUmsPerSecond-$a.CPUmsPerSecond)/$base*100.0
+    $delta=($h.CPUmsPerSecond-$base)/$base*100.0
+    $fpsRatio=$h.FPS/$fpsBase
+    $memory=[ordered]@{}
+    $memoryOk=$true
+    foreach($key in @('RAMPrivateMiB','WorkingSetMiB','GPUDedicatedMiB','GPUSharedMiB')){
+        $control=([double]$a[$key]+[double]$b[$key])/2.0
+        $ratio=if($control -gt 0){[double]$h[$key]/$control}else{1.0}
+        $memory[$key]=[ordered]@{Control=$control;Candidate=[double]$h[$key];Ratio=$ratio}
+        if($ratio -gt 1.05){$memoryOk=$false}
+    }
+    $decision=if(-not $same){'inconclusive-context-mismatch'}elseif($drift -gt 10){'inconclusive-control-drift'}elseif($delta -le -15 -and [math]::Abs($delta) -gt $drift -and $fpsRatio -ge 0.97 -and $memoryOk){'screen-promising'}else{'screen-no-material-win'}
+    $matrix.Comparison=[ordered]@{
+        Factor='H';Mask='0010';ControlCPUmsPerSecond=$base;CandidateCPUmsPerSecond=$h.CPUmsPerSecond
+        CPUPercentPointDelta=(($h.CPUmsPerSecond-$base)/160.0);CPURelativeDeltaPercent=$delta
+        ControlDriftPercent=$drift;ControlFPS=$fpsBase;CandidateFPS=$h.FPS;FPSRatio=$fpsRatio
+        Memory=$memory;MemoryGate=$memoryOk;FocusViewTopologyMatched=$same
+        FrameIntervalP95='not-tested';Decision=$decision
+    }
+    $matrix.Status=$decision
     $matrix.Stage='complete'
     Save-C6Matrix
 } catch {
