@@ -45,52 +45,96 @@ function Assert-DDDirectoryTree([string]$Path) {
     }
 }
 
+function Get-DDStructuralInstallation([string]$Root, [string]$BuildId) {
+    $root=[IO.Path]::GetFullPath($Root).TrimEnd('\','/')
+    Assert-DDDirectoryTree $root
+    $exe=Get-DDSafePath $root "$script:DDEditor.exe"
+    if(-not(Test-Path -LiteralPath $exe -PathType Leaf)){throw 'Selected folder does not contain Dynamic Dungeons Editor.exe.'}
+    $required=[ordered]@{
+        'Assembly-CSharp.dll'='Assembly-CSharp'
+        'UnityEngine.dll'='UnityEngine'
+        'UnityEngine.CoreModule.dll'='UnityEngine.CoreModule'
+        'UnityEngine.VideoModule.dll'='UnityEngine.VideoModule'
+        'UnityEngine.UI.dll'='UnityEngine.UI'
+        'UnityEngine.UIModule.dll'='UnityEngine.UIModule'
+    }
+    foreach($name in $required.Keys){
+        $path=Get-DDSafePath $root "$script:DDManaged/$name"
+        if(-not(Test-Path -LiteralPath $path -PathType Leaf)){throw ('Dynamic Dungeons Editor is incomplete: '+$name+' is missing.')}
+        try{$identity=[Reflection.AssemblyName]::GetAssemblyName($path)}catch{throw ('Dynamic Dungeons Editor assembly is unreadable: '+$name+'.')}
+        if($identity.Name -cne $required[$name]){throw ('Dynamic Dungeons Editor assembly identity mismatch: '+$name+'.')}
+    }
+    $assembly=Get-DDSafePath $root "$script:DDManaged/Assembly-CSharp.dll"
+    $hash=Get-DDHash $assembly
+    [pscustomobject]@{
+        Root=$root;BuildId=$BuildId;Assembly=$assembly;Exe=$exe;GameHash=$hash
+        VerifiedBaseline=($hash -ceq $script:DDDependencies.GameHash -and
+            (-not $BuildId -or $BuildId -ceq $script:DDDependencies.BuildId))
+    }
+}
+
+function Get-DDSteamBuildForRoot([string]$Root) {
+    try {
+        $root=[IO.Path]::GetFullPath($Root).TrimEnd('\','/')
+        $common=Split-Path -Parent $root
+        $steamApps=Split-Path -Parent $common
+        if((Split-Path -Leaf $common) -ine 'common' -or (Split-Path -Leaf $steamApps) -ine 'steamapps'){return $null}
+        $acf=Join-Path $steamApps 'appmanifest_1694430.acf'
+        if(-not(Test-Path -LiteralPath $acf -PathType Leaf)){return $null}
+        $manifest=[IO.File]::ReadAllText($acf)
+        $folder=[regex]::Match($manifest,'(?m)^\s*"installdir"\s*"([^"\r\n]+)"').Groups[1].Value
+        $appId=[regex]::Match($manifest,'(?m)^\s*"appid"\s*"(\d+)"').Groups[1].Value
+        $build=[regex]::Match($manifest,'(?m)^\s*"buildid"\s*"(\d+)"').Groups[1].Value
+        if($appId -ne '1694430' -or -not $folder){return $null}
+        $candidate=[IO.Path]::GetFullPath((Join-Path $common $folder)).TrimEnd('\','/')
+        if($candidate -ine $root){return $null}
+        $build
+    } catch { $null }
+}
+
 function Find-DDInstallation([string]$GameRoot, [switch]$AllowUnsupported) {
     Assert-DDWindows
-    $steam = foreach ($key in @('HKCU:/Software/Valve/Steam', 'HKLM:/SOFTWARE/WOW6432Node/Valve/Steam', 'HKLM:/SOFTWARE/Valve/Steam')) {
-        $entry = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
-        if ($entry) { $entry.SteamPath; $entry.InstallPath }
+    if($GameRoot){
+        $requested=[IO.Path]::GetFullPath($GameRoot).TrimEnd('\','/')
+        return Get-DDStructuralInstallation $requested (Get-DDSteamBuildForRoot $requested)
     }
-    $libraries = @(foreach ($path in @($steam | Where-Object { $_ } | Select-Object -Unique)) {
+
+    $steam=foreach($key in @('HKCU:/Software/Valve/Steam','HKLM:/SOFTWARE/WOW6432Node/Valve/Steam','HKLM:/SOFTWARE/Valve/Steam')){
+        $entry=Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
+        if($entry){
+            foreach($name in @('SteamPath','InstallPath')){
+                $property=$entry.PSObject.Properties[$name]
+                if($property -and $property.Value){$property.Value}
+            }
+        }
+    }
+    $libraries=@(foreach($path in @($steam|Where-Object{$_}|Select-Object -Unique)){
         $path
-        $vdf = Join-Path $path 'steamapps/libraryfolders.vdf'
-        if (Test-Path -LiteralPath $vdf -PathType Leaf) {
-            foreach ($match in [regex]::Matches([IO.File]::ReadAllText($vdf), '(?m)^\s*"(?:path|\d+)"\s*"([^"\r\n]+)"')) {
-                $library = $match.Groups[1].Value.Replace('\\', '\')
-                if ([IO.Path]::IsPathRooted($library)) { $library }
+        $vdf=Join-Path $path 'steamapps/libraryfolders.vdf'
+        if(Test-Path -LiteralPath $vdf -PathType Leaf){
+            foreach($match in [regex]::Matches([IO.File]::ReadAllText($vdf),'(?m)^\s*"(?:path|\d+)"\s*"([^"\r\n]+)"')){
+                $library=$match.Groups[1].Value.Replace('\\','\')
+                if([IO.Path]::IsPathRooted($library)){$library}
             }
         }
     })
-    $requested = if ($GameRoot) { [IO.Path]::GetFullPath($GameRoot).TrimEnd('\', '/') }
-    if ($requested) {
-        $steamApps = Split-Path -Parent (Split-Path -Parent $requested)
-        $libraries += Split-Path -Parent $steamApps
-    }
-    $matches = @($(foreach ($library in @($libraries | Where-Object { $_ } | Select-Object -Unique)) {
-        $acf = Join-Path $library 'steamapps/appmanifest_1694430.acf'
-        if (-not (Test-Path -LiteralPath $acf -PathType Leaf)) { continue }
-        $manifest = [IO.File]::ReadAllText($acf)
-        $folder = [regex]::Match($manifest, '(?m)^\s*"installdir"\s*"([^"\r\n]+)"').Groups[1].Value
-        $build = [regex]::Match($manifest, '(?m)^\s*"buildid"\s*"(\d+)"').Groups[1].Value
-        $appId = [regex]::Match($manifest, '(?m)^\s*"appid"\s*"(\d+)"').Groups[1].Value
-        if ($appId -ne '1694430' -or $folder -notmatch '^[A-Za-z0-9_][A-Za-z0-9_. -]*$' -or $folder -match '[ .]$') { continue }
-        $candidate = [IO.Path]::GetFullPath((Join-Path $library ('steamapps/common/' + $folder)))
-        if ($requested -and $candidate -ne $requested) { continue }
-        Assert-DDDirectoryTree $candidate
-        $assembly = Get-DDSafePath $candidate "$script:DDManaged/Assembly-CSharp.dll"
-        $exe = Get-DDSafePath $candidate "$script:DDEditor.exe"
-        if ((Test-Path -LiteralPath $assembly -PathType Leaf) -and (Test-Path -LiteralPath $exe -PathType Leaf)) {
-            [pscustomobject]@{ Root = $candidate; BuildId = $build; Assembly = $assembly; Exe = $exe }
-        }
-    }) | Sort-Object -Property Root -Unique)
-    if ($matches.Count -ne 1) { throw 'Expected one Steam installation of app 1694430. Specify -GameRoot if several exist.' }
-    $installation = $matches[0]
-    $installation | Add-Member -NotePropertyName GameHash -NotePropertyValue (Get-DDHash $installation.Assembly)
-    if (-not $AllowUnsupported -and ($installation.BuildId -ne $script:DDDependencies.BuildId -or
-        $installation.GameHash -ne $script:DDDependencies.GameHash)) { throw 'Unsupported Steam build or Assembly-CSharp hash.' }
-    $installation
+    $matches=@(foreach($library in @($libraries|Where-Object{$_}|Select-Object -Unique)){
+        $acf=Join-Path $library 'steamapps/appmanifest_1694430.acf'
+        if(-not(Test-Path -LiteralPath $acf -PathType Leaf)){continue}
+        try{
+            $manifest=[IO.File]::ReadAllText($acf)
+            $folder=[regex]::Match($manifest,'(?m)^\s*"installdir"\s*"([^"\r\n]+)"').Groups[1].Value
+            $build=[regex]::Match($manifest,'(?m)^\s*"buildid"\s*"(\d+)"').Groups[1].Value
+            $appId=[regex]::Match($manifest,'(?m)^\s*"appid"\s*"(\d+)"').Groups[1].Value
+            if($appId -ne '1694430' -or $folder -notmatch '^[A-Za-z0-9_][A-Za-z0-9_. -]*$' -or $folder -match '[ .]$'){continue}
+            $candidate=[IO.Path]::GetFullPath((Join-Path $library ('steamapps/common/'+$folder)))
+            try{Get-DDStructuralInstallation $candidate $build}catch{continue}
+        }catch{continue}
+    })
+    $matches=@($matches|Sort-Object -Property Root -Unique)
+    if($matches.Count -ne 1){throw 'Expected one structurally valid Steam installation of Dynamic Dungeons Editor. Specify -GameRoot if several exist.'}
+    $matches[0]
 }
-
 function Assert-DDEditorClosed([string]$Root) {
     $expected = Join-Path $Root "$script:DDEditor.exe"
     foreach ($process in @(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue)) {
