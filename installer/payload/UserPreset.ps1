@@ -12,7 +12,6 @@ function Get-DDPresetValues([bool]$Diagnostic) {
         Performance=[ordered]@{MaxFPS='0';OverrideVSync='false'}
         Diagnostics=[ordered]@{Enabled=if($Diagnostic){'true'}else{'false'}}
         SessionMonitor=[ordered]@{Enabled='false'}
-        StatusOverlay=[ordered]@{Enabled='true'}
     }
     $values
 }
