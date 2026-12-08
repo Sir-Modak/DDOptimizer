@@ -620,8 +620,9 @@ namespace DDOptimizerSetup
             root.Controls.Add(title);
 
             Label intro = new Label();
-            intro.Text = "Графический установщик стабильной версии. Поддерживается только проверенная Steam build 26266074. " +
-                "Инструменты разработки и сбора телеметрии не устанавливаются; SessionMonitor и Diagnostics будут выключены. Пакет полностью автономный.";
+            intro.Text = "DDOptimizer 0.2.1. Для Steam поддерживается проверенная build 26266074; копия вне Steam допускается только при точном совпадении игровых SHA256. " +
+                "После запуска DD статус всегда виден сверху: зелёный — 5/5, жёлтый — частичная работа, красный — патчи не применены. Если статуса нет, DDOptimizer/BepInEx не загрузился. " +
+                "Инструменты разработки, SessionMonitor и Diagnostics отключены. Пакет полностью автономный.";
             intro.AutoSize = true;
             intro.MaximumSize = new Size(720, 0);
             intro.Margin = new Padding(0, 0, 0, 14);
@@ -787,7 +788,7 @@ namespace DDOptimizerSetup
                 status.Text = "Установка найдена, но не поддерживается: " + item.Problem + " Мод не будет установлен.";
                 status.ForeColor = Color.DarkRed;
                 install.Enabled = false;
-                uninstall.Enabled = item.Installed;
+                uninstall.Enabled = item.Installed || File.Exists(Path.Combine(item.Root, Constants.JournalName));
                 return;
             }
                         bool previousInstalled = File.Exists(Path.Combine(item.Root, Constants.PluginRelative)) &&
