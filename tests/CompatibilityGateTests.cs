@@ -66,9 +66,13 @@ internal static class CompatibilityGateTests
     private static void WriteManifest(string game, string build, string folder)
     {
         string steamapps = Directory.GetParent(Directory.GetParent(game).FullName).FullName;
-        File.WriteAllText(Path.Combine(steamapps, "appmanifest_1694430.acf"),
-            ""AppState"\r\n{\r\n"appid" "1694430"\r\n"installdir" "" + folder +
-            ""\r\n"buildid" "" + build + ""\r\n}\r\n");
+        string manifest =
+            "\"AppState\"\r\n{\r\n" +
+            "\"appid\" \"1694430\"\r\n" +
+            "\"installdir\" \"" + folder + "\"\r\n" +
+            "\"buildid\" \"" + build + "\"\r\n" +
+            "}\r\n";
+        File.WriteAllText(Path.Combine(steamapps, "appmanifest_1694430.acf"), manifest);
     }
 
     private static void SteamSupported(string root)
