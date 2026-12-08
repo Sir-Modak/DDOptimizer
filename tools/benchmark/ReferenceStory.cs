@@ -744,6 +744,14 @@ internal sealed partial class EditorScenario
             Write("c11-counter-values",string.Join("\n",counters.Select((r,i)=>names[i]+" | "+r.UnitType+" | "+r.Count+" | "+(r.Count>0?r.LastValue.ToString(CultureInfo.InvariantCulture):"unavailable"))));
         }finally{foreach(var r in counters)r.Dispose();}
     }
+    private bool C6AvReady(Prop[] av)
+    {
+        return av.All(p=>{
+            var info=CpuMember(C11Player(p),"Info");
+            return C11Text(C11Call(info,"GetPlayerDescription"))=="MF-MediaEngine-Hardware"&&
+                C11Call(info,"IsPlaybackStalled") is bool b&&!b&&C11Playing(p);
+        });
+    }
     private void VerifyC6Native(Prop[] av,string stageName)
     {
         string mask=File.ReadAllText(Path.Combine(root,"c6-mask"));
@@ -754,12 +762,9 @@ internal sealed partial class EditorScenario
             expected.Add("DDOPTAVPRO hap asset="+asset+" original=1 forwarded="+(mask[2]=='1'?"0":"1"));
         }
         if(!expected.All(x=>lines.Contains(x))||lines.Any(x=>x.StartsWith("DDOPTAVPRO open ",StringComparison.Ordinal)||x.StartsWith("DDOPTAVPRO hap ",StringComparison.Ordinal)?!expected.Contains(x):x!="DDOPTAVPRO armed configured="+(mask[0]=='1'?"1":"0")))
-            throw new InvalidOperationException("c6-forwarding");
-        if(av.Any(p=>{
-            var info=CpuMember(C11Player(p),"Info");
-            return C11Text(C11Call(info,"GetPlayerDescription"))!="MF-MediaEngine-Hardware"||
-                !(C11Call(info,"IsPlaybackStalled") is bool b)||b;
-        }))throw new InvalidOperationException("c6-avpro-stall-or-backend");
+        { Write(stageName,"rejected-forwarding"); throw new InvalidOperationException("c6-forwarding"); }
+        if(!C6AvReady(av))
+        { Write(stageName,"rejected-stall-or-backend"); throw new InvalidOperationException("c6-avpro-stall-or-backend"); }
         Write(stageName,"verified-"+mask);
     }
     private IEnumerable C11VideoProbe(SaveFileStorage storage)
@@ -790,7 +795,30 @@ internal sealed partial class EditorScenario
                 double until=Time.realtimeSinceStartupAsDouble+8.0;
                 while(Time.realtimeSinceStartupAsDouble<until)yield return null;
                 if(!OwnsCampaign(storage)||C11SavedFlags(videos)!=flags)throw new InvalidOperationException("c11-saved-flags");
-                if(c6)VerifyC6Native(av,"c6-gate-before");
+                if(c6){
+                    // Fixed startup settle can land in a transient AVPro stall.
+                    // Require three continuous seconds of ready playback within
+                    // a bounded 35-second extension, without touching players.
+                    double deadline=Time.realtimeSinceStartupAsDouble+35.0;
+                    double since=-1,next=0;
+                    while(Time.realtimeSinceStartupAsDouble<deadline){
+                        double now=Time.realtimeSinceStartupAsDouble;
+                        if(now>=next){
+                            next=now+0.25;
+                            if(!OwnsCampaign(storage)||C11SavedFlags(videos)!=flags)throw new InvalidOperationException("c11-saved-flags");
+                            if(C6AvReady(av)&&videos.All(C11Playing)){
+                                if(since<0)since=now;
+                                if(now-since>=3.0)break;
+                            }else since=-1;
+                        }
+                        yield return null;
+                    }
+                    if(since<0||Time.realtimeSinceStartupAsDouble-since<3.0){
+                        Write("c6-gate-before","rejected-settle-timeout");
+                        throw new InvalidOperationException("c6-settle-timeout");
+                    }
+                    VerifyC6Native(av,"c6-gate-before");
+                }
                 Write(window+"-before",C11PlayerStats(videos,false));
                 Write(window+"-topology-before",C11Topology());
                 using(var watch=p4Watch=new ReferenceWindowWatch(this,window,stopped)){
