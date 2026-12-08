@@ -138,11 +138,11 @@ namespace DDOptimizerSetup
 
     internal static class SteamLocator
     {
-        private static string ReadRegistry(RegistryKey root, string subkey, string name, RegistryView view)
+        private static string ReadRegistry(RegistryHive hive, string subkey, string name, RegistryView view)
         {
             try
             {
-                using (RegistryKey baseKey = RegistryKey.OpenBaseKey(root == Registry.CurrentUser ? RegistryHive.CurrentUser : RegistryHive.LocalMachine, view))
+                using (RegistryKey baseKey = RegistryKey.OpenBaseKey(hive, view))
                 using (RegistryKey key = baseKey.OpenSubKey(subkey))
                 {
                     object value = key == null ? null : key.GetValue(name);
@@ -637,7 +637,8 @@ namespace DDOptimizerSetup
             root.Dock = DockStyle.Fill;
             root.Padding = new Padding(18);
             root.ColumnCount = 1;
-            root.RowCount = 9;
+            root.RowCount = 10;
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
