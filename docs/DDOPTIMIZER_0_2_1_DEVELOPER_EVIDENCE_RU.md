@@ -148,6 +148,7 @@ Job: `147616026167 / status_release`
 - `PresetTransactionUnchanged = true`;
 - временный acceptance probe установлен и удалён: `ProbeInstalled = true`, `ProbeRemoved = true`;
 - после PASS личная установка намеренно восстановлена к исходному `7ACC...B811`; замена личной установки остаётся отдельным решением владельца.
+- независимая post-live read-only проверка: run `48126309891` — `success`; runtime/journal `7ACC...B811`, loader `Pinned`, `OtherExtensions=false`, deployment lock отсутствует, editor process count `0`, acceptance probe отсутствует, config/preset transaction hashes совпадают с исходными.
 
 В ходе live-подготовки адресно исправлены два выявленных продуктовых дефекта:
 - installer/update path теперь поддерживает точный ранее установленный predecessor `7ACC...B811`, не расширяя список неизвестными runtime;
