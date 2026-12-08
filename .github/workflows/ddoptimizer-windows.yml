@@ -24,7 +24,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: ddoptimizer-validation
+  group: ddoptimizer-validation-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
