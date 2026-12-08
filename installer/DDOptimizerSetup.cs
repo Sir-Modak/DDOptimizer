@@ -107,8 +107,6 @@ namespace DDOptimizerSetup
                 string preset = File.ReadAllText(Path.Combine(root, @"scripts\UserPreset.ps1"), Encoding.UTF8);
                 if (preset.IndexOf("SessionMonitor=[ordered]@{Enabled='false'}", StringComparison.Ordinal) < 0)
                     throw new InvalidDataException("Встроенный пользовательский preset не отключает мониторинг.");
-                if (preset.IndexOf("StatusOverlay=[ordered]@{Enabled='true'}", StringComparison.Ordinal) < 0)
-                    throw new InvalidDataException("Встроенный пользовательский preset не включает статусный индикатор.");
                 if (preset.IndexOf("$script:DDPresetJournal='DDOptimizer-0.2-gui-preset'", StringComparison.Ordinal) < 0)
                     throw new InvalidDataException("Встроенный preset использует неверный журнал конфигурации.");
                 return root;
@@ -502,7 +500,7 @@ namespace DDOptimizerSetup
                     return new OperationResult
                     {
                         Success = true,
-                        Summary = (upgradeFrom020 ? "DDOptimizer обновлён до 0.2.1." : "DDOptimizer 0.2.1 установлен.") + " Мониторинг и диагностика отключены; статусный индикатор включён." + (managerWarning ?? ""),
+                        Summary = (upgradeFrom020 ? "DDOptimizer обновлён до 0.2.1." : "DDOptimizer 0.2.1 установлен.") + " Мониторинг и диагностика отключены; статусный индикатор всегда включён." + (managerWarning ?? ""),
                         Details = result.Output
                     };
                 }
@@ -1000,7 +998,6 @@ namespace DDOptimizerSetup
                     string config = File.Exists(cfg) ? File.ReadAllText(cfg) : "";
                     if (!Regex.IsMatch(config, @"(?mi)^\s*\[SessionMonitor\]\s*$[\s\S]*?^\s*Enabled\s*=\s*false\s*$")) verificationCode = 46;
                     else if (!Regex.IsMatch(config, @"(?mi)^\s*\[Diagnostics\]\s*$[\s\S]*?^\s*Enabled\s*=\s*false\s*$")) verificationCode = 47;
-                    else if (!Regex.IsMatch(config, @"(?mi)^\s*\[StatusOverlay\]\s*$[\s\S]*?^\s*Enabled\s*=\s*true\s*$")) verificationCode = 54;
                 }
             }
             finally
