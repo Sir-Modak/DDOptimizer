@@ -52,7 +52,6 @@ public static class DDPresetParser
                 new object[] { "Diagnostics", "Enabled", false, "Write structured local benchmark markers.", diagnostic }
             };
             specs = specs.Concat(new[] { new object[] { "SessionMonitor", "Enabled", true, "Record local prerelease load samples every ten seconds; restart to change.", false } }).ToArray();
-            specs = specs.Concat(new[] { new object[] { "StatusOverlay", "Enabled", true, "Show a small non-interactive DDOptimizer status badge in the editor.", true } }).ToArray();
             foreach (object[] spec in specs)
             {
                 stage = "bind-" + (string)spec[1];
