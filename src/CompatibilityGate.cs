@@ -16,14 +16,34 @@ internal static class CompatibilityGate
     internal const string GameSHA256 = "A3416F140BE5EEF52E235E877E0D95219189B62C1CE3135D4461BD9D8900FE2A";
     internal const string SteamBuild = "26266074";
     internal const string UnityVersion = "6000.3.6f1";
+    internal const string CoreModuleSHA256 = "A2FCD98B8E1C9BE221D2B2F3A7089119669D14BA00512A746B27E663EB735467";
+    internal const string VideoModuleSHA256 = "398FED7E2E7B2BBECC7D6CA9BAE8B6FEDF24F08C4B3D943B7C2426AFD09711BF";
+    internal const string UnityUISHA256 = "F2AEB5EB14C464267EBE547CA1BA6D0164EB69DA8A656D4DAB949FDB300C459B";
+    internal const string UIModuleSHA256 = "1B81F7BB86FC151302DFB106A05B2F20E6CE97CA3B0466286EADC078B702C7B3";
+    internal const string BepInExSHA256 = "A64AC503266928D4A939821FBA912B0510BA4AF50A9649072F0C408146ABAD63";
+    internal const string HarmonySHA256 = "1A21CC03424FC82C3DD1346905D16494536B9595AE4162228D99FB7C285C1031";
 
-    internal static CompatibilityResult Evaluate(string gameHash, string unityVersion, string dataPath)
+    internal static CompatibilityResult Evaluate(string gameHash, string unityVersion, string dataPath,
+        string coreHash, string videoHash, string unityUiHash, string uiModuleHash, string bepInExHash, string harmonyHash)
     {
         if (!String.Equals(gameHash, GameSHA256, StringComparison.Ordinal))
             return Reject("game-hash", "Версия DD не поддерживается. Assembly-CSharp.dll изменён.");
 
         if (!String.Equals(unityVersion, UnityVersion, StringComparison.Ordinal))
             return Reject("unity-version", "Версия Unity не поддерживается: " + Safe(unityVersion) + ".");
+
+        if (!String.Equals(coreHash, CoreModuleSHA256, StringComparison.Ordinal))
+            return Reject("unity-core-hash", "UnityEngine.CoreModule.dll изменён.");
+        if (!String.Equals(videoHash, VideoModuleSHA256, StringComparison.Ordinal))
+            return Reject("unity-video-hash", "UnityEngine.VideoModule.dll изменён.");
+        if (!String.Equals(unityUiHash, UnityUISHA256, StringComparison.Ordinal))
+            return Reject("unity-ui-hash", "UnityEngine.UI.dll изменён.");
+        if (!String.Equals(uiModuleHash, UIModuleSHA256, StringComparison.Ordinal))
+            return Reject("unity-ui-module-hash", "UnityEngine.UIModule.dll изменён.");
+        if (!String.Equals(bepInExHash, BepInExSHA256, StringComparison.Ordinal))
+            return Reject("bepinex-hash", "BepInEx.dll отличается от проверенной версии.");
+        if (!String.Equals(harmonyHash, HarmonySHA256, StringComparison.Ordinal))
+            return Reject("harmony-hash", "0Harmony.dll отличается от проверенной версии.");
 
         string root = null;
         try
