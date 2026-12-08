@@ -1,6 +1,8 @@
 using System;
+using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Text;
 using UnityEngine;
 
 internal enum OptimizerUserState
@@ -14,9 +16,11 @@ internal enum OptimizerUserState
 
 internal sealed class StatusOverlay
 {
+    private const string WindowMarker = " — DDOptimizer ";
     private bool enabled;
     private bool fallbackShown;
     private string text;
+    private string titleText;
     private OptimizerUserState state;
 
     private Func<Color> getBackgroundColor;
@@ -27,21 +31,28 @@ internal sealed class StatusOverlay
     private Action<int> setDepth;
     private Action<Rect, string> drawBox;
 
+    // Kept reflective so DDOptimizer has no hard assembly reference to IMGUIModule.
+    // The filter is mandatory: Unity otherwise calls OnGUI for every available display.
+    private PropertyInfo currentEvent;
+    private PropertyInfo eventDisplayIndex;
+    private PropertyInfo eventType;
+    private object repaintEventType;
+
     internal StatusOverlay(bool enabled)
     {
         this.enabled = enabled;
         if (enabled && !Bind())
-        {
-            enabled = false;
-        }
+            this.enabled = false;
     }
 
-    internal bool Available { get { return enabled && drawBox != null; } }
+    internal bool Available { get { return enabled && drawBox != null && currentEvent != null; } }
 
     internal void Set(OptimizerUserState value, string title, string detail)
     {
         state = value;
+        titleText = title;
         text = String.IsNullOrEmpty(detail) ? title : title + "\n" + detail;
+        TrySetMainWindowTitle();
 
         if (!Available && (value == OptimizerUserState.Unsupported || value == OptimizerUserState.Error))
             ShowFallback(text + "\n\nВнутриигровой индикатор недоступен; оптимизации не применены.");
@@ -55,6 +66,7 @@ internal sealed class StatusOverlay
     internal void Draw()
     {
         if (!Available || String.IsNullOrEmpty(text)) return;
+        if (!IsPrimaryDisplayRepaint()) return;
 
         Color oldBackground = default(Color);
         Color oldContent = default(Color);
@@ -85,7 +97,7 @@ internal sealed class StatusOverlay
         {
             enabled = false;
             ShowFallback((text ?? "DDOptimizer 0.2.1") +
-                "\n\nDDOptimizer загрузился, но не смог отрисовать статус. Считайте состояние неподтверждённым до проверки.");
+                "\n\nDDOptimizer загрузился, но не смог отрисовать статус. Состояние также указано в заголовке главного окна.");
         }
         finally
         {
@@ -112,13 +124,21 @@ internal sealed class StatusOverlay
         try
         {
             Type gui = Type.GetType("UnityEngine.GUI, UnityEngine.IMGUIModule", false);
-            if (gui == null) return false;
+            Type evt = Type.GetType("UnityEngine.Event, UnityEngine.IMGUIModule", false);
+            if (gui == null || evt == null) return false;
 
             PropertyInfo background = gui.GetProperty("backgroundColor", BindingFlags.Public | BindingFlags.Static);
             PropertyInfo content = gui.GetProperty("contentColor", BindingFlags.Public | BindingFlags.Static);
             PropertyInfo depth = gui.GetProperty("depth", BindingFlags.Public | BindingFlags.Static);
             MethodInfo box = gui.GetMethod("Box", BindingFlags.Public | BindingFlags.Static, null,
                 new[] { typeof(Rect), typeof(string) }, null);
+
+            currentEvent = evt.GetProperty("current", BindingFlags.Public | BindingFlags.Static);
+            eventDisplayIndex = evt.GetProperty("displayIndex", BindingFlags.Public | BindingFlags.Instance);
+            eventType = evt.GetProperty("type", BindingFlags.Public | BindingFlags.Instance);
+            if (currentEvent == null || eventDisplayIndex == null || eventType == null ||
+                !eventType.PropertyType.IsEnum) return false;
+            repaintEventType = Enum.Parse(eventType.PropertyType, "Repaint");
 
             if (background == null || content == null || depth == null || box == null) return false;
             MethodInfo getBackground = background.GetGetMethod();
@@ -148,8 +168,60 @@ internal sealed class StatusOverlay
             getDepth = null;
             setDepth = null;
             drawBox = null;
+            currentEvent = null;
+            eventDisplayIndex = null;
+            eventType = null;
+            repaintEventType = null;
             return false;
         }
+    }
+
+    private bool IsPrimaryDisplayRepaint()
+    {
+        try
+        {
+            object evt = currentEvent.GetValue(null, null);
+            if (evt == null) return false;
+            int display = Convert.ToInt32(eventDisplayIndex.GetValue(evt, null));
+            if (display != 0) return false;
+            object type = eventType.GetValue(evt, null);
+            return type != null && type.Equals(repaintEventType);
+        }
+        catch
+        {
+            enabled = false;
+            return false;
+        }
+    }
+
+    private void TrySetMainWindowTitle()
+    {
+        if (String.IsNullOrEmpty(titleText)) return;
+        try
+        {
+            using (Process process = Process.GetCurrentProcess())
+            {
+                IntPtr handle = process.MainWindowHandle;
+                if (handle == IntPtr.Zero) return;
+
+                StringBuilder buffer = new StringBuilder(1024);
+                int length = GetWindowText(handle, buffer, buffer.Capacity);
+                string current = length > 0 ? buffer.ToString() : "Dynamic Dungeons Editor";
+                int marker = current.IndexOf(WindowMarker, StringComparison.Ordinal);
+                string baseTitle = marker >= 0 ? current.Substring(0, marker) : current;
+                if (String.IsNullOrWhiteSpace(baseTitle)) baseTitle = "Dynamic Dungeons Editor";
+
+                string compact = titleText;
+                const string prefix = "DDOptimizer 0.2.1 — ";
+                if (compact.StartsWith(prefix, StringComparison.Ordinal))
+                    compact = compact.Substring(prefix.Length);
+
+                string desired = baseTitle + WindowMarker + "0.2.1: " + compact;
+                if (!String.Equals(current, desired, StringComparison.Ordinal))
+                    SetWindowText(handle, desired);
+            }
+        }
+        catch { }
     }
 
     private void ShowFallback(string message)
@@ -162,6 +234,13 @@ internal sealed class StatusOverlay
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = false)]
     private static extern int MessageBox(IntPtr hWnd, string text, string caption, uint type);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = false)]
+    private static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int maxCount);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = false)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowText(IntPtr hWnd, string text);
 
     private static Color Background(OptimizerUserState value)
     {
