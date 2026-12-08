@@ -9,15 +9,15 @@ if(-not $BuildDirectory){$BuildDirectory=Join-Path $here '../build'}
 . (Join-Path $here 'UserPreset.ps1')
 $oldHash='C3DF8F3B0C2EFA65D7F8C91FDD75717D661AE5F223BC122E775B056275B87206'
 $newHash='66B51AC54E8ABB3C0D5BFDEC905731071C16149A472327FDD85871D03BB4D1B3'
-$monitorFix=[bool]$script:DDPresetPreviousPlugin
-if($monitorFix){$oldHash=$script:DDPresetPreviousPlugin;$newHash=$script:DDPresetPlugin}
-if(-not $script:DDPresetMonitor -or $script:DDPresetPlugin -cne $newHash){throw 'upgrade-target-pin'}
+$runtimeOnlyUpgrade=[bool]$script:DDPresetPreviousPlugin
+if($runtimeOnlyUpgrade){$oldHash=$script:DDPresetPreviousPlugin;$newHash=$script:DDPresetPlugin}
+if($script:DDPresetPlugin -cne $newHash){throw 'upgrade-target-pin'}
 $installation=Find-DDInstallation $GameRoot
 $root=$installation.Root
 Assert-DDPresetClosed $root
 $build=Get-Content -LiteralPath (Join-Path $BuildDirectory 'build.json') -Raw|ConvertFrom-Json
 $newPlugin=Join-Path $BuildDirectory 'DDOptimizer.dll'
-if($build.PluginSHA256 -cne $newHash -or (Get-DDHash $newPlugin) -cne $newHash -or $build.GameSHA256 -cne $installation.GameHash -or $build.SteamBuildId -ne $installation.BuildId -or $build.BepInExSHA256 -cne $script:DDDependencies.BepInExHash){throw 'upgrade-build-identity'}
+if($build.PluginSHA256 -cne $newHash -or (Get-DDHash $newPlugin) -cne $newHash -or $build.GameSHA256 -cne $installation.GameHash -or ($installation.BuildId -and $build.SteamBuildId -ne $installation.BuildId) -or $build.BepInExSHA256 -cne $script:DDDependencies.BepInExHash){throw 'upgrade-build-identity'}
 $journal=Get-DDSafePath $root $script:DDJournal
 $plugin=Get-DDSafePath $root $script:DDPlugin
 $cfg=Get-DDSafePath $root $script:DDPresetRelative
@@ -33,9 +33,9 @@ function Assert-CompleteInstall([string]$Hash) {
 }
 if(-not(Test-Path -LiteralPath $journal -PathType Leaf)){throw 'upgrade-installation-missing'}
 $current=Read-DDJournal $root
-if($current.PluginSHA256 -ceq $newHash){[void](Assert-CompleteInstall $newHash);Write-Host 'P5.M already installed; no changes.';return}
+if($current.PluginSHA256 -ceq $newHash){[void](Assert-CompleteInstall $newHash);Write-Host 'Target DDOptimizer runtime already installed; no changes.';return}
 [void](Assert-CompleteInstall $oldHash)
-if($monitorFix){
+if($runtimeOnlyUpgrade){
     # Same preset and loader, only the runtime hash changes. Preserve the active
     # monitor preset transaction byte-for-byte; the new package recognizes its exact predecessor.
     $presetDir=Get-DDSafePath $root $script:DDPresetJournal
@@ -45,7 +45,7 @@ if($monitorFix){
     $beforeJournal=Get-DDHash $journal
     $presetStamp=if($txn){Get-DDHash (Join-Path $txn.Dir 'transaction.json')}else{'absent'}
     if($Choice -eq 'Ask'){
-        Write-Host 'Update verified P5.M runtime only. Existing config, preset backups and logs are preserved. Restart required.'
+        Write-Host 'Update DDOptimizer runtime only. Existing config and preset backup are preserved. Restart required.'
         $Choice=if((Read-Host 'Apply this upgrade? Y/N') -ieq 'Y'){'Apply'}else{'Cancel'}
     }
     if($Choice -eq 'Cancel'){Write-Host 'Cancelled; no changes.';return}
@@ -62,7 +62,7 @@ if($monitorFix){
             if($checkStamp -cne $presetStamp){throw 'upgrade-preset-concurrent-change'}
             $backup=Get-DDSafePath $root ('DDOptimizer-0.2-upgrade-recovery-'+[guid]::NewGuid().ToString('N'))
             [void][IO.Directory]::CreateDirectory($backup)
-            $oldPlugin=Join-Path $backup 'DDOptimizer-P5.M.dll'
+            $oldPlugin=Join-Path $backup 'DDOptimizer-previous.dll'
             [IO.File]::Copy($plugin,$oldPlugin,$false)
             if((Get-DDHash $oldPlugin) -cne $oldHash){throw 'upgrade-backup-hash'}
             Write-DDPresetNew (Join-Path $backup 'before-install.json') ([IO.File]::ReadAllBytes($journal))
