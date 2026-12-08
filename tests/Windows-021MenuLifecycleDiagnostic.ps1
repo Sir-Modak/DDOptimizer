@@ -10,7 +10,7 @@ $module=[Mono.Cecil.ModuleDefinition]::ReadModule($installation.Assembly)
 try{
     $rows=@()
     foreach($type in $module.Types){
-        if($type.FullName -notmatch '(?i)menu|home|welcome|startscreen|lobby|player|display|playback|present|story|campaign|scene|output') { continue }
+        if($type.FullName -notmatch '(?i)menu|home|welcome|startscreen|lobby|player|display|playback|present|story|campaign|scene|output|multiwindow|window|screen|camera') { continue }
         $methods=@($type.Methods|Where-Object{
             $_.Name -match '(?i)menu|open|close|show|hide|start|editor|play|player|display|output|present|load|enable|disable|back|return|scene|story|campaign'
         }|ForEach-Object{
