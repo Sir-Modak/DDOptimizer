@@ -25,7 +25,7 @@ $receipt=[ordered]@{
     Baseline=$null
 }
 $installation=$null;$root=$null;$cfg=$null;$cfgHash=$null;$plugin=$null;$journal=$null
-$originalBackup=$null;$originalHash=$null;$originalOwnsLoader=$null;$work=$null;$loader=$null;$probe=$null;$probeHash=$null;$probeInstalled=$false
+$originalBackup=$null;$originalHash=$null;$originalOwnsLoader=$null;$work=$null;$loader=$null;$installerScripts=$null;$probe=$null;$probeHash=$null;$probeInstalled=$false
 $installationTouched=$false;$normalized=$false;$upgraded=$false;$arm=$null;$launchDir=$null;$observation=$null;$launch=$null;$ownedPid=0;$ownedCommand=$false
 $dataRoot=$null;$steam=$null;$session=0;$token=$null
 
@@ -60,6 +60,32 @@ function Assert-Preset([string]$Path) {
     }
     if($values['Diagnostics/Enabled'] -ne 'false' -or $values['Performance/MaxFPS'] -ne '0' -or $values['Performance/OverrideVSync'] -ne 'false'){throw 'live-preset-quality'}
 }
+function New-InstallerUpdatePayload {
+    if(-not $work){throw 'live-payload-work'}
+    $dir=Join-Path $work 'installer-payload'
+    $scripts=Join-Path $dir 'scripts'
+    [void][IO.Directory]::CreateDirectory($scripts)
+    $map=@(
+        @('../installer/payload/Common.ps1','Common.ps1'),
+        @('../installer/payload/Dependencies.psd1','Dependencies.psd1'),
+        @('../scripts/LoaderFiles.json','LoaderFiles.json'),
+        @('../scripts/Deployment.ps1','Deployment.ps1'),
+        @('../installer/payload/UserPreset.ps1','UserPreset.ps1'),
+        @('../installer/payload/Test-PresetParser.ps1','Test-PresetParser.ps1'),
+        @('../scripts/Update-UserPreset.ps1','Update-UserPreset.ps1')
+    )
+    foreach($pair in $map){
+        $source=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot $pair[0]))
+        if(-not(Test-Path -LiteralPath $source -PathType Leaf)){throw 'live-payload-source'}
+        [IO.File]::Copy($source,(Join-Path $scripts $pair[1]),$false)
+    }
+    $preset=Get-Content -LiteralPath (Join-Path $scripts 'UserPreset.ps1') -Raw
+    if($preset -notmatch [regex]::Escape("$script:DDPresetPlugin='B042F4A721003E0B42521E1D93576FDAB85B02B1A195C99D2B03457F1ABC4289'") -or
+       $preset -notmatch [regex]::Escape("$script:DDPresetPreviousPlugin='00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36'") -or
+       $preset -notmatch [regex]::Escape("SessionMonitor=[ordered]@{Enabled='false'}")){throw 'live-payload-preset-pin'}
+    $scripts
+}
+
 function Compile-Probe {
     $csc=Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
     if(-not(Test-Path -LiteralPath $csc -PathType Leaf)){throw 'live-csc-missing'}
@@ -204,6 +230,7 @@ try{
     [IO.File]::Copy($plugin,$originalBackup,$false)
     if((Get-DDHash $originalBackup) -cne $originalHash){throw 'live-pretest-backup'}
     $loader=Expand-DDLoader $work $BepInExZip
+    $installerScripts=New-InstallerUpdatePayload
 
     if($originalHash -cne $oldHash){
         $receipt.Stage='normalize-stable'
@@ -230,7 +257,7 @@ try{
 
     $receipt.Stage='upgrade'
     $installationTouched=$true
-    & (Join-Path $PSScriptRoot '../scripts/Update-UserPreset.ps1') -GameRoot $root -BepInExZip $BepInExZip -BuildDirectory $RuntimeDirectory -Choice Apply
+    & (Join-Path $installerScripts 'Update-UserPreset.ps1') -GameRoot $root -BepInExZip $BepInExZip -BuildDirectory $RuntimeDirectory -Choice Apply
     $upgraded=$true;$receipt.RuntimeUpdated=$true
     if((Read-DDJournal $root).PluginSHA256 -cne $newHash -or (Get-DDHash $plugin) -cne $newHash -or (Get-DDLoaderState $root) -ne 'Pinned' -or (Get-DDHash $cfg) -cne $cfgHash){throw 'live-upgrade-postcheck'}
     $receipt.ConfigUnchanged=$true
