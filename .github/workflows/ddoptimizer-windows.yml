@@ -402,3 +402,65 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  gui_diagnose:
+    if: github.repository == 'Sir-Modak/DDOptimizer' && github.event_name == 'push' && github.ref == 'refs/heads/codex/ddoptimizer-0.2.0' && contains(github.event.head_commit.message, '[gui-diagnose]')
+    runs-on: [self-hosted, Windows, X64, ddoptimizer]
+    timeout-minutes: 8
+    steps:
+      - name: Checkout diagnostic revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Read-only installer preflight against current DD
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          . .\scripts\Deployment.ps1
+          $installation=Find-DDInstallation ''
+          $root=$installation.Root
+          $state=Get-DDLoaderState $root
+          $other=Test-DDOtherExtensions $root
+          $journal=Get-DDSafePath $root $script:DDJournal
+          $plugin=Get-DDSafePath $root $script:DDPlugin
+          $cfg=Get-DDSafePath $root 'BepInEx/config/org.ddoptimizer.core.cfg'
+          $pluginHash=if(Test-Path -LiteralPath $plugin -PathType Leaf){Get-DDHash $plugin}else{'absent'}
+          $cfgHash=if(Test-Path -LiteralPath $cfg -PathType Leaf){Get-DDHash $cfg}else{'absent'}
+          $entries=@()
+          foreach($dirRel in @('BepInEx/plugins','BepInEx/patchers')){
+            $dir=Get-DDSafePath $root $dirRel
+            if(Test-Path -LiteralPath $dir -PathType Container){
+              foreach($i in @(Get-ChildItem -LiteralPath $dir -Force)){
+                $entries += [pscustomobject]@{Parent=$dirRel;Name=$i.Name;Directory=[bool]$i.PSIsContainer;Hash=if(-not $i.PSIsContainer){try{Get-DDHash $i.FullName}catch{'unreadable'}}else{'n/a'}}
+              }
+            }
+          }
+          Write-Host ('BUILD='+$installation.BuildId)
+          Write-Host ('GAMEHASH='+$installation.GameHash)
+          Write-Host ('LOADER='+$state)
+          Write-Host ('OTHER_EXTENSIONS='+$other)
+          Write-Host ('INSTALL_JOURNAL='+(Test-Path -LiteralPath $journal -PathType Leaf))
+          Write-Host ('PLUGIN_HASH='+$pluginHash)
+          Write-Host ('CONFIG_HASH='+$cfgHash)
+          Write-Host ('EXTENSIONS_JSON='+($entries|ConvertTo-Json -Compress))
+          $work=New-DDWorkDirectory
+          try{
+            $loader=Expand-DDLoader $work ''
+            Copy-Item -LiteralPath '.\installer\payload\UserPreset.ps1' -Destination (Join-Path $work 'UserPreset.ps1')
+            Copy-Item -LiteralPath '.\installer\payload\Test-PresetParser.ps1' -Destination (Join-Path $work 'Test-PresetParser.ps1')
+            Copy-Item -LiteralPath '.\scripts\Common.ps1' -Destination (Join-Path $work 'Common.ps1')
+            Copy-Item -LiteralPath '.\scripts\Dependencies.psd1' -Destination (Join-Path $work 'Dependencies.psd1')
+            . (Join-Path $work 'UserPreset.ps1')
+            $empty=[byte[]]@()
+            $converted=Convert-DDPresetBytes $empty $false
+            $native=Get-DDPresetNativeBytes $converted (Join-Path $loader 'BepInEx/core') (Join-Path $root $script:DDManaged) $false
+            Write-Host ('NATIVE_PARSER=PASS;SHA256='+(Get-DDPresetHash $native))
+          }catch{
+            Write-Host ('NATIVE_PARSER=FAIL;TYPE='+$_.Exception.GetType().Name+';MESSAGE='+$_.Exception.Message)
+            throw
+          }finally{
+            Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
