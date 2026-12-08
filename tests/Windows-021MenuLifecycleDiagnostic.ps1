@@ -188,6 +188,31 @@ try{
         foreach($m in @($pluginInterface[0].Methods|Where-Object Name -in @('ShowExternalWindow','ShowBorderlessWindow','CloseExternalWindow'))){$targetIl+=Convert-IlMethod $m}
     }
 
+    $callerIl=@()
+    foreach($type in $allTypes){
+        foreach($method in $type.Methods){
+            if(-not $method.HasBody){continue}
+            $hit=$false
+            foreach($instruction in $method.Body.Instructions){
+                $operand=$instruction.Operand
+                if($operand -is [Mono.Cecil.MethodReference]){
+                    $full=[string]$operand.FullName
+                    if($full -match 'DynamicDungeons\.MultiWindowSystem\.MultiWindow::(?:ShowWindow|get_IsPlayerWindowShown|set_IsPlayerWindowShown)' -or
+                       $full -match 'DynamicDungeons\.MultiWindowSystem\.PluginInterface::ShowBorderlessWindow'){
+                        $hit=$true;break
+                    }
+                }elseif($operand -is [Mono.Cecil.FieldReference]){
+                    $full=[string]$operand.FullName
+                    if($full -match 'MultiWindow::<IsPlayerWindowShown>k__BackingField' -or
+                       $full -match 'DDPlayerPrefs::PlayerScreenIndex'){
+                        $hit=$true;break
+                    }
+                }
+            }
+            if($hit){$callerIl+=Convert-IlMethod $method}
+        }
+    }
+
     $result=[ordered]@{
         Schema=1
         Revision=$env:GITHUB_SHA
@@ -195,6 +220,8 @@ try{
         AssemblySHA256=(Get-FileHash -LiteralPath $installation.Assembly -Algorithm SHA256).Hash
         InstalledState=$installState
         PlayerWindowDiagnostic=$playerWindow
+        PlayerWindowTargetIL=$targetIl
+        PlayerWindowCallers=$callerIl
         Candidates=@($rows|Sort-Object Type|Select-Object -First 200)
     }
     $result|ConvertTo-Json -Depth 8|Set-Content -LiteralPath $OutputPath -Encoding UTF8
