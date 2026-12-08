@@ -6,6 +6,7 @@ param(
 )
 # Owner live acceptance authorization: 2026-12-08. Test behavior unchanged; execution remains commit-message gated.
 $ErrorActionPreference='Stop'
+# Live execution is authorized only by a fresh push; Actions reruns remain fail-closed.
 . (Join-Path $PSScriptRoot '../scripts/Deployment.ps1')
 . (Join-Path $PSScriptRoot '../tools/benchmark/LaunchEvidence.ps1')
 
