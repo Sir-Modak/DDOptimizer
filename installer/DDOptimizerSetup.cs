@@ -1060,7 +1060,8 @@ namespace DDOptimizerSetup
                     Install = true,
                     Root = target.Root,
                     RestoreConfig = true,
-                    IgnoreUnrelatedEditorProcesses = !String.IsNullOrWhiteSpace(fixtureRoot)
+                    IgnoreUnrelatedEditorProcesses = !String.IsNullOrWhiteSpace(fixtureRoot),
+                    SuppressRegistration = true
                 });
                 if (!second.Success)
                 {
