@@ -131,6 +131,7 @@ namespace DDOptimizerSetup
         internal string BuildId;
         internal string GameHash;
         internal bool Supported;
+        internal bool VerifiedBaseline;
         internal bool Installed;
         internal bool PreviousInstalled;
         internal bool HasJournal;
@@ -140,11 +141,11 @@ namespace DDOptimizerSetup
 
         public override string ToString()
         {
-            string state = Supported ? "поддерживается" : "НЕ ПОДДЕРЖИВАЕТСЯ";
+            string state = Supported ? (VerifiedBaseline ? "verified baseline" : "структурно распознана") : "НЕ РАСПОЗНАНА";
             if (Installed) state += ", DDOptimizer 0.2.1 установлен";
             else if (PreviousInstalled) state += ", DDOptimizer 0.2.0 установлен";
             if (HasJournal && !EnvironmentHealthy) state += ", УСТАНОВКА ПОВРЕЖДЕНА/КОНФЛИКТ";
-            string identity = String.IsNullOrEmpty(BuildId) ? "вне Steam, проверка SHA256" : ("build " + BuildId);
+            string identity = String.IsNullOrEmpty(BuildId) ? "manual/portable" : ("Steam build " + BuildId);
             return Root + "  —  " + identity + "  —  " + state;
         }
     }
@@ -277,23 +278,17 @@ namespace DDOptimizerSetup
                 catch { return "Не удалось проверить BepInEx/Doorstop: " + critical[i, 0] + "."; }
             }
 
-            try
-            {
-                string own = File.Exists(ownPlugin) ? Path.GetFullPath(ownPlugin) : null;
-                foreach (string relative in new[] { @"BepInEx\plugins", @"BepInEx\patchers" })
-                {
-                    string directory = Path.Combine(root, relative);
-                    if (!Directory.Exists(directory)) continue;
-                    foreach (string entry in Directory.GetFileSystemEntries(directory))
-                    {
-                        string full = Path.GetFullPath(entry);
-                        if (own != null && String.Equals(full, own, StringComparison.OrdinalIgnoreCase)) continue;
-                        return "Обнаружено стороннее расширение BepInEx: " + Path.GetFileName(entry) + ".";
-                    }
-                }
-            }
-            catch { return "Не удалось проверить сторонние расширения BepInEx."; }
+            // Other BepInEx plugins/patchers are not a global incompatibility.
+            // Exact hook conflicts are rejected later by each Harmony/address guard.
             return null;
+        }
+
+        private static bool HasManagedAssembly(string root, string file, string identity)
+        {
+            string path = Path.Combine(root, @"Dynamic Dungeons Editor_Data\Managed", file);
+            if (!File.Exists(path)) return false;
+            try { return String.Equals(AssemblyName.GetAssemblyName(path).Name, identity, StringComparison.Ordinal); }
+            catch { return false; }
         }
 
         internal static GameInstallation Validate(string root, string buildId)
@@ -304,7 +299,14 @@ namespace DDOptimizerSetup
                 root = Path.GetFullPath(root.TrimEnd('\\', '/'));
                 string exe = Path.Combine(root, "Dynamic Dungeons Editor.exe");
                 string assembly = Path.Combine(root, @"Dynamic Dungeons Editor_Data\Managed\Assembly-CSharp.dll");
-                if (!File.Exists(exe) || !File.Exists(assembly)) return null;
+                if (!File.Exists(exe) ||
+                    !HasManagedAssembly(root, "Assembly-CSharp.dll", "Assembly-CSharp") ||
+                    !HasManagedAssembly(root, "UnityEngine.dll", "UnityEngine") ||
+                    !HasManagedAssembly(root, "UnityEngine.CoreModule.dll", "UnityEngine.CoreModule") ||
+                    !HasManagedAssembly(root, "UnityEngine.VideoModule.dll", "UnityEngine.VideoModule") ||
+                    !HasManagedAssembly(root, "UnityEngine.UI.dll", "UnityEngine.UI") ||
+                    !HasManagedAssembly(root, "UnityEngine.UIModule.dll", "UnityEngine.UIModule"))
+                    return null;
 
                 string hash = HashUtil.Sha256(assembly);
                 string journal = Path.Combine(root, Constants.JournalName);
@@ -327,28 +329,19 @@ namespace DDOptimizerSetup
                         environmentHealthy = environmentProblem == null;
                     }
                 }
-                bool hashMatches = String.Equals(hash, Constants.GameHash, StringComparison.OrdinalIgnoreCase);
-                bool buildMatches = String.IsNullOrEmpty(buildId) || String.Equals(buildId, Constants.BuildId, StringComparison.Ordinal);
-                bool supported = hashMatches && buildMatches;
 
                 GameInstallation result = new GameInstallation();
                 result.Root = root;
                 result.BuildId = buildId;
                 result.GameHash = hash;
-                result.Supported = supported;
+                result.Supported = true;
+                result.VerifiedBaseline = String.Equals(hash, Constants.GameHash, StringComparison.OrdinalIgnoreCase) &&
+                    (String.IsNullOrEmpty(buildId) || String.Equals(buildId, Constants.BuildId, StringComparison.Ordinal));
                 result.Installed = installed;
                 result.PreviousInstalled = previousInstalled;
                 result.HasJournal = hasJournal;
                 result.EnvironmentHealthy = environmentHealthy;
                 result.EnvironmentProblem = environmentProblem;
-                if (!supported)
-                {
-                    if (!hashMatches)
-                        result.Problem = "Assembly-CSharp.dll не совпадает с проверенной сборкой.";
-                    else if (!String.IsNullOrEmpty(buildId) && !String.Equals(buildId, Constants.BuildId, StringComparison.Ordinal))
-                        result.Problem = "Steam build не совпадает с поддерживаемой " + Constants.BuildId + ".";
-                    else result.Problem = "Установка не прошла проверку совместимости.";
-                }
                 return result;
             }
             catch { return null; }
@@ -566,7 +559,7 @@ namespace DDOptimizerSetup
                     return new OperationResult
                     {
                         Success = true,
-                        Summary = (upgradeFrom020 ? "DDOptimizer обновлён до 0.2.1." : "DDOptimizer 0.2.1 установлен.") + " Мониторинг и диагностика отключены; статусный индикатор всегда включён." + (managerWarning ?? ""),
+                        Summary = (upgradeFrom020 ? "DDOptimizer обновлён до 0.2.1." : "DDOptimizer 0.2.1 установлен.") + " Мониторинг и диагностика отключены; status badge показывается только в главном меню." + (managerWarning ?? ""),
                         Details = result.Output
                     };
                 }
@@ -686,9 +679,9 @@ namespace DDOptimizerSetup
             root.Controls.Add(title);
 
             Label intro = new Label();
-            intro.Text = "DDOptimizer 0.2.1. Для Steam поддерживается проверенная build 26266074; копия вне Steam допускается только при точном совпадении игровых SHA256. " +
-                "После запуска DD статус всегда виден сверху: зелёный — 5/5, жёлтый — частичная работа, красный — патчи не применены. Если статуса нет, DDOptimizer/BepInEx не загрузился. " +
-                "Инструменты разработки, SessionMonitor и Diagnostics отключены. Пакет полностью автономный.";
+            intro.Text = "DDOptimizer 0.2.1. Steam-поиск используется только для удобства; можно выбрать любую структурно корректную папку Dynamic Dungeons Editor вручную. " +
+                "BuildID и SHA256 файлов DD служат диагностикой, а совместимость оптимизаций проверяется адресно при запуске. " +
+                "Статусный badge виден только в главном меню; в редакторе и player display он скрыт. Инструменты разработки, SessionMonitor и Diagnostics отключены. Пакет полностью автономный.";
             intro.AutoSize = true;
             intro.MaximumSize = new Size(720, 0);
             intro.Margin = new Padding(0, 0, 0, 14);
@@ -774,7 +767,7 @@ namespace DDOptimizerSetup
             root.Controls.Add(log);
 
             Label footer = new Label();
-            footer.Text = "DDOptimizer 0.2.1: SHA256 7ACC1408…75B811. После загрузки статус виден в заголовке главного окна и на бейдже; отсутствие обоих означает, что мод/BepInEx не загрузился.";
+            footer.Text = "DDOptimizer 0.2.1: целостность runtime проверяется установщиком. Badge отображается только в подтверждённом главном меню; в остальных режимах он намеренно скрыт.";
             footer.AutoSize = true;
             footer.MaximumSize = new Size(720, 0);
             footer.Margin = new Padding(0, 10, 0, 0);
@@ -851,8 +844,7 @@ namespace DDOptimizerSetup
             }
             if (!item.Supported)
             {
-                status.Text = "Установка найдена, но эта версия DD не поддерживается: " + item.Problem +
-                    " Оптимизации нельзя включать; удаление установленного DDOptimizer остаётся доступным.";
+                status.Text = "Выбранная папка не прошла структурную проверку Dynamic Dungeons Editor. Установка недоступна; удаление уже установленного DDOptimizer остаётся доступным.";
                 status.ForeColor = Color.DarkRed;
                 install.Enabled = false;
                 uninstall.Enabled = item.HasJournal || File.Exists(Path.Combine(item.Root, Constants.JournalName));
@@ -868,11 +860,14 @@ namespace DDOptimizerSetup
                 return;
             }
 
+            string recognition = item.VerifiedBaseline
+                ? "Известная verified baseline сборка."
+                : "DD структурно распознан; сборка отличается от baseline, адресные guards будут проверены при запуске.";
             status.Text = item.Installed
-                ? "Поддерживаемая сборка подтверждена. DDOptimizer 0.2.1 установлен; окончательный статус смотрите внутри DD."
+                ? recognition + " DDOptimizer 0.2.1 установлен; окончательный статус смотрите в главном меню DD."
                 : item.PreviousInstalled
-                    ? "Найдена DDOptimizer 0.2.0. Можно безопасно обновить до 0.2.1."
-                    : "Поддерживаемая сборка подтверждена. Можно установить DDOptimizer 0.2.1.";
+                    ? recognition + " Найдена DDOptimizer 0.2.0. Можно безопасно обновить до 0.2.1."
+                    : recognition + " Можно установить DDOptimizer 0.2.1.";
             status.ForeColor = item.PreviousInstalled ? Color.DarkOrange : Color.DarkGreen;
             install.Enabled = true;
             uninstall.Enabled = item.HasJournal || File.Exists(Path.Combine(item.Root, Constants.JournalName));
@@ -885,7 +880,7 @@ namespace DDOptimizerSetup
             if (item == null) return;
             if (installing && !item.Supported)
             {
-                MessageBox.Show(this, "Эта Steam-сборка не поддерживается.", "DDOptimizer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(this, "Выбранная папка не распознана как полная установка Dynamic Dungeons Editor.", "DDOptimizer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
             if (!installing)
