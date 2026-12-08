@@ -88,6 +88,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
             if (!compatibility.Supported)
             {
                 patchState = "unsupported";
+                report = false;
                 Logger.LogWarning("DDOptimizer compatibility rejected: " + compatibility.Reason + ". " + compatibility.Detail);
                 SetUserStatus(OptimizerUserState.Unsupported,
                     "DDOptimizer " + Version + " — НЕ РАБОТАЕТ",
@@ -192,6 +193,12 @@ public sealed class DDOptimizer : BaseUnityPlugin
             patchState = "rejected";
             ThumbnailPatch.Disable();
             RemovePatch();
+            if (importHarmony != null)
+            {
+                try { importHarmony.UnpatchSelf(); } catch { }
+                importHarmony = null;
+            }
+            report = false;
             RestoreSettings();
             SetUserStatus(OptimizerUserState.Error,
                 "DDOptimizer " + Version + " — ОШИБКА",
@@ -215,7 +222,9 @@ public sealed class DDOptimizer : BaseUnityPlugin
             else report = false;
             // Independent local monitor. It must never activate the import observer,
             // and must not run when the whole mod is disabled or in trial/control.
-            if (SessionMonitor.ShouldStart(enabled, trial, control, true)) TryStartSessionMonitor(edge, fps, overrideVsync, direct, lazy, layout);
+            if (compatibility != null && compatibility.Supported && !initializationFailed &&
+                SessionMonitor.ShouldStart(enabled, trial, control, true))
+                TryStartSessionMonitor(edge, fps, overrideVsync, direct, lazy, layout);
         }
     }
 
