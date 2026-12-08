@@ -6,11 +6,12 @@ $ErrorActionPreference='Stop'
 if($env:GITHUB_REPOSITORY -cne 'Sir-Modak/DDOptimizer' -or
    $env:GITHUB_REF -cne 'refs/heads/cpu/ddoptimizer-0.3.0' -or
    $env:GITHUB_RUN_ATTEMPT -ne '1' -or -not $env:DD_P5_TOKEN){throw 'c1-launch-scope'}
-# This guard is deliberately not armed until the owner approves this exact
-# prepared scenario. Merely adding the marker does not bypass this guard.
-throw 'c1-specific-owner-authorization-required'
-# The next, separately authorized commit removes only the preceding throw
-# and records the owner's concrete consent. The following code is already pinned.
+# Owner explicitly approved on 2026-12-08 (curator chat: «Да» in reply to
+# the concrete C1 run described in docs/C1_PREPARATION_RU.md, HEAD 204b51b).
+# Scope: one pinned ordinary reference-copy profile, catalog scroll/return,
+# static 60s and animated 60s (8 videos), native owned exit and adapter cleanup.
+# No ablation, installation/runtime changes, focus, external import or retry.
+# Existing repository/branch/attempt, adapter, preflight and ownership guards remain.
 . (Join-Path $PSScriptRoot '../scripts/Common.ps1')
 [void][IO.Directory]::CreateDirectory($RunDirectory)
 [void][IO.Directory]::CreateDirectory($PackageDirectory)
