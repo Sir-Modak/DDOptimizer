@@ -896,7 +896,9 @@ namespace DDOptimizerSetup
             bool beforeJournal = File.Exists(journal);
             bool beforeWinhttp = File.Exists(winhttp);
             bool beforeCore = File.Exists(bepCore);
-            if (beforePlugin || beforeJournal || beforeWinhttp || beforeCore) return 42;
+            bool expectFailure = String.Equals(Environment.GetEnvironmentVariable("DDOPTIMIZER_E2E_EXPECT_FAILURE"), "1", StringComparison.Ordinal);
+
+            if (!expectFailure && (beforePlugin || beforeJournal || beforeWinhttp || beforeCore)) return 42;
 
             OperationResult install = InstallerEngine.Execute(new OperationRequest
             {
@@ -905,6 +907,28 @@ namespace DDOptimizerSetup
                 RestoreConfig = true,
                 IgnoreUnrelatedEditorProcesses = !String.IsNullOrWhiteSpace(fixtureRoot)
             });
+            if (expectFailure)
+            {
+                if (install.Success)
+                {
+                    Receipt("UNEXPECTED_INSTALL_SUCCESS");
+                    try
+                    {
+                        InstallerEngine.Execute(new OperationRequest
+                        {
+                            Install = false,
+                            Root = target.Root,
+                            RestoreConfig = true,
+                            IgnoreUnrelatedEditorProcesses = !String.IsNullOrWhiteSpace(fixtureRoot)
+                        });
+                    }
+                    catch { }
+                    return 51;
+                }
+                Receipt("EXPECTED_INSTALL_REJECT: " + install.Summary);
+                Receipt(install.Details ?? "");
+                return 0;
+            }
             if (!install.Success)
             {
                 Receipt("INSTALL_FAIL: " + install.Summary);
@@ -912,6 +936,24 @@ namespace DDOptimizerSetup
                 return 43;
             }
             Receipt("INSTALL_PASS: " + install.Summary);
+
+            if (String.Equals(Environment.GetEnvironmentVariable("DDOPTIMIZER_E2E_REPEAT_INSTALL"), "1", StringComparison.Ordinal))
+            {
+                OperationResult second = InstallerEngine.Execute(new OperationRequest
+                {
+                    Install = true,
+                    Root = target.Root,
+                    RestoreConfig = true,
+                    IgnoreUnrelatedEditorProcesses = !String.IsNullOrWhiteSpace(fixtureRoot)
+                });
+                if (!second.Success)
+                {
+                    Receipt("REINSTALL_FAIL: " + second.Summary);
+                    Receipt(second.Details ?? "");
+                    return 52;
+                }
+                Receipt("REINSTALL_PASS");
+            }
 
             int verificationCode = 0;
             bool uninstallFailed = false;
