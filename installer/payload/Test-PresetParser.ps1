@@ -47,11 +47,11 @@ public static class DDPresetParser
                 new object[] { "Catalog", "ExperimentalDeferredLayout", false, "Experimental optimization for validated workloads.", true },
                 new object[] { "Catalog", "ExperimentalLazyVideoThumbnails", false, "Experimental optimization for validated workloads.", true },
                 new object[] { "Thumbnails", "MinimumEdgeToReleaseCpuCopy", 512, "Minimum long edge of a video preview eligible for CPU-copy release.", 512 },
-                new object[] { "Performance", "MaxFPS", 60, "FPS cap when VSync is off. Set 0 to disable.", 0 },
+                new object[] { "Performance", "MaxFPS", 0, "FPS cap when VSync is off. Set 0 to disable.", 0 },
                 new object[] { "Performance", "OverrideVSync", false, "Opt in to replacing VSync with the FPS cap.", false },
                 new object[] { "Diagnostics", "Enabled", false, "Write structured local benchmark markers.", diagnostic }
             };
-            specs = specs.Concat(new[] { new object[] { "SessionMonitor", "Enabled", true, "Record local prerelease load samples every ten seconds; restart to change.", false } }).ToArray();
+            specs = specs.Concat(new[] { new object[] { "SessionMonitor", "Enabled", false, "Record local prerelease load samples every ten seconds; restart to change.", false } }).ToArray();
             foreach (object[] spec in specs)
             {
                 stage = "bind-" + (string)spec[1];
