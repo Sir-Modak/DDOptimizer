@@ -600,6 +600,8 @@ namespace DDOptimizerSetup
                 return "Обнаружена другая копия DDOptimizer. Сначала удалите её соответствующим установщиком.";
             if (text.IndexOf("preset-existing-config-changed", StringComparison.OrdinalIgnoreCase) >= 0)
                 return "Конфигурация DDOptimizer была изменена после предыдущей операции. Автоматическая замена остановлена.";
+            if (text.IndexOf("preset-journal-invalid", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "Обнаружен несовместимый журнал конфигурации DDOptimizer. Он сохранён, установка не продолжена.";
             if (text.IndexOf("preset-restore-conflict", StringComparison.OrdinalIgnoreCase) >= 0)
                 return "Конфигурация изменена вручную; безопасное восстановление остановлено.";
             return install ? "Установка остановлена защитной проверкой. Изменённые или неизвестные файлы не должны заменяться."
