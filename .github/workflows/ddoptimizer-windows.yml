@@ -613,6 +613,13 @@ jobs:
     runs-on: [self-hosted, Windows, X64, ddoptimizer]
     timeout-minutes: 8
     steps:
+      - name: Checkout exact packaging revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
       - name: Fetch exact installer artifact from this run
         shell: powershell
         env:
@@ -640,9 +647,45 @@ jobs:
           if(-not(Test-Path -LiteralPath $bep -PathType Leaf) -or (Get-FileHash -LiteralPath $bep -Algorithm SHA256).Hash -cne 'F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7'){throw 'gui-offline-e2e-bepinex'}
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_OFFLINE_EXE='+$exe) -Encoding UTF8
 
+      - name: Build isolated fixture from verified installed game
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          . .\scripts\Deployment.ps1
+          $installation=Find-DDInstallation ''
+          $library=Join-Path $env:RUNNER_TEMP ('ddoptimizer-offline-steam-'+[guid]::NewGuid().ToString('N'))
+          $root=Join-Path $library 'steamapps\common\Dynamic Dungeons Editor'
+          $managed=Join-Path $root 'Dynamic Dungeons Editor_Data\Managed'
+          [void][IO.Directory]::CreateDirectory($managed)
+          Copy-Item -LiteralPath $installation.Exe -Destination (Join-Path $root 'Dynamic Dungeons Editor.exe')
+          foreach($name in @('Assembly-CSharp.dll','UnityEngine.CoreModule.dll','UnityEngine.dll')){
+            $source=Join-Path (Split-Path -Parent $installation.Assembly) $name
+            if(-not(Test-Path -LiteralPath $source -PathType Leaf)){throw ('gui-offline-fixture-missing-'+$name)}
+            Copy-Item -LiteralPath $source -Destination (Join-Path $managed $name)
+          }
+          $realCfg=Join-Path $installation.Root 'BepInEx\config\org.ddoptimizer.core.cfg'
+          if(Test-Path -LiteralPath $realCfg -PathType Leaf){
+            $fixtureCfg=Join-Path $root 'BepInEx\config\org.ddoptimizer.core.cfg'
+            [void][IO.Directory]::CreateDirectory((Split-Path -Parent $fixtureCfg))
+            Copy-Item -LiteralPath $realCfg -Destination $fixtureCfg
+          }
+          $steamapps=Join-Path $library 'steamapps'
+          [void][IO.Directory]::CreateDirectory($steamapps)
+          @'
+"AppState"
+{
+    "appid" "1694430"
+    "installdir" "Dynamic Dungeons Editor"
+    "buildid" "26266074"
+}
+'@ | Set-Content -LiteralPath (Join-Path $steamapps 'appmanifest_1694430.acf') -Encoding ASCII
+          if((Get-FileHash -LiteralPath (Join-Path $managed 'Assembly-CSharp.dll') -Algorithm SHA256).Hash -cne 'A3416F140BE5EEF52E235E877E0D95219189B62C1CE3135D4461BD9D8900FE2A'){throw 'gui-offline-fixture-game-hash'}
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_OFFLINE_FIXTURE='+$root) -Encoding UTF8
+
       - name: Run exact installer end-to-end with network disabled for child
         shell: powershell
         env:
+          DDOPTIMIZER_E2E_ROOT: ${{ env.DD_OFFLINE_FIXTURE }}
           HTTP_PROXY: http://127.0.0.1:9
           HTTPS_PROXY: http://127.0.0.1:9
           ALL_PROXY: http://127.0.0.1:9
