@@ -22,6 +22,7 @@ internal static class CompatibilityGateTests
             RejectWrongHash(root);
             RejectWrongUnity(root);
             RejectWrongRuntimeModule(root);
+            RejectForeignExtension(root);
             SteamSupported(root);
             SteamWrongBuild(root);
             SteamMissingManifest(root);
@@ -45,29 +46,43 @@ internal static class CompatibilityGateTests
         string game = Path.Combine(root, "portable", "Dynamic Dungeons Editor");
         string data = Path.Combine(game, "Dynamic Dungeons Editor_Data");
         Directory.CreateDirectory(data);
-        CompatibilityResult r = CompatibilityGate.Evaluate(Hash, Unity, data, Core, Video, UnityUI, UIModule, BepInEx, Harmony);
+        CompatibilityResult r = CompatibilityGate.Evaluate(Hash, Unity, data, null, Core, Video, UnityUI, UIModule, BepInEx, Harmony);
         Require(r.Supported && !r.SteamLayout && r.Reason == "portable-exact-hash", "portable exact hash");
     }
 
     private static void RejectWrongHash(string root)
     {
         string data = Path.Combine(root, "portable", "Dynamic Dungeons Editor", "Dynamic Dungeons Editor_Data");
-        CompatibilityResult r = CompatibilityGate.Evaluate("00", Unity, data, Core, Video, UnityUI, UIModule, BepInEx, Harmony);
+        CompatibilityResult r = CompatibilityGate.Evaluate("00", Unity, data, null, Core, Video, UnityUI, UIModule, BepInEx, Harmony);
         Require(!r.Supported && r.Reason == "game-hash", "wrong game hash");
     }
 
     private static void RejectWrongUnity(string root)
     {
         string data = Path.Combine(root, "portable", "Dynamic Dungeons Editor", "Dynamic Dungeons Editor_Data");
-        CompatibilityResult r = CompatibilityGate.Evaluate(Hash, "9999.0.0f1", data, Core, Video, UnityUI, UIModule, BepInEx, Harmony);
+        CompatibilityResult r = CompatibilityGate.Evaluate(Hash, "9999.0.0f1", data, null, Core, Video, UnityUI, UIModule, BepInEx, Harmony);
         Require(!r.Supported && r.Reason == "unity-version", "wrong unity");
     }
 
     private static void RejectWrongRuntimeModule(string root)
     {
         string data = Path.Combine(root, "portable", "Dynamic Dungeons Editor", "Dynamic Dungeons Editor_Data");
-        CompatibilityResult r = CompatibilityGate.Evaluate(Hash, Unity, data, "00", Video, UnityUI, UIModule, BepInEx, Harmony);
+        CompatibilityResult r = CompatibilityGate.Evaluate(Hash, Unity, data, null, "00", Video, UnityUI, UIModule, BepInEx, Harmony);
         Require(!r.Supported && r.Reason == "unity-core-hash", "wrong runtime module");
+    }
+
+    private static void RejectForeignExtension(string root)
+    {
+        string game = Path.Combine(root, "foreign-extension", "Dynamic Dungeons Editor");
+        string data = Path.Combine(game, "Dynamic Dungeons Editor_Data");
+        string plugins = Path.Combine(game, "BepInEx", "plugins");
+        Directory.CreateDirectory(data);
+        Directory.CreateDirectory(plugins);
+        string own = Path.Combine(plugins, "DDOptimizer.dll");
+        File.WriteAllText(own, "own");
+        File.WriteAllText(Path.Combine(plugins, "Other.dll"), "other");
+        CompatibilityResult r = CompatibilityGate.Evaluate(Hash, Unity, data, own, Core, Video, UnityUI, UIModule, BepInEx, Harmony);
+        Require(!r.Supported && r.Reason == "foreign-extension", "foreign extension");
     }
 
     private static string SteamRoot(string root, string name)
@@ -93,7 +108,7 @@ internal static class CompatibilityGateTests
     {
         string game = SteamRoot(root, "steam-good");
         WriteManifest(game, "26266074", "Dynamic Dungeons Editor");
-        CompatibilityResult r = CompatibilityGate.Evaluate(Hash, Unity, Path.Combine(game, "Dynamic Dungeons Editor_Data"), Core, Video, UnityUI, UIModule, BepInEx, Harmony);
+        CompatibilityResult r = CompatibilityGate.Evaluate(Hash, Unity, Path.Combine(game, "Dynamic Dungeons Editor_Data"), null, Core, Video, UnityUI, UIModule, BepInEx, Harmony);
         Require(r.Supported && r.SteamLayout && r.SteamBuild == "26266074", "supported steam");
     }
 
@@ -101,14 +116,14 @@ internal static class CompatibilityGateTests
     {
         string game = SteamRoot(root, "steam-wrong-build");
         WriteManifest(game, "99999999", "Dynamic Dungeons Editor");
-        CompatibilityResult r = CompatibilityGate.Evaluate(Hash, Unity, Path.Combine(game, "Dynamic Dungeons Editor_Data"), Core, Video, UnityUI, UIModule, BepInEx, Harmony);
+        CompatibilityResult r = CompatibilityGate.Evaluate(Hash, Unity, Path.Combine(game, "Dynamic Dungeons Editor_Data"), null, Core, Video, UnityUI, UIModule, BepInEx, Harmony);
         Require(!r.Supported && r.Reason == "steam-build", "wrong steam build");
     }
 
     private static void SteamMissingManifest(string root)
     {
         string game = SteamRoot(root, "steam-no-manifest");
-        CompatibilityResult r = CompatibilityGate.Evaluate(Hash, Unity, Path.Combine(game, "Dynamic Dungeons Editor_Data"), Core, Video, UnityUI, UIModule, BepInEx, Harmony);
+        CompatibilityResult r = CompatibilityGate.Evaluate(Hash, Unity, Path.Combine(game, "Dynamic Dungeons Editor_Data"), null, Core, Video, UnityUI, UIModule, BepInEx, Harmony);
         Require(!r.Supported && r.Reason == "steam-manifest-missing", "missing steam manifest");
     }
 
@@ -116,7 +131,7 @@ internal static class CompatibilityGateTests
     {
         string game = SteamRoot(root, "steam-wrong-folder");
         WriteManifest(game, "26266074", "Another Folder");
-        CompatibilityResult r = CompatibilityGate.Evaluate(Hash, Unity, Path.Combine(game, "Dynamic Dungeons Editor_Data"), Core, Video, UnityUI, UIModule, BepInEx, Harmony);
+        CompatibilityResult r = CompatibilityGate.Evaluate(Hash, Unity, Path.Combine(game, "Dynamic Dungeons Editor_Data"), null, Core, Video, UnityUI, UIModule, BepInEx, Harmony);
         Require(!r.Supported && r.Reason == "steam-manifest-mismatch", "manifest folder mismatch");
     }
 
