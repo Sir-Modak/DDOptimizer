@@ -814,7 +814,9 @@ jobs:
           $csc=Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
           if(-not(Test-Path -LiteralPath $csc -PathType Leaf)){throw 'status-framework-csc-missing'}
           $out=Join-Path $env:RUNNER_TEMP 'DDOptimizer-CompatibilityGateTests.exe'
-          & $csc /nologo /target:exe /platform:x64 /optimize+ /out:$out src/CompatibilityGate.cs tests/CompatibilityGateTests.cs
+          $gate=[IO.Path]::GetFullPath('src\CompatibilityGate.cs')
+          $tests=[IO.Path]::GetFullPath('tests\CompatibilityGateTests.cs')
+          & $csc /nologo /target:exe /platform:x64 /optimize+ /out:$out $gate $tests
           if($LASTEXITCODE -ne 0 -or -not(Test-Path -LiteralPath $out -PathType Leaf)){throw 'status-compatibility-fixture-compile'}
           & $out
           if($LASTEXITCODE -ne 0){throw 'status-compatibility-fixture-failed'}
