@@ -128,36 +128,27 @@ public sealed class DDOptimizer : BaseUnityPlugin
             bool thumbnailTrackingReady = !lazy;
             if (previews || decoders || direct || lazy)
             {
-                bool installed = TryInstallThumbnailGroup(game, edge, previews, decoders, direct, lazy);
-                bool trackingRejected = false;
-
-                if (!installed && decoders)
+                bool installed = false;
+                ThumbnailInstallAttempt actual = default(ThumbnailInstallAttempt);
+                foreach (ThumbnailInstallAttempt attempt in ThumbnailInstallPlan.Build(previews, decoders, direct, lazy))
                 {
-                    installed = TryInstallThumbnailGroup(game, edge, previews, false, direct, lazy);
-                }
-                if (!installed && lazy)
-                {
-                    installed = TryInstallThumbnailGroup(game, edge, previews, decoders, direct, false);
-                    if (installed) trackingRejected = true;
-                }
-                if (!installed && decoders && lazy)
-                {
-                    installed = TryInstallThumbnailGroup(game, edge, previews, false, direct, false);
-                    if (installed) trackingRejected = true;
+                    if (!TryInstallThumbnailGroup(game, edge, attempt.CpuCopy, attempt.Decoder, attempt.Direct, attempt.Track))
+                        continue;
+                    installed = true;
+                    actual = attempt;
+                    break;
                 }
 
                 if (installed)
                 {
-                    thumbnailTrackingReady = lazy && !trackingRejected;
+                    thumbnailTrackingReady = !lazy || actual.Track;
                     patchState = previews || decoders
                         ? (ThumbnailPatch.IsEnabled || ThumbnailPatch.DecoderEnabled ? "active" : "rejected")
                         : "disabled";
-                    if (decoders && !ThumbnailPatch.DecoderEnabled)
-                    {
+                    if (decoders && !actual.Decoder)
                         Logger.LogWarning("Pooled decoder release rejected by its address guard; other compatible thumbnail functions remain eligible.");
-                    }
                     if (direct) allocationState = ThumbnailPatch.DirectEnabled ? "active" : "rejected";
-                    if (trackingRejected)
+                    if (lazy && !actual.Track)
                     {
                         lazyState = "rejected";
                         Logger.LogWarning("Lazy-thumbnail tracking boundary rejected; independent thumbnail functions remain active.");
