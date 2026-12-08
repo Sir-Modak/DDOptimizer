@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param([Parameter(Mandatory=$true)][string]$OutputPath)
 $ErrorActionPreference='Stop'
+# Post-live verification remains read-only.
 . (Join-Path $PSScriptRoot '..\scripts\Deployment.ps1')
 $installation=Find-DDInstallation ''
 $cecil=Join-Path $installation.Root 'BepInEx\core\Mono.Cecil.dll'
