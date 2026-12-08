@@ -27,7 +27,7 @@ $matrix=[ordered]@{
     Stage='preflight'
     ProductRebuilt=$false
     PowerShellValidation='parser-and-entrypoint-parameter-check; legacy-helper-StrictMode-incompatible-not-forced'
-    PriorColdArms=$(if($Mode -ceq 'HBlock'){1}else{0})
+    PriorColdArms=$(if($Mode -ceq 'HBlock'){2}else{0})
     ColdArms=0
     TotalColdArms=0
     UniqueMasks=@()
@@ -49,6 +49,15 @@ $matrix=[ordered]@{
         CPUmsPerSecond=3138.023314770932
         FPS=112.069
         Comparable=$true
+    }
+    PriorInvalidArm=[ordered]@{
+        Run=48043517457
+        ArtifactSHA256='734fced948f2aa00bcc4ddbaf6af35f7f33371de4e33a40a4967155ba5f82674'
+        Mask='0000'
+        Reason='focus-agreement-false'
+        CPUmsPerSecond=3538.4950919330136
+        FPS=113.944
+        Comparable=$false
     }
     Comparison=$null
     OriginalHashes=$null
