@@ -790,6 +790,28 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Collect read-only 0.2.1 compatibility diagnostic
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $out=Join-Path $env:RUNNER_TEMP 'DDOptimizer-0.2.1-compat-diagnostic.json'
+          & .\tests\Windows-021CompatibilityDiagnostic.ps1 -OutputPath $out
+          if(-not(Test-Path -LiteralPath $out -PathType Leaf)){throw 'status-compat-diagnostic-missing'}
+          $d=Get-Content -LiteralPath $out -Raw|ConvertFrom-Json
+          if(-not $d.ReadOnly -or @($d.Assemblies).Count -ne 7){throw 'status-compat-diagnostic-invalid'}
+          Write-Host ('CORE_EXPECTED='+$d.CoreExpectedSHA256)
+          Write-Host ('CORE_ACTUAL='+$d.CoreActualSHA256)
+          Write-Host ('CORE_MISMATCH='+$d.CoreMismatch)
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD021_COMPAT_DIAG='+$out) -Encoding UTF8
+
+      - name: Upload read-only compatibility diagnostic
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: DDOptimizer-0.2.1-Compatibility-Diagnostic
+          path: ${{ env.DD021_COMPAT_DIAG }}
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Verify optimization core continuity and test source syntax
         shell: powershell
         run: |
