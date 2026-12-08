@@ -445,7 +445,7 @@ jobs:
           Write-Host ('PLUGIN_HASH='+$pluginHash)
           Write-Host ('CONFIG_HASH='+$cfgHash)
           Write-Host ('EXTENSIONS_JSON='+($entries|ConvertTo-Json -Compress))
-          $presetDir=Get-DDSafePath $root 'DDOptimizer-0.2-preset'
+          $presetDir=Get-DDSafePath $root 'DDOptimizer-0.2-gui-preset'
           Write-Host ('PRESET_DIR='+(Test-Path -LiteralPath $presetDir -PathType Container))
           if(Test-Path -LiteralPath $presetDir -PathType Container){
             $tx=Join-Path $presetDir 'transaction.json'
@@ -567,7 +567,7 @@ jobs:
               $installOut|ForEach-Object{Write-Host ('BACKEND='+([string]$_))}
               throw
             }finally{
-              if(Test-Path -LiteralPath (Get-DDSafePath $root 'DDOptimizer-0.2-preset') -PathType Container){
+              if(Test-Path -LiteralPath (Get-DDSafePath $root 'DDOptimizer-0.2-gui-preset') -PathType Container){
                 try{& (Join-Path $payload 'scripts\Restore-UserPreset.ps1') -GameRoot $root 2>&1|ForEach-Object{Write-Host ('RESTORE='+([string]$_))}}catch{Write-Host ('RESTORE_FAIL='+$_.Exception.Message)}
               }
               if(Test-Path -LiteralPath $journal -PathType Leaf){
