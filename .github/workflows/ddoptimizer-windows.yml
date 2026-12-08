@@ -803,7 +803,7 @@ jobs:
             $blob=(git hash-object -- $path).Trim()
             if($LASTEXITCODE -ne 0 -or $blob -cne $expected[$path]){throw ('status-core-changed-'+$path)}
           }
-          foreach($scriptPath in @('scripts/Build.ps1','installer/payload/UserPreset.ps1')){
+          foreach($scriptPath in @('scripts/Build.ps1','scripts/Install-UserPreset.ps1','scripts/Update-UserPreset.ps1','scripts/Restore-UserPreset.ps1','scripts/Uninstall.ps1','installer/payload/Common.ps1','installer/payload/UserPreset.ps1','installer/payload/Test-PresetParser.ps1')){
             [void][scriptblock]::Create((Get-Content -LiteralPath $scriptPath -Raw))
           }
 
@@ -842,6 +842,111 @@ jobs:
         with:
           name: DDOptimizer-0.2.1-status-runtime
           path: ${{ env.DD_STATUS_OUT }}
+          if-no-files-found: error
+          retention-days: 30
+
+
+      - name: Verify installer pins and materialize offline BepInEx
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $build=Get-Content -LiteralPath (Join-Path $env:DD_STATUS_OUT 'build.json') -Raw|ConvertFrom-Json
+          $runtime=[string]$build.PluginSHA256
+          $preset=Get-Content -LiteralPath 'installer/payload/UserPreset.ps1' -Raw
+          $setup=Get-Content -LiteralPath 'installer/DDOptimizerSetup.cs' -Raw
+          if($preset -notmatch [regex]::Escape($runtime)){throw 'status-preset-runtime-pin'}
+          if($setup -notmatch [regex]::Escape($runtime)){throw 'status-setup-runtime-pin'}
+          if($preset -notmatch [regex]::Escape("StatusOverlay=[ordered]@{Enabled='true'}")){throw 'status-overlay-preset'}
+          if($preset -notmatch [regex]::Escape("SessionMonitor=[ordered]@{Enabled='false'}")){throw 'status-monitor-preset'}
+          if($preset -notmatch [regex]::Escape("DDPresetPreviousPlugin='00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36'")){throw 'status-upgrade-predecessor-pin'}
+          $name='BepInEx_win_x64_5.4.23.4.zip'
+          $expected='F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7'
+          $dir=Join-Path $env:RUNNER_TEMP ('ddoptimizer-021-bep-'+[guid]::NewGuid().ToString('N'))
+          [void][IO.Directory]::CreateDirectory($dir)
+          $archive=Join-Path $dir $name
+          $cached=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) ('DDOptimizer\cache\'+$name)
+          if((Test-Path -LiteralPath $cached -PathType Leaf) -and (Get-FileHash -LiteralPath $cached -Algorithm SHA256).Hash -ceq $expected){
+            Copy-Item -LiteralPath $cached -Destination $archive
+          } else {
+            Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.4/BepInEx_win_x64_5.4.23.4.zip' -OutFile $archive -TimeoutSec 120
+          }
+          if((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -cne $expected){throw 'status-bepinex-hash'}
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_STATUS_BEP='+$archive) -Encoding UTF8
+
+      - name: Compile and self-test 0.2.1 GUI installer
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $csc=Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+          if(-not(Test-Path -LiteralPath $csc -PathType Leaf)){throw 'status-installer-csc-missing'}
+          $out=Join-Path $env:RUNNER_TEMP ('ddoptimizer-021-gui-'+[guid]::NewGuid().ToString('N'))
+          [void][IO.Directory]::CreateDirectory($out)
+          $exe=Join-Path $out 'DDOptimizer-Setup.exe'
+          $args=@(
+            '/nologo','/target:winexe','/platform:x64','/optimize+','/debug-','/warn:4',
+            ('/win32manifest:'+([IO.Path]::GetFullPath('installer/app.manifest'))),
+            '/reference:System.dll','/reference:System.Core.dll','/reference:System.Drawing.dll','/reference:System.Windows.Forms.dll',
+            '/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll',
+            ('/out:'+$exe),
+            ('/resource:'+(Join-Path $env:DD_STATUS_OUT 'DDOptimizer.dll')+',DDOptimizer.Payload.DDOptimizer.dll'),
+            ('/resource:'+(Join-Path $env:DD_STATUS_OUT 'build.json')+',DDOptimizer.Payload.build.json'),
+            ('/resource:'+([IO.Path]::GetFullPath('installer/payload/Common.ps1'))+',DDOptimizer.Payload.Common.ps1'),
+            ('/resource:'+([IO.Path]::GetFullPath('installer/payload/Dependencies.psd1'))+',DDOptimizer.Payload.Dependencies.psd1'),
+            ('/resource:'+([IO.Path]::GetFullPath('scripts/LoaderFiles.json'))+',DDOptimizer.Payload.LoaderFiles.json'),
+            ('/resource:'+([IO.Path]::GetFullPath('scripts/Deployment.ps1'))+',DDOptimizer.Payload.Deployment.ps1'),
+            ('/resource:'+([IO.Path]::GetFullPath('installer/payload/UserPreset.ps1'))+',DDOptimizer.Payload.UserPreset.ps1'),
+            ('/resource:'+([IO.Path]::GetFullPath('installer/payload/Test-PresetParser.ps1'))+',DDOptimizer.Payload.TestPresetParser.ps1'),
+            ('/resource:'+([IO.Path]::GetFullPath('scripts/Install-UserPreset.ps1'))+',DDOptimizer.Payload.InstallUserPreset.ps1'),
+            ('/resource:'+([IO.Path]::GetFullPath('scripts/Update-UserPreset.ps1'))+',DDOptimizer.Payload.UpdateUserPreset.ps1'),
+            ('/resource:'+([IO.Path]::GetFullPath('scripts/Restore-UserPreset.ps1'))+',DDOptimizer.Payload.RestoreUserPreset.ps1'),
+            ('/resource:'+([IO.Path]::GetFullPath('scripts/Uninstall.ps1'))+',DDOptimizer.Payload.Uninstall.ps1'),
+            ('/resource:'+$env:DD_STATUS_BEP+',DDOptimizer.Payload.BepInEx.zip'),
+            ([IO.Path]::GetFullPath('installer/DDOptimizerSetup.cs'))
+          )
+          $diag=@(& $csc @args 2>&1)
+          if($LASTEXITCODE -ne 0 -or -not(Test-Path -LiteralPath $exe -PathType Leaf)){
+            $diag|ForEach-Object{Write-Host $_}
+            throw 'status-installer-compile'
+          }
+          $p=Start-Process -FilePath $exe -ArgumentList '/selftest' -PassThru -Wait -WindowStyle Hidden
+          if($p.ExitCode -ne 0){throw ('status-installer-selftest-'+$p.ExitCode)}
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_STATUS_EXE='+$exe) -Encoding UTF8
+
+      - name: Package clean offline 0.2.1 installer
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $package=Join-Path $env:RUNNER_TEMP ('ddoptimizer-021-package-'+[guid]::NewGuid().ToString('N'))
+          [void][IO.Directory]::CreateDirectory($package)
+          Copy-Item -LiteralPath $env:DD_STATUS_EXE -Destination (Join-Path $package 'DDOptimizer-Setup.exe')
+          Copy-Item -LiteralPath $env:DD_STATUS_BEP -Destination (Join-Path $package 'BepInEx_win_x64_5.4.23.4.zip')
+          Copy-Item -LiteralPath 'installer/README.txt' -Destination (Join-Path $package 'README.txt')
+          $exeHash=(Get-FileHash -LiteralPath (Join-Path $package 'DDOptimizer-Setup.exe') -Algorithm SHA256).Hash
+          $runtimeHash=(Get-FileHash -LiteralPath (Join-Path $env:DD_STATUS_OUT 'DDOptimizer.dll') -Algorithm SHA256).Hash
+          @(
+            ('DDOptimizer-Setup.exe SHA256 '+$exeHash),
+            ('Embedded DDOptimizer.dll SHA256 '+$runtimeHash),
+            'BepInEx_win_x64_5.4.23.4.zip SHA256 F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7',
+            ('Source revision '+$env:GITHUB_SHA)
+          )|Set-Content -LiteralPath (Join-Path $package 'SHA256.txt') -Encoding ASCII
+          $zip=Join-Path $package 'DDOptimizer-0.2.1-GUI-Setup.zip'
+          Compress-Archive -LiteralPath (Join-Path $package 'DDOptimizer-Setup.exe'),(Join-Path $package 'BepInEx_win_x64_5.4.23.4.zip'),(Join-Path $package 'README.txt'),(Join-Path $package 'SHA256.txt') -DestinationPath $zip -CompressionLevel Optimal
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $z=[IO.Compression.ZipFile]::OpenRead($zip)
+          try{
+            $names=@($z.Entries|ForEach-Object FullName|Sort-Object)
+            $expected=@('DDOptimizer-Setup.exe','BepInEx_win_x64_5.4.23.4.zip','README.txt','SHA256.txt')|Sort-Object
+            if(($names -join '|') -cne ($expected -join '|')){throw 'status-package-members'}
+          }finally{$z.Dispose()}
+          Write-Host ('DDOPTIMIZER_021_EXE_SHA256='+$exeHash)
+          Write-Host ('DDOPTIMIZER_021_ZIP_SHA256='+(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash)
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_STATUS_PACKAGE='+$package) -Encoding UTF8
+
+      - name: Upload 0.2.1 offline GUI package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: DDOptimizer-0.2.1-GUI-Setup
+          path: ${{ env.DD_STATUS_PACKAGE }}
           if-no-files-found: error
           retention-days: 30
 
