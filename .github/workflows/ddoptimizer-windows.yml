@@ -28,7 +28,7 @@ concurrency:
 
 jobs:
   validate:
-    if: github.repository == 'Sir-Modak/DDOptimizer' && github.event_name == 'push' && github.ref == 'refs/heads/codex/ddoptimizer-0.2.0' && !contains(github.event.head_commit.message, '[p5.0]') && !contains(github.event.head_commit.message, '[gui-installer]') && !contains(github.event.head_commit.message, '[gui-diagnose]')
+    if: github.repository == 'Sir-Modak/DDOptimizer' && github.event_name == 'push' && github.ref == 'refs/heads/codex/ddoptimizer-0.2.0' && !contains(github.event.head_commit.message, '[p5.0]') && !contains(github.event.head_commit.message, '[gui-installer]') && !contains(github.event.head_commit.message, '[gui-diagnose]') && !contains(github.event.head_commit.message, '[gui-e2e]')
     runs-on: [self-hosted, Windows, X64, ddoptimizer]
     timeout-minutes: 40
     steps:
@@ -490,4 +490,77 @@ jobs:
           }finally{
             Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
           }
+
+  gui_e2e:
+    if: github.repository == 'Sir-Modak/DDOptimizer' && github.event_name == 'push' && github.ref == 'refs/heads/codex/ddoptimizer-0.2.0' && contains(github.event.head_commit.message, '[gui-e2e]')
+    runs-on: [self-hosted, Windows, X64, ddoptimizer]
+    timeout-minutes: 10
+    steps:
+      - name: Checkout exact E2E revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install, verify and roll back exact GUI backend
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          . .\scripts\Deployment.ps1
+          $installation=Find-DDInstallation ''
+          $root=$installation.Root
+          Assert-DDEditorClosed $root
+          $cfg=Get-DDSafePath $root 'BepInEx/config/org.ddoptimizer.core.cfg'
+          $beforeCfg=if(Test-Path -LiteralPath $cfg -PathType Leaf){Get-DDHash $cfg}else{'absent'}
+          $beforeLoader=Get-DDLoaderState $root
+          $journal=Get-DDSafePath $root $script:DDJournal
+          $plugin=Get-DDSafePath $root $script:DDPlugin
+          if((Test-Path -LiteralPath $journal) -or (Test-Path -LiteralPath $plugin) -or $beforeLoader -ne 'Absent'){throw 'gui-e2e-preexisting-install-state'}
+          $scratch=Join-Path $env:RUNNER_TEMP ('ddoptimizer-gui-e2e-'+[guid]::NewGuid().ToString('N'))
+          [void][IO.Directory]::CreateDirectory($scratch)
+          try{
+            $outer=Join-Path $scratch 'p7.zip'
+            $headers=@{Authorization=('Bearer '+$env:GH_TOKEN);Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28';'User-Agent'='DDOptimizer-GUI-E2E'}
+            Invoke-WebRequest -UseBasicParsing -Headers $headers -Uri 'https://api.github.com/repos/Sir-Modak/DDOptimizer/actions/artifacts/16117747410/zip' -OutFile $outer -TimeoutSec 120
+            $outerDir=Join-Path $scratch 'outer';Expand-Archive -LiteralPath $outer -DestinationPath $outerDir
+            $userZip=$null
+            foreach($z in @(Get-ChildItem -LiteralPath $outerDir -Recurse -File -Filter '*.zip')){
+              if((Get-FileHash -LiteralPath $z.FullName -Algorithm SHA256).Hash -ceq '9B6E94C732A198F838520F0139C7FD2533BE2757725E041F31371BEACC69585C'){$userZip=$z.FullName;break}
+            }
+            if(-not $userZip){throw 'gui-e2e-p7-payload'}
+            $payload=Join-Path $scratch 'payload';Expand-Archive -LiteralPath $userZip -DestinationPath $payload
+            Copy-Item -LiteralPath '.\installer\payload\UserPreset.ps1' -Destination (Join-Path $payload 'scripts\UserPreset.ps1') -Force
+            Copy-Item -LiteralPath '.\installer\payload\Test-PresetParser.ps1' -Destination (Join-Path $payload 'scripts\Test-PresetParser.ps1') -Force
+            $bep=Join-Path $scratch $script:DDDependencies.BepInExName
+            Get-DDArchive $bep $script:DDDependencies.BepInExUrl $script:DDDependencies.BepInExHash SHA256
+            $installOut=@()
+            try{
+              $installOut=@(& (Join-Path $payload 'scripts\Install-UserPreset.ps1') -GameRoot $root -BepInExZip $bep -BuildDirectory (Join-Path $payload 'build') -Choice Apply 2>&1)
+              if($LASTEXITCODE -ne 0){throw ('gui-e2e-install-exit-'+$LASTEXITCODE)}
+              if(-not(Test-Path -LiteralPath $plugin -PathType Leaf) -or (Get-DDHash $plugin) -cne '00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36'){throw 'gui-e2e-plugin'}
+              if((Get-DDLoaderState $root) -ne 'Pinned'){throw 'gui-e2e-loader'}
+              $cfgText=[IO.File]::ReadAllText($cfg)
+              if($cfgText -notmatch '(?mi)^\s*Enabled\s*=\s*false\s*$'){throw 'gui-e2e-monitor-not-disabled'}
+              Write-Host ('GUI_E2E_INSTALL=PASS;CFGHASH='+(Get-DDHash $cfg))
+            }catch{
+              Write-Host ('GUI_E2E_INSTALL=FAIL;TYPE='+$_.Exception.GetType().Name+';MESSAGE='+$_.Exception.Message)
+              $installOut|ForEach-Object{Write-Host ('BACKEND='+([string]$_))}
+              throw
+            }finally{
+              if(Test-Path -LiteralPath (Get-DDSafePath $root 'DDOptimizer-0.2-preset') -PathType Container){
+                try{& (Join-Path $payload 'scripts\Restore-UserPreset.ps1') -GameRoot $root 2>&1|ForEach-Object{Write-Host ('RESTORE='+([string]$_))}}catch{Write-Host ('RESTORE_FAIL='+$_.Exception.Message)}
+              }
+              if(Test-Path -LiteralPath $journal -PathType Leaf){
+                try{& (Join-Path $payload 'scripts\Uninstall.ps1') -GameRoot $root 2>&1|ForEach-Object{Write-Host ('UNINSTALL='+([string]$_))}}catch{Write-Host ('UNINSTALL_FAIL='+$_.Exception.Message)}
+              }
+            }
+          }finally{
+            Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
+          }
+          $afterCfg=if(Test-Path -LiteralPath $cfg -PathType Leaf){Get-DDHash $cfg}else{'absent'}
+          if($afterCfg -cne $beforeCfg -or (Get-DDLoaderState $root) -ne $beforeLoader -or (Test-Path -LiteralPath $journal) -or (Test-Path -LiteralPath $plugin)){throw 'gui-e2e-rollback-mismatch'}
+          Write-Host ('GUI_E2E_ROLLBACK=PASS;CFGHASH='+$afterCfg)
 
