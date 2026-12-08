@@ -103,6 +103,7 @@ internal static class UpdateSourceTests
 
             ExpectInvalid(delegate { new DirectUrlUpdateSource("http://downloads.example/manifest.json"); }, "reject-direct-http");
             ExpectInvalid(delegate { new DirectUrlUpdateSource("file:///x"); }, "reject-direct-file");
+            ExpectInvalid(delegate { new DirectUrlUpdateSource("https://user:secret@downloads.example/manifest.json"); }, "reject-direct-userinfo");
             ExpectInvalid(delegate { UpdateManifestParser.Parse(Manifest("0.2.2", "http://downloads.example/x.zip", hash, null, null)); }, "reject-package-http");
             ExpectInvalid(delegate { UpdateManifestParser.Parse(Manifest("bad", packageUrl, hash, null, null)); }, "reject-malformed-version");
             ExpectInvalid(delegate { UpdateManifestParser.Parse("{\"version\":\"0.2.2\",\"packageUrl\":\"https://downloads.example/x.zip\"}"); }, "reject-missing-hash");
@@ -112,6 +113,7 @@ internal static class UpdateSourceTests
             SemanticVersion vOld = SemanticVersion.Parse("0.2.0", "test");
             SemanticVersion vPre = SemanticVersion.Parse("0.2.2-beta.1", "test");
             Need(vNew.CompareTo(vCur) > 0, "semver-newer");
+            Need(SemanticVersion.Parse("0.2.10", "test").CompareTo(SemanticVersion.Parse("0.2.9", "test")) > 0, "semver-numeric-components");
             Need(vCur.CompareTo(SemanticVersion.Parse("0.2.1", "test")) == 0, "semver-equal");
             Need(vOld.CompareTo(vCur) < 0, "semver-older");
             Need(vPre.IsPrerelease, "semver-prerelease");
