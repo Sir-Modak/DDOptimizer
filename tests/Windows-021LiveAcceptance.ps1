@@ -18,7 +18,7 @@ $bepHash='F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7'
 $receipt=[ordered]@{
     Schema=1;Status='blocked';Stage='preflight';Reason=$null;Authorized=$false
     FromSHA256=$oldHash;ToSHA256=$newHash;RuntimeUpdated=$false;Rollback='not-required'
-    SetupSHA256=$null;SetupExitCode=$null;OriginalOwnsLoader=$null;SteamInitiallyRunning=$null
+    SetupSHA256=$null;SetupExitCode=$null;OriginalOwnsLoader=$null;SteamInitiallyRunning=$null;LaunchMode=$null
     ProbeSHA256=$null;ProbeInstalled=$false;ProbeRemoved=$false;ConfigUnchanged=$false
     PresetTransactionBeforeSHA256=$null;PresetTransactionUnchanged=$false;ProofComplete=$false
     Requested=$false;OwnedProcess=$false;Exited=$false;ExitCode=$null
@@ -64,7 +64,8 @@ function Assert-Preset([string]$Path) {
     foreach($key in @('General/Enabled','Thumbnails/ExperimentalReleaseCpuCopy','Thumbnails/ExperimentalReleasePooledDecoder','Thumbnails/ExperimentalDirectAllocation','Catalog/ExperimentalDeferredLayout','Catalog/ExperimentalLazyVideoThumbnails')){
         if($values[$key] -ne 'true'){throw 'live-preset-five'}
     }
-    if($values['Diagnostics/Enabled'] -ne 'false' -or $values['Performance/MaxFPS'] -ne '0' -or $values['Performance/OverrideVSync'] -ne 'false'){throw 'live-preset-quality'}
+    if($values['Diagnostics/Enabled'] -ne 'false' -or $values['SessionMonitor/Enabled'] -ne 'false' -or
+       $values['Performance/MaxFPS'] -ne '0' -or $values['Performance/OverrideVSync'] -ne 'false'){throw 'live-preset-quality'}
 }
 function Compile-Probe {
     $csc=Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
@@ -92,36 +93,17 @@ function Compile-Probe {
     }
     $out
 }
-function Resolve-SteamLauncher([int]$Session) {
+function Get-LiveLauncher([int]$Session) {
     $clients=@(Get-Process -Name steam -ErrorAction SilentlyContinue|Where-Object SessionId -eq $Session)
     try{
         $runningPaths=@($clients|ForEach-Object{$_.Path}|Where-Object{$_}|Select-Object -Unique)
         if($runningPaths.Count -eq 1 -and (Test-Path -LiteralPath $runningPaths[0] -PathType Leaf)){
-            return [pscustomobject]@{Path=$runningPaths[0];WasRunning=$true}
+            return [pscustomobject]@{Mode='steam';Path=$runningPaths[0];WasRunning=$true}
         }
+        if($runningPaths.Count -gt 1){throw 'live-steam-ambiguous'}
     }finally{foreach($client in $clients){$client.Dispose()}}
-    $candidates=[Collections.Generic.List[string]]::new()
-    foreach($regPath in @('HKCU:\Software\Valve\Steam','HKLM:\SOFTWARE\WOW6432Node\Valve\Steam')){
-        try{
-            $reg=Get-ItemProperty -LiteralPath $regPath -ErrorAction Stop
-            if($reg.SteamExe){[void]$candidates.Add(([string]$reg.SteamExe).Trim('"'))}
-            if($reg.SteamPath){[void]$candidates.Add((Join-Path ([string]$reg.SteamPath) 'steam.exe'))}
-            if($reg.InstallPath){[void]$candidates.Add((Join-Path ([string]$reg.InstallPath) 'steam.exe'))}
-        }catch{}
-    }
-    $pf86=[Environment]::GetFolderPath('ProgramFilesX86')
-    if($pf86){[void]$candidates.Add((Join-Path $pf86 'Steam\steam.exe'))}
-    foreach($candidate in @($candidates|Select-Object -Unique)){
-        try{
-            $full=[IO.Path]::GetFullPath($candidate)
-            $item=Get-Item -LiteralPath $full -Force -ErrorAction Stop
-            if(-not $item.PSIsContainer -and -not($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
-               $item.Name -ieq 'steam.exe'){
-                return [pscustomobject]@{Path=$item.FullName;WasRunning=$false}
-            }
-        }catch{}
-    }
-    throw 'live-steam-unavailable'
+    if(-not(Test-Path -LiteralPath $installation.Exe -PathType Leaf)){throw 'live-editor-exe-missing'}
+    [pscustomobject]@{Mode='direct';Path=$installation.Exe;WasRunning=$false}
 }
 function Test-OwnedCommand {
     if(-not $observation -or -not $observation.Handle -or $observation.Exited -or $observation.ForeignObserved -or $observation.IdentityUnknown){return $false}
@@ -305,11 +287,16 @@ try{
     if((Get-DDHash $probe) -cne $probeHash -or (Test-DDOtherExtensions $root $probeHash)){throw 'live-probe-install'}
 
     $session=(Get-Process -Id $PID).SessionId
-    $steamInfo=Resolve-SteamLauncher $session
-    $steam=$steamInfo.Path
-    $receipt.SteamInitiallyRunning=[bool]$steamInfo.WasRunning
-    $idle=Wait-DDSteamIdle $root
-    if($idle.Status -ne 'ready'){throw 'live-steam-busy'}
+    $launchInfo=Get-LiveLauncher $session
+    $launcherPath=$launchInfo.Path
+    $receipt.SteamInitiallyRunning=[bool]$launchInfo.WasRunning
+    $receipt.LaunchMode=[string]$launchInfo.Mode
+    if($launchInfo.Mode -ceq 'steam'){
+        $idle=Wait-DDSteamIdle $root
+        if($idle.Status -ne 'ready'){throw 'live-steam-busy'}
+    }else{
+        Assert-DDEditorClosed $root
+    }
 
     $receipt.Stage='launch'
     $token=[guid]::NewGuid().ToString('N')
@@ -319,16 +306,21 @@ try{
     [void][IO.Directory]::CreateDirectory($arm)
     [IO.File]::WriteAllText((Join-Path $arm 'permit'),'status-live-021')
     $launchDir=New-DDWorkDirectory
-    $observation=New-DDLaunchObservation $launchDir $root $steam
+    $observation=New-DDLaunchObservation $launchDir $root $launcherPath
     Assert-NoRecovery 'launch'
     Assert-DDEditorClosed $root
     $launch=[datetime]::UtcNow
     $receipt.Requested=$true
-    $steamArgs=@()
-    if(-not $steamInfo.WasRunning){$steamArgs+=@('-silent')}
-    $steamArgs+=@('-applaunch','1694430','-ddoptimizer-status-live',$token,'-logFile',('"'+(Join-Path $launchDir 'unity.log')+'"'))
-    $launcher=Start-Process -FilePath $steam -ArgumentList $steamArgs -PassThru
-    try{}finally{$launcher.Dispose()}
+    $ddArgs=@('-ddoptimizer-status-live',$token,'-logFile',('"'+(Join-Path $launchDir 'unity.log')+'"'))
+    if($launchInfo.Mode -ceq 'steam'){
+        $launcher=Start-Process -FilePath $launcherPath -ArgumentList (@('-applaunch','1694430')+$ddArgs) -PassThru
+        try{}finally{$launcher.Dispose()}
+    }elseif($launchInfo.Mode -ceq 'direct'){
+        $launcher=Start-Process -FilePath $installation.Exe -WorkingDirectory $root -ArgumentList $ddArgs -PassThru
+        [void]$launcher.Handle
+        $observation.Handle=$launcher
+        $observation.Seen=$true
+    }else{throw 'live-launch-mode'}
 
     $receipt.Stage='observe'
     $deadline=$launch.AddSeconds(240)
