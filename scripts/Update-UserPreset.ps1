@@ -74,7 +74,6 @@ if($runtimeOnlyUpgrade){
                 Invoke-DDInstall $root $newPlugin $loader $newHash
                 $new=Assert-CompleteInstall $newHash
                 if($new.OwnsLoader -ne $old.OwnsLoader -or (Read-DDPresetBytes $cfg).Hash -cne $before.Hash){throw 'upgrade-state-changed'}
-                Write-Host 'upgrade-complete'
             }catch{
                 $recovered=$false
                 try{
@@ -94,6 +93,13 @@ if($runtimeOnlyUpgrade){
                 if($recovered){throw 'upgrade-failed-old-restored'}
                 throw 'upgrade-recovery-required'
             }
+            try{
+                Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction Stop
+                if(Test-Path -LiteralPath $backup){throw 'upgrade-recovery-cleanup-incomplete'}
+            }catch{
+                Write-Warning 'upgrade-complete-recovery-retained'
+            }
+            Write-Host 'upgrade-complete'
         }finally{$lock.Dispose()}
     }finally{Remove-Item -LiteralPath $work -Recurse -Force}
     return
