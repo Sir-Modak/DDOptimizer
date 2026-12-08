@@ -1133,48 +1133,37 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Materialize exact accepted 0.2.1 artifacts
+      - name: Download exact accepted 0.2.1 runtime
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: DDOptimizer-0.2.1-status-runtime
+          path: ${{ runner.temp }}\DDOptimizer-0.2.1-Live-Runtime
+          github-token: ${{ github.token }}
+          repository: Sir-Modak/DDOptimizer
+          run-id: 48105507299
+
+      - name: Download exact accepted 0.2.1 installer payload
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: DDOptimizer-0.2.1-GUI-Setup
+          path: ${{ runner.temp }}\DDOptimizer-0.2.1-Live-Installer
+          github-token: ${{ github.token }}
+          repository: Sir-Modak/DDOptimizer
+          run-id: 48105507299
+
+      - name: Verify exact accepted artifacts
         shell: powershell
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference='Stop'
-          $headers=@{
-            Authorization=('Bearer '+$env:GH_TOKEN)
-            Accept='application/vnd.github+json'
-            'X-GitHub-Api-Version'='2022-11-28'
-            'User-Agent'='DDOptimizer-0.2.1-Live-Acceptance'
-          }
-          $root=Join-Path $env:RUNNER_TEMP ('ddoptimizer-021-live-artifacts-'+[guid]::NewGuid().ToString('N'))
-          [void][IO.Directory]::CreateDirectory($root)
-          function Fetch-Artifact([long]$Id,[string]$Hash,[string]$Name){
-            $zip=Join-Path $root ($Name+'.zip')
-            $downloaded=$false
-            for($attempt=1;$attempt -le 3;$attempt++){
-              Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
-              try{
-                Invoke-WebRequest -UseBasicParsing -Headers $headers -Uri ('https://api.github.com/repos/Sir-Modak/DDOptimizer/actions/artifacts/'+$Id+'/zip') -OutFile $zip -TimeoutSec 120
-                if((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -cne $Hash){throw ('live-artifact-outer-'+$Name)}
-                $downloaded=$true
-                break
-              }catch{
-                Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
-                if($attempt -eq 3){throw}
-                Start-Sleep -Seconds (3*$attempt)
-              }
-            }
-            if(-not $downloaded){throw ('live-artifact-download-'+$Name)}
-            $dir=Join-Path $root $Name
-            [void][IO.Directory]::CreateDirectory($dir)
-            Expand-Archive -LiteralPath $zip -DestinationPath $dir
-            $dir
-          }
-          $runtime=Fetch-Artifact 16187604380 '076619C719BBDED03B7F66710F499C76FD7262C17ACFBF8F8F909C2DC717131C' 'runtime'
-          $installer=Fetch-Artifact 16188098333 '3C20464D4989A42EAA4A120AF050A8936BD25ABE5AF31564DE5E4F32B6539DBA' 'installer'
+          $runtime=Join-Path $env:RUNNER_TEMP 'DDOptimizer-0.2.1-Live-Runtime'
+          $installer=Join-Path $env:RUNNER_TEMP 'DDOptimizer-0.2.1-Live-Installer'
           $dll=Join-Path $runtime 'DDOptimizer.dll'
+          $build=Join-Path $runtime 'build.json'
           $bep=Join-Path $installer 'BepInEx_win_x64_5.4.23.4.zip'
           if((Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash -cne 'B042F4A721003E0B42521E1D93576FDAB85B02B1A195C99D2B03457F1ABC4289'){throw 'live-runtime-hash'}
           if((Get-FileHash -LiteralPath $bep -Algorithm SHA256).Hash -cne 'F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7'){throw 'live-bep-hash'}
+          $meta=Get-Content -LiteralPath $build -Raw|ConvertFrom-Json
+          if($meta.PluginSHA256 -cne 'B042F4A721003E0B42521E1D93576FDAB85B02B1A195C99D2B03457F1ABC4289' -or $meta.Version -cne '0.2.1'){throw 'live-runtime-metadata'}
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD021_LIVE_RUNTIME='+$runtime) -Encoding UTF8
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD021_LIVE_BEP='+$bep) -Encoding UTF8
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD021_LIVE_OUT='+(Join-Path $env:RUNNER_TEMP 'DDOptimizer-0.2.1-Live-Acceptance')) -Encoding UTF8
