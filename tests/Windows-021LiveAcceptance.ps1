@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory=$true)][string]$BepInExZip,
     [Parameter(Mandatory=$true)][string]$OutputDirectory
 )
+# Owner live acceptance authorization: 2026-12-08. Test behavior unchanged; execution remains commit-message gated.
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '../scripts/Deployment.ps1')
 . (Join-Path $PSScriptRoot '../tools/benchmark/LaunchEvidence.ps1')
