@@ -49,7 +49,12 @@ function Find-DDInstallation([string]$GameRoot, [switch]$AllowUnsupported) {
     Assert-DDWindows
     $steam = foreach ($key in @('HKCU:/Software/Valve/Steam', 'HKLM:/SOFTWARE/WOW6432Node/Valve/Steam', 'HKLM:/SOFTWARE/Valve/Steam')) {
         $entry = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
-        if ($entry) { $entry.SteamPath; $entry.InstallPath }
+        if ($entry) {
+            foreach ($name in @('SteamPath','InstallPath')) {
+                $property = $entry.PSObject.Properties[$name]
+                if ($property -and $property.Value) { $property.Value }
+            }
+        }
     }
     $libraries = @(foreach ($path in @($steam | Where-Object { $_ } | Select-Object -Unique)) {
         $path
