@@ -806,6 +806,13 @@ jobs:
           foreach($scriptPath in @('scripts/Build.ps1','scripts/Install-UserPreset.ps1','scripts/Update-UserPreset.ps1','scripts/Restore-UserPreset.ps1','scripts/Uninstall.ps1','installer/payload/Common.ps1','installer/payload/UserPreset.ps1','installer/payload/Test-PresetParser.ps1')){
             [void][scriptblock]::Create((Get-Content -LiteralPath $scriptPath -Raw))
           }
+          $statusSource=Get-Content -LiteralPath 'src/StatusOverlay.cs' -Raw
+          if($statusSource -notmatch [regex]::Escape('display != 0') -or
+             $statusSource -notmatch [regex]::Escape('GetForegroundWindow() != mainWindowHandle') -or
+             $statusSource -notmatch [regex]::Escape('TrySetMainWindowTitle()')){throw 'status-primary-editor-surface-guard'}
+          $runtimeSource=Get-Content -LiteralPath 'src/DDOptimizer.cs' -Raw
+          if($runtimeSource -notmatch [regex]::Escape('compatibility != null && compatibility.Supported && !initializationFailed') -or
+             $runtimeSource -notmatch [regex]::Escape('report = false;')){throw 'status-unsupported-hook-free-guard'}
 
       - name: Compile compatibility gate fixture
         shell: powershell
@@ -1036,6 +1043,92 @@ jobs:
           if($p.ExitCode -ne 0){throw ('status-clean-e2e-'+$p.ExitCode)}
           Write-Host 'STATUS_CLEAN_E2E=PASS'
 
+      - name: Build exact supported Steam fixture for post-update removal
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          . .\scripts\Deployment.ps1
+          $source=Find-DDInstallation ''
+          $base=Join-Path $env:SystemDrive ('DDO-E2E-'+[guid]::NewGuid().ToString('N').Substring(0,8))
+          $root=Join-Path $base 'steamapps\common\Dynamic Dungeons Editor'
+          $managed=Join-Path $root 'Dynamic Dungeons Editor_Data\Managed'
+          [void][IO.Directory]::CreateDirectory($managed)
+          Copy-Item -LiteralPath $source.Exe -Destination (Join-Path $root 'Dynamic Dungeons Editor.exe')
+          foreach($name in @('Assembly-CSharp.dll','UnityEngine.dll','UnityEngine.CoreModule.dll','UnityEngine.VideoModule.dll','UnityEngine.UIModule.dll')){
+            $src=Join-Path (Split-Path -Parent $source.Assembly) $name
+            if(-not(Test-Path -LiteralPath $src -PathType Leaf)){throw ('status-update-fixture-missing-'+$name)}
+            Copy-Item -LiteralPath $src -Destination (Join-Path $managed $name)
+          }
+          Copy-Item -LiteralPath (Join-Path $source.Root 'Dynamic Dungeons Editor_Data\Managed\UnityEngine.UI.dll') -Destination $managed
+          $cfg=Join-Path $root 'BepInEx\config\org.ddoptimizer.core.cfg'
+          [void][IO.Directory]::CreateDirectory((Split-Path -Parent $cfg))
+          $nl=[Environment]::NewLine
+          [IO.File]::WriteAllText($cfg,('# pre-steam-update'+$nl+'[Custom]'+$nl+'Marker = preserve'+$nl),[Text.UTF8Encoding]::new($false))
+          $steamapps=Join-Path $base 'steamapps'
+          @(
+            '"AppState"',
+            '{',
+            '    "appid" "1694430"',
+            '    "installdir" "Dynamic Dungeons Editor"',
+            '    "buildid" "26266074"',
+            '}'
+          )|Set-Content -LiteralPath (Join-Path $steamapps 'appmanifest_1694430.acf') -Encoding ASCII
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD021_UPDATE_ROOT='+$root) -Encoding UTF8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD021_UPDATE_BASE='+$base) -Encoding UTF8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD021_UPDATE_CFG='+$cfg) -Encoding UTF8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD021_UPDATE_CFG_HASH='+(Get-FileHash -LiteralPath $cfg -Algorithm SHA256).Hash) -Encoding UTF8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD021_UPDATE_ASSEMBLY='+(Join-Path $managed 'Assembly-CSharp.dll')) -Encoding UTF8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD021_UPDATE_MANIFEST='+(Join-Path $steamapps 'appmanifest_1694430.acf')) -Encoding UTF8
+
+      - name: Install 0.2.1, simulate Steam update, and prove reinstall is blocked
+        shell: powershell
+        env:
+          DDOPTIMIZER_E2E_ROOT: ${{ env.DD021_UPDATE_ROOT }}
+          DDOPTIMIZER_E2E_LOG: ${{ runner.temp }}\ddoptimizer-021-update-install.txt
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: ''
+        run: |
+          $ErrorActionPreference='Stop'
+          $p=Start-Process -FilePath $env:DD021_E2E_EXE -ArgumentList '/install-only-e2e' -PassThru -Wait -WindowStyle Hidden
+          if($p.ExitCode -ne 0){throw ('status-update-initial-install-'+$p.ExitCode)}
+          $plugin=Join-Path $env:DDOPTIMIZER_E2E_ROOT 'BepInEx\plugins\DDOptimizer.dll'
+          if((Get-FileHash -LiteralPath $plugin -Algorithm SHA256).Hash -cne 'D01F70CCF44D00D1CA3EB89C602226C2A6C6B8B581B832EE8188BF5F813F1C14'){throw 'status-update-initial-runtime'}
+          $file=[IO.File]::Open($env:DD021_UPDATE_ASSEMBLY,[IO.FileMode]::Append,[IO.FileAccess]::Write,[IO.FileShare]::None)
+          try{$file.WriteByte(0)}finally{$file.Dispose()}
+          (Get-Content -LiteralPath $env:DD021_UPDATE_MANIFEST -Raw).Replace('"buildid" "26266074"','"buildid" "99999999"') |
+            Set-Content -LiteralPath $env:DD021_UPDATE_MANIFEST -Encoding ASCII
+          $mutated=(Get-FileHash -LiteralPath $env:DD021_UPDATE_ASSEMBLY -Algorithm SHA256).Hash
+          if($mutated -ceq 'A3416F140BE5EEF52E235E877E0D95219189B62C1CE3135D4461BD9D8900FE2A'){throw 'status-update-game-not-mutated'}
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD021_UPDATE_MUTATED_HASH='+$mutated) -Encoding UTF8
+          $retry=Start-Process -FilePath $env:DD021_E2E_EXE -ArgumentList '/install-only-e2e' -PassThru -Wait -WindowStyle Hidden
+          if($retry.ExitCode -ne 61){throw ('status-update-reinstall-not-blocked-'+$retry.ExitCode)}
+          Write-Host 'STATUS_POST_UPDATE_INSTALL_BLOCK=PASS'
+
+      - name: Uninstall 0.2.1 after unsupported Steam update and preserve game
+        shell: powershell
+        env:
+          DDOPTIMIZER_E2E_ROOT: ${{ env.DD021_UPDATE_ROOT }}
+          DDOPTIMIZER_E2E_LOG: ${{ runner.temp }}\ddoptimizer-021-update-remove.txt
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: ''
+        run: |
+          $ErrorActionPreference='Stop'
+          Remove-Item -LiteralPath $env:DDOPTIMIZER_E2E_LOG -Force -ErrorAction SilentlyContinue
+          $p=Start-Process -FilePath $env:DD021_E2E_EXE -ArgumentList '/uninstall-only-e2e' -PassThru -Wait -WindowStyle Hidden
+          if(Test-Path -LiteralPath $env:DDOPTIMIZER_E2E_LOG){Get-Content -LiteralPath $env:DDOPTIMIZER_E2E_LOG|ForEach-Object{Write-Host ('POST_UPDATE_REMOVE_RECEIPT='+$_)}}
+          if($p.ExitCode -ne 0){throw ('status-post-update-uninstall-'+$p.ExitCode)}
+          if((Get-FileHash -LiteralPath $env:DD021_UPDATE_CFG -Algorithm SHA256).Hash -cne $env:DD021_UPDATE_CFG_HASH){throw 'status-post-update-config-not-restored'}
+          if((Get-FileHash -LiteralPath $env:DD021_UPDATE_ASSEMBLY -Algorithm SHA256).Hash -cne $env:DD021_UPDATE_MUTATED_HASH){throw 'status-post-update-game-changed'}
+          if((Get-Content -LiteralPath $env:DD021_UPDATE_MANIFEST -Raw) -notmatch '"buildid"\s+"99999999"'){throw 'status-post-update-manifest-changed'}
+          foreach($rel in @('DDOptimizer-0.2-install.json','BepInEx\plugins\DDOptimizer.dll','winhttp.dll','BepInEx\core\BepInEx.dll')){
+            if(Test-Path -LiteralPath (Join-Path $env:DDOPTIMIZER_E2E_ROOT $rel)){throw ('status-post-update-residual-'+$rel)}
+          }
+          Write-Host 'STATUS_POST_UPDATE_UNINSTALL=PASS'
+
       - name: Materialize accepted 0.2.0 runtime
         shell: powershell
         env:
@@ -1123,9 +1216,9 @@ jobs:
           if(Test-Path -LiteralPath $env:DDOPTIMIZER_E2E_LOG){Get-Content -LiteralPath $env:DDOPTIMIZER_E2E_LOG|ForEach-Object{Write-Host ('UPGRADE_RECEIPT='+$_)}}
           if($p.ExitCode -ne 0){throw ('status-upgrade-install-'+$p.ExitCode)}
           $plugin=Join-Path $env:DDOPTIMIZER_E2E_ROOT 'BepInEx\plugins\DDOptimizer.dll'
-          if((Get-FileHash -LiteralPath $plugin -Algorithm SHA256).Hash -cne 'B61296B90E04AF96D594355555013A9D7F9B07EB5A5CFB1FD89F8576BAADFBAB'){throw 'status-upgrade-new-runtime'}
+          if((Get-FileHash -LiteralPath $plugin -Algorithm SHA256).Hash -cne 'D01F70CCF44D00D1CA3EB89C602226C2A6C6B8B581B832EE8188BF5F813F1C14'){throw 'status-upgrade-new-runtime'}
           $journal=Get-Content -LiteralPath (Join-Path $env:DDOPTIMIZER_E2E_ROOT 'DDOptimizer-0.2-install.json') -Raw|ConvertFrom-Json
-          if($journal.PluginSHA256 -cne 'B61296B90E04AF96D594355555013A9D7F9B07EB5A5CFB1FD89F8576BAADFBAB'){throw 'status-upgrade-new-journal'}
+          if($journal.PluginSHA256 -cne 'D01F70CCF44D00D1CA3EB89C602226C2A6C6B8B581B832EE8188BF5F813F1C14'){throw 'status-upgrade-new-journal'}
           Write-Host 'STATUS_UPGRADE_INSTALL=PASS'
 
       - name: Uninstall upgraded 0.2.1 and verify original state
@@ -1155,7 +1248,7 @@ jobs:
         if: always()
         shell: powershell
         run: |
-          foreach($path in @($env:DD021_CLEAN_BASE,$env:DD021_UPGRADE_BASE)){
+          foreach($path in @($env:DD021_CLEAN_BASE,$env:DD021_UPGRADE_BASE,$env:DD021_UPDATE_BASE)){
             if($path -and (Test-Path -LiteralPath $path)){Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue}
           }
 
