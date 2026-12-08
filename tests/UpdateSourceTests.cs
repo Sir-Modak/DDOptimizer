@@ -106,6 +106,7 @@ internal static class UpdateSourceTests
             ExpectInvalid(delegate { new DirectUrlUpdateSource("https://user:secret@downloads.example/manifest.json"); }, "reject-direct-userinfo");
             ExpectInvalid(delegate { UpdateManifestParser.Parse(Manifest("0.2.2", "http://downloads.example/x.zip", hash, null, null)); }, "reject-package-http");
             ExpectInvalid(delegate { UpdateManifestParser.Parse(Manifest("bad", packageUrl, hash, null, null)); }, "reject-malformed-version");
+            ExpectInvalid(delegate { UpdateManifestParser.Parse("{not-json"); }, "reject-malformed-json");
             ExpectInvalid(delegate { UpdateManifestParser.Parse("{\"version\":\"0.2.2\",\"packageUrl\":\"https://downloads.example/x.zip\"}"); }, "reject-missing-hash");
 
             SemanticVersion vNew = SemanticVersion.Parse("0.2.2", "test");
