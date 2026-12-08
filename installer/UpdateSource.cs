@@ -171,7 +171,7 @@ namespace DDOptimizerSetup
             Uri uri;
             if (!Uri.TryCreate(value, UriKind.Absolute, out uri) ||
                 !String.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
-                String.IsNullOrEmpty(uri.Host))
+                String.IsNullOrEmpty(uri.Host) || !String.IsNullOrEmpty(uri.UserInfo))
                 throw new InvalidDataException("Update " + label + " must be an absolute HTTPS URL.");
             return uri;
         }
@@ -295,8 +295,7 @@ namespace DDOptimizerSetup
         public string GetString(Uri uri)
         {
             UpdateManifestParser.RequireHttpsUri(uri == null ? null : uri.AbsoluteUri, "request URL");
-            HttpWebRequest request = CreateRequest(uri);
-            using (HttpWebResponse response = GetResponse(request))
+            using (HttpWebResponse response = OpenHttps(uri))
             {
                 EnsureHttpsResponse(response);
                 if (response.ContentLength > MaximumTextBytes) throw new InvalidDataException("Update metadata is too large.");
@@ -315,10 +314,9 @@ namespace DDOptimizerSetup
             if (String.IsNullOrWhiteSpace(targetPath)) throw new ArgumentException("Download target is missing.");
             string directory = Path.GetDirectoryName(targetPath);
             if (!String.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
-            HttpWebRequest request = CreateRequest(uri);
             try
             {
-                using (HttpWebResponse response = GetResponse(request))
+                using (HttpWebResponse response = OpenHttps(uri))
                 {
                     EnsureHttpsResponse(response);
                     if (response.ContentLength > MaximumDownloadBytes) throw new InvalidDataException("Update package is too large.");
@@ -337,43 +335,64 @@ namespace DDOptimizerSetup
             }
         }
 
-        private static HttpWebRequest CreateRequest(Uri uri)
+        private static HttpWebResponse OpenHttps(Uri initial)
         {
-            HttpWebRequest request = (HttpWebRequest)WebRequest.Create(uri);
-            request.Method = "GET";
-            request.AllowAutoRedirect = true;
-            request.MaximumAutomaticRedirections = 5;
-            request.Timeout = TimeoutMilliseconds;
-            request.ReadWriteTimeout = TimeoutMilliseconds;
-            request.UserAgent = "DDOptimizer-Manager/0.2.1";
-            request.Accept = "application/vnd.github+json, application/json, application/octet-stream;q=0.8";
-            request.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
-            return request;
-        }
-
-        private static HttpWebResponse GetResponse(HttpWebRequest request)
-        {
-            try { return (HttpWebResponse)request.GetResponse(); }
-            catch (WebException ex)
+            Uri current = UpdateManifestParser.RequireHttpsUri(initial == null ? null : initial.AbsoluteUri, "request URL");
+            for (int redirect = 0; redirect <= 5; redirect++)
             {
-                HttpWebResponse response = ex.Response as HttpWebResponse;
-                if (response != null)
-                {
-                    int code = (int)response.StatusCode;
-                    response.Close();
-                    throw new InvalidOperationException(code == 403 || code == 429
-                        ? "Сервис обновлений временно ограничил запросы. Повторите проверку позже."
-                        : "Сервис обновлений вернул HTTP " + code + ".", ex);
-                }
-                throw new InvalidOperationException("Не удалось подключиться к сервису обновлений: " + ex.Status + ".", ex);
-            }
-        }
+                HttpWebRequest request = (HttpWebRequest)WebRequest.Create(current);
+                request.Method = "GET";
+                request.AllowAutoRedirect = false;
+                request.Timeout = TimeoutMilliseconds;
+                request.ReadWriteTimeout = TimeoutMilliseconds;
+                request.UserAgent = "DDOptimizer-Manager/0.2.1";
+                request.Accept = "application/vnd.github+json, application/json, application/octet-stream;q=0.8";
+                request.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
 
-        private static void EnsureHttpsResponse(HttpWebResponse response)
-        {
-            if (response == null || response.ResponseUri == null ||
-                !String.Equals(response.ResponseUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("Update redirect ended outside HTTPS.");
+                HttpWebResponse response;
+                try { response = (HttpWebResponse)request.GetResponse(); }
+                catch (WebException ex)
+                {
+                    HttpWebResponse failed = ex.Response as HttpWebResponse;
+                    if (failed != null)
+                    {
+                        int code = (int)failed.StatusCode;
+                        failed.Close();
+                        throw new InvalidOperationException(code == 403 || code == 429
+                            ? "Сервис обновлений временно ограничил запросы. Повторите проверку позже."
+                            : "Сервис обновлений вернул HTTP " + code + ".", ex);
+                    }
+                    throw new InvalidOperationException("Не удалось подключиться к сервису обновлений: " + ex.Status + ".", ex);
+                }
+
+                int status = (int)response.StatusCode;
+                if (status >= 200 && status <= 299)
+                {
+                    if (response.ResponseUri == null ||
+                        !String.Equals(response.ResponseUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+                    {
+                        response.Close();
+                        throw new InvalidDataException("Update response ended outside HTTPS.");
+                    }
+                    return response;
+                }
+
+                if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308)
+                {
+                    string location = response.Headers["Location"];
+                    response.Close();
+                    if (String.IsNullOrWhiteSpace(location)) throw new InvalidDataException("HTTPS redirect has no Location.");
+                    Uri next;
+                    if (!Uri.TryCreate(current, location, out next))
+                        throw new InvalidDataException("HTTPS redirect URL is invalid.");
+                    current = UpdateManifestParser.RequireHttpsUri(next.AbsoluteUri, "redirect URL");
+                    continue;
+                }
+
+                response.Close();
+                throw new InvalidOperationException("Сервис обновлений вернул HTTP " + status + ".");
+            }
+            throw new InvalidOperationException("Слишком много HTTPS redirects.");
         }
 
         private static void CopyLimited(Stream input, Stream output, long limit)
