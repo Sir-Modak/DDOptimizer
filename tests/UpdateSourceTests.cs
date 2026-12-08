@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using DDOptimizerSetup;
@@ -169,6 +170,66 @@ internal static class UpdateSourceTests
             try { UpdateClient.DownloadVerified(available.Manifest, tamperTransport, temp); }
             catch (InvalidDataException) { tamperRejected = true; }
             Need(tamperRejected, "reject-tamper-before-setup");
+
+            string packageRoot = Path.Combine(Path.GetTempPath(), "ddoptimizer-update-package-test-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(packageRoot);
+            try
+            {
+                string goodZip = Path.Combine(packageRoot, "good.zip");
+                using (ZipArchive archive = ZipFile.Open(goodZip, ZipArchiveMode.Create))
+                {
+                    ZipArchiveEntry setupEntry = archive.CreateEntry("DDOptimizer-Setup.exe");
+                    using (StreamWriter writer = new StreamWriter(setupEntry.Open())) writer.Write("setup");
+                    ZipArchiveEntry readmeEntry = archive.CreateEntry("README.txt");
+                    using (StreamWriter writer = new StreamWriter(readmeEntry.Open())) writer.Write("readme");
+                }
+                string extractRoot = Path.Combine(packageRoot, "good");
+                Directory.CreateDirectory(extractRoot);
+                string setupPath = UpdatePackage.ExtractVerifiedPackage(goodZip, extractRoot);
+                Need(File.Exists(setupPath) && String.Equals(Path.GetFileName(setupPath), "DDOptimizer-Setup.exe", StringComparison.OrdinalIgnoreCase), "package-shape");
+
+                string badZip = Path.Combine(packageRoot, "missing.zip");
+                using (ZipArchive archive = ZipFile.Open(badZip, ZipArchiveMode.Create))
+                {
+                    ZipArchiveEntry readmeEntry = archive.CreateEntry("README.txt");
+                    using (StreamWriter writer = new StreamWriter(readmeEntry.Open())) writer.Write("readme");
+                }
+                bool missingSetupRejected = false;
+                try
+                {
+                    string badRoot = Path.Combine(packageRoot, "missing");
+                    Directory.CreateDirectory(badRoot);
+                    UpdatePackage.ExtractVerifiedPackage(badZip, badRoot);
+                }
+                catch (InvalidDataException) { missingSetupRejected = true; }
+                Need(missingSetupRejected, "reject-package-without-setup");
+
+                string unsafeZip = Path.Combine(packageRoot, "unsafe.zip");
+                using (ZipArchive archive = ZipFile.Open(unsafeZip, ZipArchiveMode.Create))
+                {
+                    ZipArchiveEntry unsafeEntry = archive.CreateEntry("../DDOptimizer-Setup.exe");
+                    using (StreamWriter writer = new StreamWriter(unsafeEntry.Open())) writer.Write("setup");
+                }
+                bool unsafeRejected = false;
+                try
+                {
+                    string unsafeRoot = Path.Combine(packageRoot, "unsafe");
+                    Directory.CreateDirectory(unsafeRoot);
+                    UpdatePackage.ExtractVerifiedPackage(unsafeZip, unsafeRoot);
+                }
+                catch (InvalidDataException) { unsafeRejected = true; }
+                Need(unsafeRejected, "reject-zip-slip");
+
+                string handoff = UpdateHandoff.BuildArguments(@"C:\Games\Dynamic Dungeons Editor", 42, Path.Combine(Path.GetTempPath(), "DDOptimizer-Update-test"));
+                Need(handoff.IndexOf("/apply-update", StringComparison.Ordinal) >= 0 &&
+                    handoff.IndexOf(@"C:\Games\Dynamic Dungeons Editor", StringComparison.Ordinal) >= 0 &&
+                    handoff.IndexOf("/wait-manager-pid 42", StringComparison.Ordinal) >= 0 &&
+                    handoff.IndexOf("/update-temp", StringComparison.Ordinal) >= 0, "handoff-preserves-root-and-single-writer");
+            }
+            finally
+            {
+                try { if (Directory.Exists(packageRoot)) Directory.Delete(packageRoot, true); } catch { }
+            }
 
             Need(UpdateManifestParser.SelfTest(), "selftest");
             return 0;
