@@ -349,6 +349,7 @@ jobs:
           if((Get-Content -LiteralPath 'installer/payload/Test-PresetParser.ps1' -Raw) -notmatch [regex]::Escape('restart to change.", false')){throw 'gui-installer-parser-monitor'}
           $offlineCommon=Get-Content -LiteralPath 'installer/payload/Common.ps1' -Raw
           $offlineDeps=Get-Content -LiteralPath 'installer/payload/Dependencies.psd1' -Raw
+          # Offline release payload must parse before C# packaging or E2E.
           foreach($scriptPath in @('installer/payload/Common.ps1','installer/payload/UserPreset.ps1','installer/payload/Test-PresetParser.ps1')){
             try{[void][scriptblock]::Create((Get-Content -LiteralPath $scriptPath -Raw))}catch{throw ('gui-installer-powershell-syntax-'+$scriptPath)}
           }
