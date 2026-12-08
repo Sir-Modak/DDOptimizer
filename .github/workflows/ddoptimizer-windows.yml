@@ -1094,6 +1094,7 @@ jobs:
           $text=[regex]::Replace($text,'(?m)^\s*StatusOverlay=\[ordered\]@\{Enabled=''true''\}\r?\n','')
           [IO.File]::WriteAllText($oldPreset,$text,[Text.UTF8Encoding]::new($false))
           Copy-Item -LiteralPath '.\installer\payload\Common.ps1' -Destination (Join-Path $oldPresetDir 'Common.ps1')
+          Copy-Item -LiteralPath '.\installer\payload\Dependencies.psd1' -Destination (Join-Path $oldPresetDir 'Dependencies.psd1')
           $parser=Get-Content -LiteralPath '.\installer\payload\Test-PresetParser.ps1' -Raw
           $parser=$parser.Replace('"0.2.1"','"0.2.0"')
           $parser=[regex]::Replace($parser,'(?m)^\s*specs = specs\.Concat\(new\[\] \{ new object\[\] \{ "StatusOverlay".*\r?\n','')
