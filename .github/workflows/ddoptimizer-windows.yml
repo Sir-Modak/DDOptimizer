@@ -445,6 +445,23 @@ jobs:
           Write-Host ('PLUGIN_HASH='+$pluginHash)
           Write-Host ('CONFIG_HASH='+$cfgHash)
           Write-Host ('EXTENSIONS_JSON='+($entries|ConvertTo-Json -Compress))
+          $presetDir=Get-DDSafePath $root 'DDOptimizer-0.2-preset'
+          Write-Host ('PRESET_DIR='+(Test-Path -LiteralPath $presetDir -PathType Container))
+          if(Test-Path -LiteralPath $presetDir -PathType Container){
+            $tx=Join-Path $presetDir 'transaction.json'
+            if(Test-Path -LiteralPath $tx -PathType Leaf){
+              try{
+                $rec=Get-Content -LiteralPath $tx -Raw -Encoding UTF8|ConvertFrom-Json
+                Write-Host ('TX_SCHEMA='+$rec.Schema+';TYPE='+$rec.Schema.GetType().FullName)
+                Write-Host ('TX_PLUGIN='+$rec.PluginSHA256)
+                Write-Host ('TX_DIAGNOSTIC='+$rec.Diagnostic+';TYPE='+$rec.Diagnostic.GetType().FullName)
+                Write-Host ('TX_BEFORE_EXISTS='+$rec.BeforeExists+';TYPE='+$rec.BeforeExists.GetType().FullName)
+                Write-Host ('TX_BEFORE_HASH='+$rec.BeforeHash)
+                Write-Host ('TX_AFTER_HASH='+$rec.AfterHash)
+                Write-Host ('TX_NATIVE_HASH='+$rec.NativeHash)
+              }catch{Write-Host ('TX_READ_FAIL='+$_.Exception.GetType().Name)}
+            }
+          }
           $work=New-DDWorkDirectory
           try{
             $loader=Expand-DDLoader $work ''
