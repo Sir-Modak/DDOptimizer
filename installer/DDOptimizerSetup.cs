@@ -444,6 +444,7 @@ namespace DDOptimizerSetup
         internal bool Install;
         internal string Root;
         internal bool RestoreConfig;
+        internal bool IgnoreUnrelatedEditorProcesses;
     }
 
     internal sealed class OperationResult
@@ -460,7 +461,7 @@ namespace DDOptimizerSetup
             string payload = null;
             try
             {
-                if (Process.GetProcessesByName("Dynamic Dungeons Editor").Length > 0)
+                if (!request.IgnoreUnrelatedEditorProcesses && Process.GetProcessesByName("Dynamic Dungeons Editor").Length > 0)
                     return Fail("Закройте Dynamic Dungeons Editor перед изменением установки.", null);
 
                 payload = Payload.Extract();
@@ -890,7 +891,8 @@ namespace DDOptimizerSetup
             {
                 Install = true,
                 Root = target.Root,
-                RestoreConfig = true
+                RestoreConfig = true,
+                IgnoreUnrelatedEditorProcesses = !String.IsNullOrWhiteSpace(fixtureRoot)
             });
             if (!install.Success) return 43;
 
@@ -913,7 +915,8 @@ namespace DDOptimizerSetup
                 {
                     Install = false,
                     Root = target.Root,
-                    RestoreConfig = true
+                    RestoreConfig = true,
+                    IgnoreUnrelatedEditorProcesses = !String.IsNullOrWhiteSpace(fixtureRoot)
                 });
                 uninstallFailed = !uninstall.Success;
             }
