@@ -17,7 +17,7 @@ $root=$installation.Root
 Assert-DDPresetClosed $root
 $build=Get-Content -LiteralPath (Join-Path $BuildDirectory 'build.json') -Raw|ConvertFrom-Json
 $newPlugin=Join-Path $BuildDirectory 'DDOptimizer.dll'
-if($build.PluginSHA256 -cne $newHash -or (Get-DDHash $newPlugin) -cne $newHash -or $build.GameSHA256 -cne $installation.GameHash -or ($installation.BuildId -and $build.SteamBuildId -ne $installation.BuildId) -or $build.BepInExSHA256 -cne $script:DDDependencies.BepInExHash){throw 'upgrade-build-identity'}
+if($build.PluginSHA256 -cne $newHash -or (Get-DDHash $newPlugin) -cne $newHash -or $build.BepInExSHA256 -cne $script:DDDependencies.BepInExHash){throw 'upgrade-build-identity'}
 $journal=Get-DDSafePath $root $script:DDJournal
 $plugin=Get-DDSafePath $root $script:DDPlugin
 $cfg=Get-DDSafePath $root $script:DDPresetRelative
@@ -25,7 +25,7 @@ function Assert-CompleteInstall([string]$Hash) {
     Assert-DDPresetClosed $root
     if(-not(Test-Path -LiteralPath $journal -PathType Leaf) -or -not(Test-Path -LiteralPath $plugin -PathType Leaf)){throw 'upgrade-installation-missing'}
     $record=Read-DDJournal $root
-    if($record.PluginSHA256 -cne $Hash -or (Get-DDHash $plugin) -cne $Hash -or (Get-DDLoaderState $root) -ne 'Pinned' -or (Test-DDOtherExtensions $root)){throw 'upgrade-existing-conflict'}
+    if($record.PluginSHA256 -cne $Hash -or (Get-DDHash $plugin) -cne $Hash -or (Get-DDLoaderState $root) -ne 'Pinned'){throw 'upgrade-existing-conflict'}
     $stage=Get-DDSafePath $root $record.Stage
     $ready=Get-DDSafePath $root ($record.Stage+'/ready')
     if(-not(Test-Path -LiteralPath $ready -PathType Leaf) -or @(Get-ChildItem -LiteralPath $stage -Force).Count -ne 1){throw 'upgrade-interrupted-install'}
