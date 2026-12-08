@@ -3,6 +3,8 @@ using System.Collections;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
 using BepInEx;
 using HarmonyLib;
 using DynamicDungeons.Campaigns;
@@ -186,17 +188,17 @@ internal sealed class StatusLiveProbe : BaseUnityPlugin
         if (windows.Length != 1) throw new InvalidOperationException("multiwindow-count");
         MultiWindow window = windows[0];
         BeginPhase("player-output");
-        MethodInfo show = typeof(MultiWindow).GetMethod("ShowWindow", InstanceMembers, null, Type.EmptyTypes, null);
-        MethodInfo hide = typeof(MultiWindow).GetMethod("HideWindow", InstanceMembers, null, Type.EmptyTypes, null);
+        MethodInfo show = typeof(MultiWindow).GetMethod("ProjectWindow", InstanceMembers, null, Type.EmptyTypes, null);
+        MethodInfo hide = typeof(MultiWindow).GetMethod("HideProjectedWindow", InstanceMembers, null, Type.EmptyTypes, null);
         if (show == null || hide == null) throw new InvalidOperationException("multiwindow-contract");
-        IEnumerator open = show.Invoke(window, null) as IEnumerator;
-        if (open == null) throw new InvalidOperationException("multiwindow-open");
-        StartCoroutine(open);
-        foreach (object frame in Wait("player-window", () => PlayerWindowShown(window), 30f)) yield return frame;
+        // Reproduce DD's real caller contract. ProjectWindow starts ShowWindow()
+        // and sets IsPlayerWindowShown=true; ShowWindow alone never sets that property.
+        show.Invoke(window, null);
+        foreach (object frame in Wait("player-window", () => PlayerWindowShown(window) && NativePlayerWindowShown(), 30f)) yield return frame;
         foreach (object frame in ObserveNoBadge(2.0f)) yield return frame;
         Write("player-output", PhaseSnapshot() + " shown=1 displays=" + Display.displays.Length);
         hide.Invoke(window, null);
-        foreach (object frame in Wait("player-window-hide", () => !PlayerWindowShown(window), 30f)) yield return frame;
+        foreach (object frame in Wait("player-window-hide", () => !PlayerWindowShown(window) && !NativePlayerWindowShown(), 30f)) yield return frame;
 
         stage = "return-menu";
         DDSceneManager manager = Find<DDSceneManager>().Single();
@@ -257,6 +259,35 @@ internal sealed class StatusLiveProbe : BaseUnityPlugin
         if (reactive == null) return false;
         PropertyInfo value = reactive.GetType().GetProperty("Value", InstanceMembers);
         return value != null && Convert.ToBoolean(value.GetValue(reactive, null));
+    }
+
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int maxCount);
+
+    private static bool NativePlayerWindowShown()
+    {
+        uint ownPid;
+        using (var process = System.Diagnostics.Process.GetCurrentProcess()) ownPid = (uint)process.Id;
+        bool found = false;
+        EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
+        {
+            uint pid;
+            if (GetWindowThreadProcessId(hWnd, out pid) == 0 || pid != ownPid) return true;
+            StringBuilder title = new StringBuilder(128);
+            if (GetWindowText(hWnd, title, title.Capacity) <= 0) return true;
+            if (!String.Equals(title.ToString(), "Dynamic Dungeon Player", StringComparison.Ordinal)) return true;
+            found = true;
+            return false;
+        }, IntPtr.Zero);
+        return found;
     }
 
     private static bool MainMenuReady()
