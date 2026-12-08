@@ -1008,7 +1008,10 @@ namespace DDOptimizerSetup
             FormClosed += delegate { UpdateChildCleanup.TryCleanup(cleanupAfterExit); };
             Shown += delegate
             {
-                LoadInstallations(preferredGameRoot);
+                string initialRoot = !String.IsNullOrWhiteSpace(preferredGameRoot)
+                    ? preferredGameRoot
+                    : RegistryIntegration.ReadInstallLocation();
+                LoadInstallations(initialRoot);
                 if (uninstallRequested) uninstall.Focus();
                 else if (applyUpdateOnShown)
                 {
