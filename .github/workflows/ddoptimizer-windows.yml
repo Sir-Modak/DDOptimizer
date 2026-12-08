@@ -1094,7 +1094,7 @@ jobs:
           $p=Start-Process -FilePath $env:DD021_E2E_EXE -ArgumentList '/install-only-e2e' -PassThru -Wait -WindowStyle Hidden
           if($p.ExitCode -ne 0){throw ('status-update-initial-install-'+$p.ExitCode)}
           $plugin=Join-Path $env:DDOPTIMIZER_E2E_ROOT 'BepInEx\plugins\DDOptimizer.dll'
-          if((Get-FileHash -LiteralPath $plugin -Algorithm SHA256).Hash -cne 'D01F70CCF44D00D1CA3EB89C602226C2A6C6B8B581B832EE8188BF5F813F1C14'){throw 'status-update-initial-runtime'}
+          if((Get-FileHash -LiteralPath $plugin -Algorithm SHA256).Hash -cne '7ACC140845D4C52BA750E5ADFAA8A1590445780D175A4086D29CE5219A75B811'){throw 'status-update-initial-runtime'}
           $file=[IO.File]::Open($env:DD021_UPDATE_ASSEMBLY,[IO.FileMode]::Append,[IO.FileAccess]::Write,[IO.FileShare]::None)
           try{$file.WriteByte(0)}finally{$file.Dispose()}
           (Get-Content -LiteralPath $env:DD021_UPDATE_MANIFEST -Raw).Replace('"buildid" "26266074"','"buildid" "99999999"') |
@@ -1216,9 +1216,9 @@ jobs:
           if(Test-Path -LiteralPath $env:DDOPTIMIZER_E2E_LOG){Get-Content -LiteralPath $env:DDOPTIMIZER_E2E_LOG|ForEach-Object{Write-Host ('UPGRADE_RECEIPT='+$_)}}
           if($p.ExitCode -ne 0){throw ('status-upgrade-install-'+$p.ExitCode)}
           $plugin=Join-Path $env:DDOPTIMIZER_E2E_ROOT 'BepInEx\plugins\DDOptimizer.dll'
-          if((Get-FileHash -LiteralPath $plugin -Algorithm SHA256).Hash -cne 'D01F70CCF44D00D1CA3EB89C602226C2A6C6B8B581B832EE8188BF5F813F1C14'){throw 'status-upgrade-new-runtime'}
+          if((Get-FileHash -LiteralPath $plugin -Algorithm SHA256).Hash -cne '7ACC140845D4C52BA750E5ADFAA8A1590445780D175A4086D29CE5219A75B811'){throw 'status-upgrade-new-runtime'}
           $journal=Get-Content -LiteralPath (Join-Path $env:DDOPTIMIZER_E2E_ROOT 'DDOptimizer-0.2-install.json') -Raw|ConvertFrom-Json
-          if($journal.PluginSHA256 -cne 'D01F70CCF44D00D1CA3EB89C602226C2A6C6B8B581B832EE8188BF5F813F1C14'){throw 'status-upgrade-new-journal'}
+          if($journal.PluginSHA256 -cne '7ACC140845D4C52BA750E5ADFAA8A1590445780D175A4086D29CE5219A75B811'){throw 'status-upgrade-new-journal'}
           Write-Host 'STATUS_UPGRADE_INSTALL=PASS'
 
       - name: Uninstall upgraded 0.2.1 and verify original state
