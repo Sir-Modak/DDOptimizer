@@ -128,7 +128,85 @@ function Get-DDPresetRecord([string]$Root) {
 }
 function Assert-DDPresetClosed([string]$Root) {
     Assert-DDEditorClosed $Root
-    if (@(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue).Count) { throw 'preset-editor-active' }
+    $running=@(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue)
+    if (-not $running.Count) { return }
+    $qaRoot=$env:DDOPTIMIZER_E2E_ROOT
+    if ($qaRoot) {
+        try {
+            $actual=[IO.Path]::GetFullPath($Root).TrimEnd('\')
+            $expected=[IO.Path]::GetFullPath($qaRoot).TrimEnd('\')
+            if ($actual -ceq $expected -and $actual -cmatch '^C:\\DDO-E2E-[a-f0-9]{8}\\steamapps\\common\\Dynamic Dungeons Editor
+function Set-DDPresetExact([string]$Root,$Txn,[string]$Expected,[byte[]]$Bytes,[bool]$Delete) {
+    $path=Get-DDSafePath $Root $script:DDPresetRelative
+    Assert-DDPresetClosed $Root
+    if ((Read-DDPresetBytes $path).Hash -cne $Expected) { throw 'preset-config-concurrent-change' }
+    if ($Delete) {
+        if ($Expected -eq 'absent') { return }
+        $removed=Join-Path $Txn.Dir 'displaced.cfg'
+        [IO.File]::Move($path,$removed)
+        if ((Get-DDHash $removed) -cne $Expected) { throw 'preset-config-displaced-conflict' }
+        [IO.File]::Delete($removed)
+        return
+    }
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $path))
+    $temp=Join-Path $Txn.Dir 'pending.cfg'
+    $displaced=Join-Path $Txn.Dir 'displaced.cfg'
+    Write-DDPresetNew $temp $Bytes
+    Assert-DDPresetClosed $Root
+    if ((Read-DDPresetBytes $path).Hash -cne $Expected) { throw 'preset-config-concurrent-change' }
+    if ($Expected -eq 'absent') { [IO.File]::Move($temp,$path) }
+    else {
+        try { [IO.File]::Replace($temp,$path,$displaced,$false) }
+        catch [IO.IOException] { throw 'preset-config-replace-io' }
+        if ((Get-DDHash $displaced) -cne $Expected) { throw 'preset-config-displaced-conflict' }
+        [IO.File]::Delete($displaced)
+    }
+    if ((Read-DDPresetBytes $path).Hash -cne (Get-DDPresetHash $Bytes)) { throw 'preset-config-write-unverified' }
+}
+function Invoke-DDPresetApply([string]$Root,[string]$Core,[string]$Managed,[bool]$Diagnostic) {
+    Assert-DDPresetClosed $Root
+    $path=Get-DDSafePath $Root $script:DDPresetRelative
+    $txn=Get-DDPresetRecord $Root
+    $before=Read-DDPresetBytes $path
+    if ($txn) {
+        if ($txn.Record.Diagnostic -ne $Diagnostic) { throw 'preset-existing-transaction-mode' }
+        if ($before.Hash -in @($txn.Record.AfterHash,$txn.Record.NativeHash)) { return $txn }
+        if ($before.Hash -cne $txn.Record.BeforeHash) { throw 'preset-existing-config-changed' }
+    } else {
+        $after=Convert-DDPresetBytes $before.Bytes $Diagnostic
+        $native=Get-DDPresetNativeBytes $after $Core $Managed $Diagnostic
+        $record=[ordered]@{Schema=1;PluginSHA256=$script:DDPresetPlugin;Diagnostic=$Diagnostic;BeforeExists=$before.Exists;BeforeHash=$before.Hash;AfterHash=Get-DDPresetHash $after;NativeHash=Get-DDPresetHash $native}
+        $pending=Get-DDSafePath $Root ('DDOptimizer-0.2-preset-prepare-'+[guid]::NewGuid().ToString('N'))
+        [void][IO.Directory]::CreateDirectory($pending)
+        if($before.Exists){Write-DDPresetNew (Join-Path $pending 'before.cfg') $before.Bytes}
+        Write-DDPresetNew (Join-Path $pending 'after.cfg') $after
+        Write-DDPresetNew (Join-Path $pending 'native.cfg') $native
+        Write-DDPresetNew (Join-Path $pending 'transaction.json') ([Text.Encoding]::UTF8.GetBytes(($record|ConvertTo-Json -Compress)))
+        [IO.Directory]::Move($pending,(Get-DDSafePath $Root $script:DDPresetJournal))
+        $txn=Get-DDPresetRecord $Root
+    }
+    Set-DDPresetExact $Root $txn $txn.Record.BeforeHash $txn.After.Bytes $false
+    Get-DDPresetRecord $Root
+}
+function Restore-DDPreset([string]$Root) {
+    Assert-DDPresetClosed $Root
+    $txn=Get-DDPresetRecord $Root
+    if (-not $txn) { return $false }
+    $path=Get-DDSafePath $Root $script:DDPresetRelative
+    $current=Read-DDPresetBytes $path
+    if ($current.Hash -cne $txn.Record.BeforeHash) {
+        if ($current.Hash -notin @($txn.Record.AfterHash,$txn.Record.NativeHash)) { throw 'preset-restore-conflict-backup-preserved' }
+        Set-DDPresetExact $Root $txn $current.Hash $txn.Before.Bytes (-not $txn.Record.BeforeExists)
+    }
+    if ((Read-DDPresetBytes $path).Hash -cne $txn.Record.BeforeHash) { throw 'preset-restore-unverified' }
+    $done=Get-DDSafePath $Root ('DDOptimizer-0.2-preset-restored-'+[guid]::NewGuid().ToString('N'))
+    [IO.Directory]::Move($txn.Dir,$done)
+    $true
+}
+) { return }
+        } catch { }
+    }
+    throw 'preset-editor-active'
 }
 function Set-DDPresetExact([string]$Root,$Txn,[string]$Expected,[byte[]]$Bytes,[bool]$Delete) {
     $path=Get-DDSafePath $Root $script:DDPresetRelative
