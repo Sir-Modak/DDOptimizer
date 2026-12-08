@@ -210,6 +210,41 @@ try{
     $legacyRecovery=@(Get-ChildItem -LiteralPath $legacy.Root -Directory -Force -Filter 'DDOptimizer-0.2-upgrade-recovery-*' -ErrorAction SilentlyContinue)
     if($legacyRecovery.Count){throw 'status-local-e2e-legacy021-recovery-residual'}
     Write-Host 'STATUS_LOCAL_UPGRADE_021_PREDECESSOR_E2E=PASS'
+
+    # 5. A refused runtime upgrade must leave the exact predecessor usable.
+    # Hold the predecessor DLL without FileShare.Delete so the transactional remover
+    # fails after preflight; recovery must preserve runtime, journal, cfg and loader.
+    $failed=New-StatusFixture 'upgrade-refused-preserves-old' $false
+    $failedOriginal=(Get-FileHash -LiteralPath $failed.Config -Algorithm SHA256).Hash
+    $failedPresetDir=Join-Path $env:RUNNER_TEMP ('DDOptimizer-020-Failure-Preset-'+[guid]::NewGuid().ToString('N'))
+    [void][IO.Directory]::CreateDirectory($failedPresetDir)
+    try{
+        foreach($name in @('UserPreset.ps1','Test-PresetParser.ps1','Common.ps1','Dependencies.psd1')){
+            Copy-Item -LiteralPath (Join-Path $PSScriptRoot ('fixtures\gui-0.2.0\'+$name)) -Destination (Join-Path $failedPresetDir $name)
+        }
+        . (Join-Path $failedPresetDir 'UserPreset.ps1')
+        $failedWork=New-DDWorkDirectory
+        try{
+            $failedLoader=Expand-DDLoader $failedWork $BepInExZip
+            Invoke-DDInstall $failed.Root $PreviousRuntime $failedLoader $oldRuntimeHash
+            [void](Invoke-DDPresetApply $failed.Root (Join-Path $failedLoader 'BepInEx\core') $failed.Managed $false)
+        }finally{Remove-Item -LiteralPath $failedWork -Recurse -Force}
+    }finally{Remove-Item -LiteralPath $failedPresetDir -Recurse -Force -ErrorAction SilentlyContinue}
+
+    $failedPlugin=Join-Path $failed.Root 'BepInEx\plugins\DDOptimizer.dll'
+    $failedCfgHash=(Get-FileHash -LiteralPath $failed.Config -Algorithm SHA256).Hash
+    $failedJournal=Join-Path $failed.Root 'DDOptimizer-0.2-install.json'
+    $failedJournalHash=(Get-FileHash -LiteralPath $failedJournal -Algorithm SHA256).Hash
+    $lockStream=[IO.File]::Open($failedPlugin,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    try{
+        Invoke-StatusSetup $failed '/install-only-e2e' 62 'UPGRADE_REFUSED'
+    }finally{$lockStream.Dispose()}
+
+    if((Get-FileHash -LiteralPath $failedPlugin -Algorithm SHA256).Hash -cne $oldRuntimeHash){throw 'status-local-e2e-refused-runtime-changed'}
+    if((Get-FileHash -LiteralPath $failedJournal -Algorithm SHA256).Hash -cne $failedJournalHash){throw 'status-local-e2e-refused-journal-changed'}
+    if((Get-FileHash -LiteralPath $failed.Config -Algorithm SHA256).Hash -cne $failedCfgHash){throw 'status-local-e2e-refused-config-changed'}
+    if((Get-DDLoaderState $failed.Root) -ne 'Pinned'){throw 'status-local-e2e-refused-loader-changed'}
+    Write-Host 'STATUS_LOCAL_REFUSED_UPGRADE_PRESERVES_PREDECESSOR=PASS'
 } finally {
     Restore-Env
     foreach($root in $script:roots){
