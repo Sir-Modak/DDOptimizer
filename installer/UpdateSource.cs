@@ -395,6 +395,13 @@ namespace DDOptimizerSetup
             throw new InvalidOperationException("Слишком много HTTPS redirects.");
         }
 
+        private static void EnsureHttpsResponse(HttpWebResponse response)
+        {
+            if (response == null || response.ResponseUri == null ||
+                !String.Equals(response.ResponseUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Update response ended outside HTTPS.");
+        }
+
         private static void CopyLimited(Stream input, Stream output, long limit)
         {
             byte[] buffer = new byte[81920];
