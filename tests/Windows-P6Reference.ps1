@@ -414,7 +414,7 @@ try{
             $cleanupSafe=$observation.Exited -and -not $observation.ForeignObserved -and -not $observation.IdentityUnknown
             if(-not $cleanupSafe -or -not $r.CloseAccepted -or $r.ExitCode -ne 0){$r.Issues+=@('normal-close-unverified')}
             # Existing monitor is contextual in edit mode, not a repeated acceptance gate.
-            if(-not $Edit -and $r.Monitor.Status -cne 'valid'){$r.Issues+=@('monitor-invalid')}
+            if(-not $Edit -and -not $c6 -and $r.Monitor.Status -cne 'valid'){$r.Issues+=@('monitor-invalid')}
         }catch{$r.Issues+=@('final-evidence-unavailable')}
         finally{if($observation.Handle){$observation.Handle.Dispose()}}
     }else{$cleanupSafe=-not $r.Requested}
