@@ -44,6 +44,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
         int fps = Config.Bind("Performance", "MaxFPS", 60, "FPS cap when VSync is off. Set 0 to disable.").Value;
         bool overrideVsync = Config.Bind("Performance", "OverrideVSync", false, "Opt in to replacing VSync with the FPS cap.").Value;
         report = Config.Bind("Diagnostics", "Enabled", false, "Write structured local benchmark markers.").Value || trial;
+        bool avproStandardLatency = Config.Bind(AvProStandardLatency.Section, AvProStandardLatency.Key, AvProStandardLatency.Default, AvProStandardLatency.Description).Value;
         bool control = Environment.GetCommandLineArgs().Contains("-ddoptimizer-control", StringComparer.Ordinal);
         if (control)
         {
@@ -83,6 +84,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
             }
             if (control) return;
             if (!enabled && !trial) return;
+            if (!trial) AvProStandardLatency.Configure(game, avproStandardLatency, message => Logger.LogInfo(message));
             if (previews || decoders || direct || lazy)
             {
                 harmony = new Harmony(Id);
@@ -270,6 +272,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
 
     private void RemovePatch()
     {
+        AvProStandardLatency.Disable();
         if (lazyHarmony != null)
         {
             lazyHarmony.UnpatchSelf();

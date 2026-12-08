@@ -7,7 +7,8 @@ param(
     [switch]$VerifyReproducible,
     [string]$ExtractSdkTo,
     [string]$ScenarioOutput,
-    [switch]$ScenarioOnly
+    [switch]$ScenarioOnly,
+    [switch]$C3Candidate
 )
 $ErrorActionPreference = 'Stop'
 if ($ScenarioOnly -and (-not $ScenarioOutput -or $VerifyReproducible)) { throw 'scenario-only-output-required' }
@@ -34,6 +35,14 @@ try {
     $dotnet = Join-Path $sdk 'dotnet.exe'
     $compiler = Join-Path $sdk ("sdk/{0}/Roslyn/bincore/csc.dll" -f $script:DDDependencies.SdkVersion)
     $sources = @('DDOptimizer.cs', 'ThumbnailPatch.cs', 'CatalogTexturePatch.cs', 'CatalogLayoutPatch.cs', 'SessionMonitor.cs') | ForEach-Object { Join-Path $PSScriptRoot "../src/$_" }
+    $c3=$null
+    if(-not $ScenarioOnly){
+        if(-not $C3Candidate){throw 'c3-explicit-build-required'}
+        . (Join-Path $PSScriptRoot 'C3-Bindings.ps1')
+        $pinSource=Join-Path $work 'AvProLatencyPins.cs'
+        $c3=New-DDC3Pins $installation $loader $pinSource
+        $sources+=@((Join-Path $PSScriptRoot '../src/AvProStandardLatency.cs'),$pinSource)
+    }
     $refs = @('mscorlib.dll', 'System.dll', 'System.Core.dll', 'netstandard.dll', 'UnityEngine.dll',
         'UnityEngine.CoreModule.dll', 'UnityEngine.VideoModule.dll', 'UnityEngine.UI.dll', 'UnityEngine.UIModule.dll') | ForEach-Object { Join-Path $installation.Root "$script:DDManaged/$_" }
     $refs += @('BepInEx.dll', '0Harmony.dll') | ForEach-Object { Join-Path $loader "BepInEx/core/$_" }
@@ -84,8 +93,10 @@ try {
     if ((Get-DDHash $installation.Assembly) -ne $installation.GameHash) { throw 'Game assembly changed during build.' }
     [IO.Directory]::CreateDirectory([IO.Path]::GetFullPath($OutputDirectory)) | Out-Null
     Copy-Item -LiteralPath $output -Destination (Join-Path $OutputDirectory 'DDOptimizer.dll') -Force
+    if($c3 -and ((Get-DDHash $c3.NativeFile) -cne $c3.Pins.NativeSHA256 -or (Get-DDHash $c3.AVProFile) -cne $c3.Pins.AVProSHA256)){throw 'c3-native-input-changed'}
+    if($c3){[IO.File]::Copy($pinSource,(Join-Path $OutputDirectory 'AvProLatencyPins.cs'),$false)}
     [ordered]@{
-        Version = '0.2.0'; SteamBuildId = $installation.BuildId; GameSHA256 = $installation.GameHash
+        Version = '0.2.0'; Candidate = '0.3.0-C3'; AVProStandardLatency = $c3.Pins; SteamBuildId = $installation.BuildId; GameSHA256 = $installation.GameHash
         BepInExSHA256 = $script:DDDependencies.BepInExHash; SdkVersion = $script:DDDependencies.SdkVersion
         SdkSHA512 = $script:DDDependencies.SdkHash; References = $referenceHashes; Sources = $sourceHashes
         PluginSHA256 = $buildHashes[0]; MatchingBuilds = $numberOfBuilds

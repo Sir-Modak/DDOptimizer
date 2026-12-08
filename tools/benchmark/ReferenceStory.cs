@@ -1157,6 +1157,40 @@ internal sealed partial class EditorScenario
             OwnsCampaign(storage) && Visible(first, viewport) && Generated(first), 65f)) yield return frame;
     }
 
+
+    private MethodInfo c3Disarm;
+    private void ArmC3Latency(SaveFileStorage storage,ReferenceAsset[] entries)
+    {
+        if(!File.Exists(Path.Combine(root,"c3-standard-latency")))return;
+        if(storage.IsSaveFileOpen||HashFile(CampaignPath)!="50EDB829929720E67F6016151EBFCDC47F995BC6B7BE0F94645C75161369B702")
+            throw new InvalidOperationException("c3-owned-reference");
+        var chosen=new[]{entries.Single(x=>x.Id=="background"),entries.Single(x=>x.Id=="weather")};
+        var stamp=chosen.Select(x=>{var f=new FileInfo(x.Path);return new{f.Length,f.LastWriteTimeUtc};}).ToArray();
+        if(chosen.Any(x=>HashFile(x.Path)!=x.SHA256))throw new InvalidOperationException("c3-asset-identity");
+        var optimizer=AppDomain.CurrentDomain.GetAssemblies().Single(x=>x.GetName().Name=="DDOptimizer");
+        var type=optimizer.GetType("AvProStandardLatency",true);
+        var arm=type.GetMethod("ArmQaScope",BindingFlags.Static|BindingFlags.NonPublic);
+        c3Disarm=type.GetMethod("Disarm",BindingFlags.Static|BindingFlags.NonPublic);
+        Func<object,string,int> eligible=(owner,path)=>{
+            if(!(owner is PropVideo prop)||!OwnsCampaign(storage)||!File.Exists(Path.Combine(root,"permit")))return 0;
+            for(int i=0;i<chosen.Length;i++){
+                var a=chosen[i];
+                if(!string.Equals(path,a.Path,StringComparison.OrdinalIgnoreCase)||!SameAsset(prop.MainAsset,a))continue;
+                var file=new FileInfo(path);
+                if(file.Exists&&file.Length==stamp[i].Length&&file.LastWriteTimeUtc==stamp[i].LastWriteTimeUtc&&HashFile(path)==a.SHA256)return i+1;
+            }
+            return 0;
+        };
+        if(arm==null||c3Disarm==null||!(bool)arm.Invoke(null,new object[]{eligible}))
+            throw new InvalidOperationException("c3-arm-rejected");
+        Write("c3-scope","two-fixed-h264-owned-copy");
+    }
+    private void DisarmC3Latency()
+    {
+        if(c3Disarm==null)return;
+        try{c3Disarm.Invoke(null,null);}finally{c3Disarm=null;}
+    }
+
     private IEnumerator RunReferenceBenchmark()
     {
         bool oldBackground = Application.runInBackground;
@@ -1172,6 +1206,7 @@ internal sealed partial class EditorScenario
             var storage = Find<SaveFileStorage>().Single();
             stage = "benchmark-open-copy";
             if (storage.IsSaveFileOpen || !File.Exists(CampaignPath)) throw new InvalidOperationException("benchmark-copy-not-owned");
+            ArmC3Latency(storage,entries);
             storage.OpenSaveFile(CampaignPath, null, null);
             if(videoProbe){
                 foreach(var frame in ObserveReferenceScene(storage,0,animated))yield return frame;
@@ -1361,7 +1396,7 @@ internal sealed partial class EditorScenario
             Step("steady-ready");
             while (true) yield return null;
         }
-        finally { ResidualEnd(); Application.runInBackground = oldBackground; }
+        finally { DisarmC3Latency(); ResidualEnd(); Application.runInBackground = oldBackground; }
     }
 
 
