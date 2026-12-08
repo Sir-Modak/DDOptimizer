@@ -909,11 +909,21 @@ jobs:
           [void][IO.Directory]::CreateDirectory($work)
           Copy-Item -LiteralPath $cecil -Destination $work
           $out=Join-Path $work 'RealBinding.dll'
-          $options=@('/nologo','/noconfig','/nostdlib+','/target:exe','/platform:x64','/langversion:latest','/optimize+','/debug-')+$refs+('/reference:'+(Join-Path $work 'Mono.Cecil.dll'))
-          $diag=@(& $dotnet $compiler @options ('/out:'+$out) ([IO.Path]::GetFullPath('tests/RealBinding.cs')) 2>&1)
+          $rsp=Join-Path $work 'RealBinding.rsp'
+          $rspLines=@('/nologo','/noconfig','/nostdlib+','/target:exe','/platform:x64','/langversion:latest','/optimize+','/debug-')
+          $rspLines+=@($refs|ForEach-Object{
+            $p=$_.Substring('/reference:'.Length)
+            '/reference:"'+$p+'"'
+          })
+          $rspLines+=('/reference:"'+(Join-Path $work 'Mono.Cecil.dll')+'"')
+          $rspLines+=('/out:"'+$out+'"')
+          $rspLines+=('"'+([IO.Path]::GetFullPath('tests/RealBinding.cs'))+'"')
+          [IO.File]::WriteAllLines($rsp,$rspLines,[Text.UTF8Encoding]::new($false))
+          $diag=@(& $dotnet $compiler ('@'+$rsp) 2>&1)
           if($LASTEXITCODE -ne 0 -or -not(Test-Path -LiteralPath $out -PathType Leaf)){
             $codes=@([regex]::Matches(($diag -join [Environment]::NewLine),'\bCS\d{4}\b')|ForEach-Object Value|Select-Object -Unique)
-            throw ('status-realbinding-compile-'+($codes -join ','))
+            if($codes.Count){throw ('status-realbinding-compile-'+($codes -join ','))}
+            throw 'status-realbinding-compile'
           }
           [IO.File]::WriteAllText((Join-Path $work 'RealBinding.runtimeconfig.json'),'{"runtimeOptions":{"tfm":"net8.0","framework":{"name":"Microsoft.NETCore.App","version":"8.0.0"}}}')
           $unityCore=Join-Path (Split-Path -Parent $installation.Assembly) 'UnityEngine.CoreModule.dll'
