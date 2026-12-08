@@ -28,7 +28,7 @@ concurrency:
 
 jobs:
   validate:
-    if: github.repository == 'Sir-Modak/DDOptimizer' && github.event_name == 'push' && github.ref == 'refs/heads/codex/ddoptimizer-0.2.0' && !contains(github.event.head_commit.message, '[p5.0]') && !contains(github.event.head_commit.message, '[gui-installer]') && !contains(github.event.head_commit.message, '[gui-diagnose]') && !contains(github.event.head_commit.message, '[gui-e2e]')
+    if: github.repository == 'Sir-Modak/DDOptimizer' && github.event_name == 'push' && github.ref == 'refs/heads/codex/ddoptimizer-0.2.0' && !contains(github.event.head_commit.message, '[p5.0]') && !contains(github.event.head_commit.message, '[gui-installer]') && !contains(github.event.head_commit.message, '[gui-diagnose]') && !contains(github.event.head_commit.message, '[gui-e2e]') && !contains(github.event.head_commit.message, '[gui-offline-e2e]')
     runs-on: [self-hosted, Windows, X64, ddoptimizer]
     timeout-minutes: 40
     steps:
@@ -606,4 +606,50 @@ jobs:
           $afterCfg=if(Test-Path -LiteralPath $cfg -PathType Leaf){Get-DDHash $cfg}else{'absent'}
           if($afterCfg -cne $beforeCfg -or (Get-DDLoaderState $root) -ne $beforeLoader -or (Test-Path -LiteralPath $journal) -or (Test-Path -LiteralPath $plugin)){throw 'gui-e2e-rollback-mismatch'}
           Write-Host ('GUI_E2E_ROLLBACK=PASS;CFGHASH='+$afterCfg)
+
+  gui_offline_e2e:
+    needs: gui_installer
+    if: github.repository == 'Sir-Modak/DDOptimizer' && github.event_name == 'push' && github.ref == 'refs/heads/codex/ddoptimizer-0.2.0' && contains(github.event.head_commit.message, '[gui-offline-e2e]') && needs.gui_installer.result == 'success'
+    runs-on: [self-hosted, Windows, X64, ddoptimizer]
+    timeout-minutes: 8
+    steps:
+      - name: Fetch exact installer artifact from this run
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $headers=@{
+            Authorization=('Bearer '+$env:GH_TOKEN)
+            Accept='application/vnd.github+json'
+            'X-GitHub-Api-Version'='2022-11-28'
+            'User-Agent'='DDOptimizer-Offline-E2E'
+          }
+          $list=Invoke-RestMethod -Headers $headers -Uri ('https://api.github.com/repos/Sir-Modak/DDOptimizer/actions/runs/'+$env:RUN_ID+'/artifacts')
+          $artifact=@($list.artifacts|Where-Object{$_.name -ceq 'DDOptimizer-0.2.0-GUI-Setup' -and -not $_.expired})
+          if($artifact.Count -ne 1){throw 'gui-offline-e2e-artifact'}
+          $root=Join-Path $env:RUNNER_TEMP ('ddoptimizer-offline-e2e-'+[guid]::NewGuid().ToString('N'))
+          [void][IO.Directory]::CreateDirectory($root)
+          $outer=Join-Path $root 'artifact.zip'
+          Invoke-WebRequest -UseBasicParsing -Headers $headers -Uri $artifact[0].archive_download_url -OutFile $outer -TimeoutSec 120
+          Expand-Archive -LiteralPath $outer -DestinationPath $root
+          $exe=Join-Path $root 'DDOptimizer-Setup.exe'
+          $bep=Join-Path $root 'BepInEx_win_x64_5.4.23.4.zip'
+          if(-not(Test-Path -LiteralPath $exe -PathType Leaf)){throw 'gui-offline-e2e-exe'}
+          if(-not(Test-Path -LiteralPath $bep -PathType Leaf) -or (Get-FileHash -LiteralPath $bep -Algorithm SHA256).Hash -cne 'F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7'){throw 'gui-offline-e2e-bepinex'}
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_OFFLINE_EXE='+$exe) -Encoding UTF8
+
+      - name: Run exact installer end-to-end with network disabled for child
+        shell: powershell
+        env:
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: ''
+        run: |
+          $ErrorActionPreference='Stop'
+          $p=Start-Process -FilePath $env:DD_OFFLINE_EXE -ArgumentList '/offline-e2e' -PassThru -Wait -WindowStyle Hidden
+          if($p.ExitCode -ne 0){throw ('gui-offline-e2e-exit-'+$p.ExitCode)}
+          Write-Host 'GUI_OFFLINE_E2E=PASS'
 
