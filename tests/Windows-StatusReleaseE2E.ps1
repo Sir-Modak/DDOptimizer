@@ -3,17 +3,21 @@ param(
     [Parameter(Mandatory=$true)][string]$SetupExe,
     [Parameter(Mandatory=$true)][string]$BepInExZip,
     [Parameter(Mandatory=$true)][string]$ExpectedRuntimeHash,
-    [Parameter(Mandatory=$true)][string]$PreviousRuntime
+    [Parameter(Mandatory=$true)][string]$PreviousRuntime,
+    [Parameter(Mandatory=$true)][string]$Legacy021Runtime
 )
 $ErrorActionPreference='Stop'
 $ExpectedRuntimeHash=$ExpectedRuntimeHash.ToUpperInvariant()
 $oldRuntimeHash='00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36'
+$legacy021RuntimeHash='7ACC140845D4C52BA750E5ADFAA8A1590445780D175A4086D29CE5219A75B811'
 $bepHash='F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7'
 $gameHash='A3416F140BE5EEF52E235E877E0D95219189B62C1CE3135D4461BD9D8900FE2A'
 if((Get-FileHash -LiteralPath $BepInExZip -Algorithm SHA256).Hash -cne $bepHash){throw 'status-local-e2e-bep-hash'}
 if(-not(Test-Path -LiteralPath $SetupExe -PathType Leaf)){throw 'status-local-e2e-setup-missing'}
 if(-not(Test-Path -LiteralPath $PreviousRuntime -PathType Leaf) -or
    (Get-FileHash -LiteralPath $PreviousRuntime -Algorithm SHA256).Hash -cne $oldRuntimeHash){throw 'status-local-e2e-accepted-0.2.0-artifact'}
+if(-not(Test-Path -LiteralPath $Legacy021Runtime -PathType Leaf) -or
+   (Get-FileHash -LiteralPath $Legacy021Runtime -Algorithm SHA256).Hash -cne $legacy021RuntimeHash){throw 'status-local-e2e-original-0.2.1-artifact'}
 
 . (Join-Path $PSScriptRoot '..\scripts\Deployment.ps1')
 $source=Find-DDInstallation ''
@@ -149,6 +153,38 @@ try{
     $recovery=@(Get-ChildItem -LiteralPath $upgrade.Root -Directory -Force -Filter 'DDOptimizer-0.2-upgrade-recovery-*' -ErrorAction SilentlyContinue)
     if($recovery.Count){throw 'status-local-e2e-upgrade-recovery-residual'}
     Write-Host 'STATUS_LOCAL_UPGRADE_E2E=PASS'
+    # 4. Upgrade the exact original 0.2.1 user predecessor that exposed the
+    # compatibility/status defects. Preserve its preset transaction and config.
+    $legacy=New-StatusFixture 'upgrade-021-predecessor' $false
+    $legacyOriginal=(Get-FileHash -LiteralPath $legacy.Config -Algorithm SHA256).Hash
+    . (Join-Path $PSScriptRoot '..\installer\payload\UserPreset.ps1')
+    $script:DDPresetPlugin=$legacy021RuntimeHash
+    $legacyWork=New-DDWorkDirectory
+    try{
+        $legacyLoader=Expand-DDLoader $legacyWork $BepInExZip
+        Invoke-DDInstall $legacy.Root $Legacy021Runtime $legacyLoader $legacy021RuntimeHash
+        [void](Invoke-DDPresetApply $legacy.Root (Join-Path $legacyLoader 'BepInEx\core') $legacy.Managed $false)
+    }finally{Remove-Item -LiteralPath $legacyWork -Recurse -Force}
+    $legacyPlugin=Join-Path $legacy.Root 'BepInEx\plugins\DDOptimizer.dll'
+    $legacyTxn=Join-Path $legacy.Root 'DDOptimizer-0.2-gui-preset\transaction.json'
+    if((Get-FileHash -LiteralPath $legacyPlugin -Algorithm SHA256).Hash -cne $legacy021RuntimeHash){throw 'status-local-e2e-legacy021-install'}
+    $legacyTxnData=Get-Content -LiteralPath $legacyTxn -Raw|ConvertFrom-Json
+    if([string]$legacyTxnData.PluginSHA256 -cne $legacy021RuntimeHash){throw 'status-local-e2e-legacy021-preset-pin'}
+    $legacyConfigured=(Get-FileHash -LiteralPath $legacy.Config -Algorithm SHA256).Hash
+
+    Invoke-StatusSetup $legacy '/install-only-e2e' 0 'UPGRADE_021_PREDECESSOR'
+    if((Get-FileHash -LiteralPath $legacyPlugin -Algorithm SHA256).Hash -cne $ExpectedRuntimeHash){throw 'status-local-e2e-legacy021-new-runtime'}
+    $legacyJournal=Get-Content -LiteralPath (Join-Path $legacy.Root 'DDOptimizer-0.2-install.json') -Raw|ConvertFrom-Json
+    if([string]$legacyJournal.PluginSHA256 -cne $ExpectedRuntimeHash){throw 'status-local-e2e-legacy021-new-journal'}
+    if((Get-FileHash -LiteralPath $legacy.Config -Algorithm SHA256).Hash -cne $legacyConfigured){throw 'status-local-e2e-legacy021-config-changed'}
+    $legacyTxnAfter=Get-Content -LiteralPath $legacyTxn -Raw|ConvertFrom-Json
+    if([string]$legacyTxnAfter.PluginSHA256 -cne $legacy021RuntimeHash){throw 'status-local-e2e-legacy021-transaction-changed'}
+
+    Invoke-StatusSetup $legacy '/uninstall-only-e2e' 0 'UPGRADE_021_REMOVE'
+    Assert-CleanProductRemoval $legacy $legacyOriginal
+    $legacyRecovery=@(Get-ChildItem -LiteralPath $legacy.Root -Directory -Force -Filter 'DDOptimizer-0.2-upgrade-recovery-*' -ErrorAction SilentlyContinue)
+    if($legacyRecovery.Count){throw 'status-local-e2e-legacy021-recovery-residual'}
+    Write-Host 'STATUS_LOCAL_UPGRADE_021_PREDECESSOR_E2E=PASS'
 } finally {
     Restore-Env
     foreach($root in $script:roots){
