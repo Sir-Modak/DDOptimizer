@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - 'codex/ddoptimizer-0.2.0'
+      - 'release/gui-installer-0.2.0'
     paths:
       - '*-DDOptimizer.cmd'
       - 'src/**'
@@ -14,6 +15,9 @@ on:
       - 'tools/benchmark/**'
       - 'tools/source-collector/research/**'
       - '.github/workflows/ddoptimizer-windows.yml'
+      - 'installer/**'
+      - 'build/DDOptimizer.dll'
+      - 'build/build.json'
 
 permissions:
   contents: read
@@ -261,3 +265,103 @@ jobs:
               Remove-QATree $item
             }
           }
+
+  gui_installer:
+    if: github.repository == 'Sir-Modak/DDOptimizer' && github.event_name == 'push' && github.ref == 'refs/heads/release/gui-installer-0.2.0'
+    runs-on: [self-hosted, Windows, X64, ddoptimizer]
+    timeout-minutes: 10
+    steps:
+      - name: Checkout GUI installer revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: \${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Verify frozen runtime and clean installer inputs
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64'){throw 'gui-installer-windows-x64'}
+          $runtime=(Get-FileHash -LiteralPath 'build/DDOptimizer.dll' -Algorithm SHA256).Hash
+          if($runtime -cne '00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36'){throw 'gui-installer-runtime-hash'}
+          $build=Get-Content -LiteralPath 'build/build.json' -Raw|ConvertFrom-Json
+          if($build.PluginSHA256 -cne $runtime -or $build.GameSHA256 -cne 'A3416F140BE5EEF52E235E877E0D95219189B62C1CE3135D4461BD9D8900FE2A' -or
+             [string]$build.SteamBuildId -cne '26266074' -or $build.BepInExSHA256 -cne 'F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7'){throw 'gui-installer-build-identity'}
+          $preset=Get-Content -LiteralPath 'installer/payload/UserPreset.ps1' -Raw
+          if($preset -cnotmatch [regex]::Escape("SessionMonitor=[ordered]@{Enabled='false'}") -or
+             $preset -notmatch [regex]::Escape($runtime)){throw 'gui-installer-preset'}
+          if((Get-Content -LiteralPath 'installer/payload/Test-PresetParser.ps1' -Raw) -notmatch [regex]::Escape('restart to change.", false')){throw 'gui-installer-parser-monitor'}
+
+      - name: Compile GUI installer
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $csc=Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+          if(-not(Test-Path -LiteralPath $csc -PathType Leaf)){throw 'gui-installer-csc-missing'}
+          $out=Join-Path $env:RUNNER_TEMP ('ddoptimizer-gui-'+[guid]::NewGuid().ToString('N'))
+          [void][IO.Directory]::CreateDirectory($out)
+          $exe=Join-Path $out 'DDOptimizer-Setup.exe'
+          $args=@(
+            '/nologo','/target:winexe','/platform:x64','/optimize+','/debug-','/warn:4',
+            ('/win32manifest:'+([IO.Path]::GetFullPath('installer/app.manifest'))),
+            '/reference:System.dll','/reference:System.Core.dll','/reference:System.Drawing.dll','/reference:System.Windows.Forms.dll',
+            '/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll',
+            ('/out:'+$exe),
+            ('/resource:'+([IO.Path]::GetFullPath('build/DDOptimizer.dll'))+',DDOptimizer.Payload.DDOptimizer.dll'),
+            ('/resource:'+([IO.Path]::GetFullPath('build/build.json'))+',DDOptimizer.Payload.build.json'),
+            ('/resource:'+([IO.Path]::GetFullPath('scripts/Common.ps1'))+',DDOptimizer.Payload.Common.ps1'),
+            ('/resource:'+([IO.Path]::GetFullPath('scripts/Dependencies.psd1'))+',DDOptimizer.Payload.Dependencies.psd1'),
+            ('/resource:'+([IO.Path]::GetFullPath('scripts/LoaderFiles.json'))+',DDOptimizer.Payload.LoaderFiles.json'),
+            ('/resource:'+([IO.Path]::GetFullPath('scripts/Deployment.ps1'))+',DDOptimizer.Payload.Deployment.ps1'),
+            ('/resource:'+([IO.Path]::GetFullPath('installer/payload/UserPreset.ps1'))+',DDOptimizer.Payload.UserPreset.ps1'),
+            ('/resource:'+([IO.Path]::GetFullPath('installer/payload/Test-PresetParser.ps1'))+',DDOptimizer.Payload.TestPresetParser.ps1'),
+            ('/resource:'+([IO.Path]::GetFullPath('scripts/Install-UserPreset.ps1'))+',DDOptimizer.Payload.InstallUserPreset.ps1'),
+            ('/resource:'+([IO.Path]::GetFullPath('scripts/Restore-UserPreset.ps1'))+',DDOptimizer.Payload.RestoreUserPreset.ps1'),
+            ('/resource:'+([IO.Path]::GetFullPath('scripts/Uninstall.ps1'))+',DDOptimizer.Payload.Uninstall.ps1'),
+            ([IO.Path]::GetFullPath('installer/DDOptimizerSetup.cs'))
+          )
+          $diag=@(& $csc @args 2>&1)
+          if($LASTEXITCODE -ne 0 -or -not(Test-Path -LiteralPath $exe -PathType Leaf)){
+            $diag|ForEach-Object{Write-Host $_}
+            throw 'gui-installer-compile'
+          }
+          $p=Start-Process -FilePath $exe -ArgumentList '/selftest' -PassThru -Wait -WindowStyle Hidden
+          if($p.ExitCode -ne 0){throw ('gui-installer-selftest-'+$p.ExitCode)}
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_GUI_OUT='+$out) -Encoding UTF8
+
+      - name: Package clean GUI installer
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $package=Join-Path $env:RUNNER_TEMP ('ddoptimizer-gui-package-'+[guid]::NewGuid().ToString('N'))
+          [void][IO.Directory]::CreateDirectory($package)
+          Copy-Item -LiteralPath (Join-Path $env:DD_GUI_OUT 'DDOptimizer-Setup.exe') -Destination $package
+          Copy-Item -LiteralPath 'installer/README.txt' -Destination (Join-Path $package 'README.txt')
+          $exeHash=(Get-FileHash -LiteralPath (Join-Path $package 'DDOptimizer-Setup.exe') -Algorithm SHA256).Hash
+          @(
+            ('DDOptimizer-Setup.exe SHA256 '+$exeHash),
+            'Embedded DDOptimizer.dll SHA256 00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36',
+            ('Source revision '+$env:GITHUB_SHA)
+          )|Set-Content -LiteralPath (Join-Path $package 'SHA256.txt') -Encoding ASCII
+          $zip=Join-Path $package 'DDOptimizer-0.2.0-GUI-Setup.zip'
+          Compress-Archive -LiteralPath (Join-Path $package 'DDOptimizer-Setup.exe'),(Join-Path $package 'README.txt'),(Join-Path $package 'SHA256.txt') -DestinationPath $zip -CompressionLevel Optimal
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $z=[IO.Compression.ZipFile]::OpenRead($zip)
+          try{
+            $names=@($z.Entries|ForEach-Object FullName|Sort-Object)
+            $expected=@('DDOptimizer-Setup.exe','README.txt','SHA256.txt')|Sort-Object
+            if(($names -join '|') -cne ($expected -join '|')){throw 'gui-installer-package-members'}
+          }finally{$z.Dispose()}
+          Write-Host ('GUI installer EXE SHA256 '+$exeHash)
+          Write-Host ('GUI installer ZIP SHA256 '+(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash)
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_GUI_PACKAGE='+$package) -Encoding UTF8
+
+      - name: Upload GUI installer artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: DDOptimizer-0.2.0-GUI-Setup
+          path: \${{ env.DD_GUI_PACKAGE }}
+          if-no-files-found: error
+          retention-days: 30
+
