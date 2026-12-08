@@ -26,7 +26,7 @@ namespace DDOptimizerSetup
         internal const string AppId = "1694430";
         internal const string BuildId = "26266074";
         internal const string GameHash = "A3416F140BE5EEF52E235E877E0D95219189B62C1CE3135D4461BD9D8900FE2A";
-        internal const string PluginHash = "D01F70CCF44D00D1CA3EB89C602226C2A6C6B8B581B832EE8188BF5F813F1C14";
+        internal const string PluginHash = "7ACC140845D4C52BA750E5ADFAA8A1590445780D175A4086D29CE5219A75B811";
         internal const string PreviousPluginHash = "00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36";
         internal const string BepInExName = "BepInEx_win_x64_5.4.23.4.zip";
         internal const string BepInExHash = "F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7";
@@ -774,7 +774,7 @@ namespace DDOptimizerSetup
             root.Controls.Add(log);
 
             Label footer = new Label();
-            footer.Text = "DDOptimizer 0.2.1: SHA256 D01F70CC…3F1C14. BepInEx встроен; сеть не используется. В игре всегда виден статус оптимизатора.";
+            footer.Text = "DDOptimizer 0.2.1: SHA256 7ACC1408…75B811. BepInEx встроен; сеть не используется. В игре всегда виден статус оптимизатора.";
             footer.AutoSize = true;
             footer.MaximumSize = new Size(720, 0);
             footer.Margin = new Padding(0, 10, 0, 0);
