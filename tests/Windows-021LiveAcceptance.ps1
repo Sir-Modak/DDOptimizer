@@ -20,6 +20,7 @@ $receipt=[ordered]@{
     ProbeSHA256=$null;ProbeInstalled=$false;ProbeRemoved=$false;ConfigUnchanged=$false
     Requested=$false;OwnedProcess=$false;Exited=$false;ExitCode=$null
     Features=$null;MenuBefore=$null;Editor=$null;PlayerOutput=$null;MenuReturn=$null
+    Baseline=$null
 }
 $installation=$null;$root=$null;$cfg=$null;$cfgHash=$null;$plugin=$null;$journal=$null
 $oldBackup=$null;$work=$null;$loader=$null;$probe=$null;$probeHash=$null;$probeInstalled=$false
@@ -159,7 +160,20 @@ try{
     $journal=Get-DDSafePath $root $script:DDJournal
     $cfg=Get-DDSafePath $root 'BepInEx/config/org.ddoptimizer.core.cfg'
     $record=Read-DDJournal $root
-    if($record.PluginSHA256 -cne $oldHash -or (Get-DDHash $plugin) -cne $oldHash -or (Get-DDLoaderState $root) -ne 'Pinned' -or (Test-DDOtherExtensions $root)){throw 'live-stable-baseline'}
+    $installedHash=Get-DDHash $plugin
+    $loaderState=Get-DDLoaderState $root
+    $otherExtensions=Test-DDOtherExtensions $root
+    $scenarioProbe=Get-DDSafePath $root 'BepInEx/plugins/DDScenario.dll'
+    $statusProbe=Get-DDSafePath $root 'BepInEx/plugins/DDStatusLiveProbe.dll'
+    $receipt.Baseline=[ordered]@{
+        JournalPluginSHA256=$record.PluginSHA256
+        InstalledPluginSHA256=$installedHash
+        LoaderState=$loaderState
+        OtherExtensions=$otherExtensions
+        DDScenarioSHA256=if(Test-Path -LiteralPath $scenarioProbe -PathType Leaf){Get-DDHash $scenarioProbe}else{'absent'}
+        DDStatusLiveProbeSHA256=if(Test-Path -LiteralPath $statusProbe -PathType Leaf){Get-DDHash $statusProbe}else{'absent'}
+    }
+    if($record.PluginSHA256 -cne $oldHash -or $installedHash -cne $oldHash -or $loaderState -ne 'Pinned' -or $otherExtensions){throw 'live-stable-baseline'}
     $stage=Get-DDSafePath $root $record.Stage
     if(-not(Test-Path -LiteralPath (Get-DDSafePath $root ($record.Stage+'/ready')) -PathType Leaf) -or @(Get-ChildItem -LiteralPath $stage -Force).Count -ne 1 -or (Test-Path -LiteralPath (Get-DDSafePath $root 'DDOptimizer-0.2.lock'))){throw 'live-install-recovery'}
     Assert-Preset $cfg
