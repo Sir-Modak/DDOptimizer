@@ -22,6 +22,7 @@ param(
     [string]$ReferenceSHA256,
     [string]$ReferenceWorkloadSHA256,
     [switch]$SameWorkloadConfirmed,
+    [switch]$CpuAttribution,
     [string]$OutputDirectory = (Join-Path $PSScriptRoot '../../artifacts/benchmark')
 )
 $ErrorActionPreference = 'Stop'
@@ -32,6 +33,12 @@ $automated = -not [string]::IsNullOrWhiteSpace($AutomationDirectory)
 $referenceRun = $automated -and $Scenario -eq 'reference-ab'
 $p4 = $referenceRun -and (Test-Path -LiteralPath (Join-Path $AutomationDirectory 'performance'))
 $catalogRun = $automated -and $Scenario -in @('catalog','reference-ab')
+if($CpuAttribution){
+    if(-not $p4 -or $Phase -ne 'B' -or -not(Test-Path -LiteralPath (Join-Path $AutomationDirectory 'cpu-profile'))){throw 'cpu-attribution-scope'}
+    . (Join-Path $PSScriptRoot 'CpuAttribution.ps1')
+    Initialize-DDCpuAttribution
+}
+$terminalWindow=if($CpuAttribution){'animated'}else{'recovery'}
 $sceneSamples = @{ static = [Collections.Generic.List[object]]::new(); animated = [Collections.Generic.List[object]]::new(); recovery = [Collections.Generic.List[object]]::new() }
 $scope = if ($catalogRun) { 'unknown' } else { 'synthetic-full' }
 $catalogCount = $catalogVideos = $catalogImages = $focus = $steadyFocus = $null
@@ -101,6 +108,15 @@ try {
     $log = Get-DDSafePath $root 'BepInEx/LogOutput.log'
     $p.Refresh()
     $lastCpu = $p.TotalProcessorTime.TotalSeconds
+    if($CpuAttribution){
+        # The existing sampler path/session/start checks are supplemented by
+        # exact owned token on this process before collecting thread data.
+        $token=(Split-Path -Leaf $AutomationDirectory).Substring('ddoptimizer-ab-'.Length)
+        if($token -cnotmatch '^[a-f0-9]{32}$'){throw 'cpu-sampler-token'}
+        $cmd=(Get-CimInstance Win32_Process -Filter ('ProcessId='+$editorPid) -OperationTimeoutSec 5 -ErrorAction Stop).CommandLine
+        if($cmd -notmatch ('(?:^|\s)-ddoptimizer-scenario\s+["]?'+$token+'(?:["\s]|$)') -or $cmd -match '(?i)-ddoptimizer-(?:control|trial|no-[a-z-]+)(?=[\s"]|$)'){throw 'cpu-sampler-ownership'}
+        $cpuPrior=[DDCpuAttribution]::Read($p)
+    }
     $fullBegin = [DateTime]::UtcNow
     $watch = [Diagnostics.Stopwatch]::StartNew()
     if ($ConfirmationFile -and -not $automated) { [IO.File]::WriteAllText(($ConfirmationFile + ".ready"), "") }
@@ -157,9 +173,21 @@ try {
                 GPUDedicatedMiB = $gpu.Dedicated; GPUSharedMiB = $gpu.Shared
                 GPUSource = $gpu.Source; GPUValid = $gpu.Valid; GPUReason = $gpu.Reason; GPUInstances = $gpu.Instances
             }
+            if($CpuAttribution){
+                $self=[Diagnostics.Process]::GetCurrentProcess()
+                try{
+                    $overheadStart=$self.TotalProcessorTime.Ticks
+                    $snapshot=[DDCpuAttribution]::Read($p)
+                    $detail=Get-DDCpuDelta $cpuPrior $snapshot
+                    $detail.GPU=Get-DDCpuEngineSample $editorPid
+                    $self.Refresh();$detail.ExtraSamplerTicks=[math]::Max(0,$self.TotalProcessorTime.Ticks-$overheadStart)
+                    $cpuPrior=$snapshot
+                    $sample|Add-Member -NotePropertyName CPUAttribution -NotePropertyValue $detail
+                }finally{$self.Dispose()}
+            }
             $full.Add($sample)
             if ($p4) {
-                [IO.File]::AppendAllText((Join-Path $OutputDirectory ('samples-' + $Phase + '.jsonl')), ($sample | ConvertTo-Json -Depth 4 -Compress) + [Environment]::NewLine)
+                [IO.File]::AppendAllText((Join-Path $OutputDirectory ('samples-' + $Phase + '.jsonl')), ($sample | ConvertTo-Json -Depth $(if($CpuAttribution){9}else{4}) -Compress) + [Environment]::NewLine)
             }
             $lastCpu = $cpu
             $previous = $now
@@ -238,9 +266,9 @@ try {
             }
 
             if ($p4) {
-                if ($confirmed -and $sceneSamples.recovery.Count -eq 12) {
-                    $begin = (Parse-DDUtc $sceneSamples.recovery[0].Utc).AddSeconds(-$sceneSamples.recovery[0].IntervalSeconds)
-                    foreach ($item in $sceneSamples.recovery) { $stable.Add($item) }
+                if ($confirmed -and $sceneSamples[$terminalWindow].Count -eq 12) {
+                    $begin = (Parse-DDUtc $sceneSamples[$terminalWindow][0].Utc).AddSeconds(-$sceneSamples[$terminalWindow][0].IntervalSeconds)
+                    foreach ($item in $sceneSamples[$terminalWindow]) { $stable.Add($item) }
                     $stability = 'stable'; break
                 }
                 if ($utc -ge $deadline) { break }
@@ -284,7 +312,7 @@ try {
             $issues.Add($detail)
         } else { $issues.Add('sampling-stage-' + $samplingStage) }
     }
-    $end = if ($p4 -and $sceneSamples.recovery.Count -eq 12) { Parse-DDUtc $sceneSamples.recovery[-1].Utc } else { $fullBegin.AddSeconds($previous) }
+    $end = if ($p4 -and $sceneSamples[$terminalWindow].Count -eq 12) { Parse-DDUtc $sceneSamples[$terminalWindow][-1].Utc } else { $fullBegin.AddSeconds($previous) }
     $samples = @($stable.ToArray())
     if (-not $begin) { $begin = $end }
     $markers = @()
@@ -353,6 +381,7 @@ try {
                 'static-transition-2','static-verified-2')
         }
         if ($p4) { $names += @('catalog-end','recovery-ready','recovery-end') }
+        if($CpuAttribution){$names=@($names|Where-Object {$_ -notmatch '^recovery-|^static-(transition|verified)-|^animated-(transition|verified)-2$'})}
         foreach ($name in $names) {
             $time = Read-DDTime $name
             if ($time) {
@@ -443,7 +472,7 @@ try {
         } else { $issues.Add('reference-window-focus-unknown') }
         }
         if ($ReferenceSHA256 -cnotmatch '^[A-F0-9]{64}$' -or $ReferenceWorkloadSHA256 -cnotmatch '^[A-F0-9]{64}$' -or
-            $sceneSamples.static.Count -ne 12 -or $sceneSamples.animated.Count -ne 12 -or ($p4 -and $sceneSamples.recovery.Count -ne 12) -or
+            $sceneSamples.static.Count -ne 12 -or $sceneSamples.animated.Count -ne 12 -or ($p4 -and -not $CpuAttribution -and $sceneSamples.recovery.Count -ne 12) -or
             @($names | Where-Object { -not $steps.Contains($_) }).Count) { $issues.Add('reference-window-incomplete') }
         if ($Phase -eq 'B' -and @($cycleEvidence | Where-Object { -not $_.Released -or -not $_.GeneratedOnReturn }).Count) {
             $issues.Add('reference-eviction-not-confirmed')
@@ -519,7 +548,7 @@ try {
     if ($referenceRun) { $notTested = @('manual-drag','reimport','scene-alpha-compositing','webp-compatibility') }
     if ($catalogRun -and $scope -ne 'catalog-scroll') { $notTested += @('catalog-scroll','thumbnail-eviction','thumbnail-regeneration') }
     $report = [ordered]@{
-        Schema = 3; PerformanceVersion = if ($p4) { 1 } else { 0 }; Phase = $Phase; Run = $Run; Scenario = $Scenario; Profile = $Profile; ImportComplete = (-not $catalogRun -and $null -ne $confirmed)
+        Schema = 3; CPUAttribution = [bool]$CpuAttribution; PerformanceVersion = if ($p4) { 1 } else { 0 }; Phase = $Phase; Run = $Run; Scenario = $Scenario; Profile = $Profile; ImportComplete = (-not $catalogRun -and $null -ne $confirmed)
         SteamBuildId = $installation.BuildId; GameSHA256 = $installation.GameHash; Loader = $loader; PluginSHA256 = $pluginHash
         EditorPid = $editorPid; ProcessStartUtc = $processStart.ToString('O'); BeginUtc = $begin.ToString('O'); EndUtc = $end.ToString('O')
         LogicalProcessors = [Environment]::ProcessorCount; VSync = $VSync; TargetFPS = $TargetFPS
@@ -559,7 +588,7 @@ try {
     }
     [IO.Directory]::CreateDirectory([IO.Path]::GetFullPath($OutputDirectory)) | Out-Null
     $filename = Join-Path $OutputDirectory ("$Scenario-$Profile-$Run-$Phase.json")
-    $data = [Text.Encoding]::UTF8.GetBytes(($report | ConvertTo-Json -Depth 6))
+    $data = [Text.Encoding]::UTF8.GetBytes(($report | ConvertTo-Json -Depth $(if($CpuAttribution){10}else{6})))
     $output = [IO.File]::Open($filename, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
     try { $output.Write($data, 0, $data.Length) } finally { $output.Dispose() }
     Write-Host ('Saved ' + [IO.Path]::GetFileName($filename))

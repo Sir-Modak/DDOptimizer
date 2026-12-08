@@ -504,12 +504,110 @@ internal sealed partial class EditorScenario
         foreach (var frame in ConfirmReference(storage, assets, false)) yield return frame;
     }
 
+
+    private bool CpuProfile => File.Exists(Path.Combine(root,"cpu-profile"));
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+    private sealed class CpuUnityWindow : IDisposable
+    {
+        private readonly EditorScenario owner;
+        private readonly string phase;
+        private readonly System.Collections.Generic.List<Unity.Profiling.ProfilerRecorder> recorders =
+            new System.Collections.Generic.List<Unity.Profiling.ProfilerRecorder>();
+        private readonly System.Collections.Generic.List<string> names=new System.Collections.Generic.List<string>();
+        private readonly double begin;
+        private bool done;
+        public CpuUnityWindow(EditorScenario owner,string phase)
+        {
+            this.owner=owner;this.phase=phase;
+            begin=Time.realtimeSinceStartupAsDouble;
+            var sw=System.Diagnostics.Stopwatch.StartNew();
+            var available=new System.Collections.Generic.List<Unity.Profiling.LowLevel.Unsafe.ProfilerRecorderHandle>();
+            var labels=new System.Collections.Generic.List<string>();
+            try{
+                Unity.Profiling.LowLevel.Unsafe.ProfilerRecorderHandle.GetAvailable(available);
+                // Only relevant built-in/managed markers; no new callbacks or
+                // patches. Inclusive durations are never added to OS CPU time.
+                foreach(var h in available){
+                    var d=Unity.Profiling.LowLevel.Unsafe.ProfilerRecorderHandle.GetDescription(h);
+                    string n=d.Name;
+                    if(n==null || !System.Text.RegularExpressions.Regex.IsMatch(n,@"^[A-Za-z0-9_.: +()-]{1,100}$"))continue;
+                    if(!System.Text.RegularExpressions.Regex.IsMatch(n,@"Video|AVPro|PropVideo|Texture.*(Upload|Copy|Update)|Blit|Canvas|Layout|CatalogTexturePatch|Main Thread|Render Thread",System.Text.RegularExpressions.RegexOptions.IgnoreCase))continue;
+                    string unit=d.UnitType.ToString();
+                    labels.Add(n+" | "+unit);
+                    if(recorders.Count>=8 || unit!="TimeNanoseconds" || names.Contains(n))continue;
+                    try{
+                        var r=new Unity.Profiling.ProfilerRecorder(h,32768,
+                            Unity.Profiling.ProfilerRecorderOptions.SumAllSamplesInFrame|Unity.Profiling.ProfilerRecorderOptions.StartImmediately);
+                        if(!r.Valid){r.Dispose();continue;}
+                        recorders.Add(r);names.Add(n);
+                    }catch{}
+                }
+                owner.Write("cpu-available-"+phase,string.Join("\n",labels.Take(150)));
+            }catch{owner.Write("cpu-available-"+phase,"unavailable");}
+            owner.Write("cpu-recorder-start-"+phase,FormattableString.Invariant($"{recorders.Count} {sw.Elapsed.TotalMilliseconds:F3}"));
+        }
+        public void Dispose()
+        {
+            if(done)return;done=true;
+            var sw=System.Diagnostics.Stopwatch.StartNew();
+            var rows=new System.Collections.Generic.List<string>();
+            for(int i=0;i<recorders.Count;i++){
+                var r=recorders[i];
+                try{
+                    r.Stop();var samples=r.ToArray();
+                    rows.Add(FormattableString.Invariant($"{names[i]} | {r.UnitType} | {samples.Length} | {samples.Sum(x=>(double)x.Count):F0} | {samples.Sum(x=>(double)x.Value):F0} | {(r.WrappedAround||samples.Length>=32768?1:0)}"));
+                }catch{rows.Add(names[i]+" | unavailable");}
+                finally{r.Dispose();}
+            }
+            owner.Write("cpu-markers-"+phase,string.Join("\n",rows));
+            owner.Write("cpu-recorder-end-"+phase,FormattableString.Invariant($"{Time.realtimeSinceStartupAsDouble-begin:F3} {sw.Elapsed.TotalMilliseconds:F3}"));
+        }
+    }
+    private static string CpuSafeValue(object value)
+    {
+        if(value==null)return "unavailable";
+        // Never stringify arbitrary objects or path-bearing properties.
+        if(!(value is Enum)&&!(value is bool)&&!(value is string)&&!(value is int)&&!(value is uint)&&!(value is long)&&!(value is float)&&!(value is double))return "unavailable";
+        string text=Convert.ToString(value,CultureInfo.InvariantCulture);
+        return System.Text.RegularExpressions.Regex.IsMatch(text??"",@"^[A-Za-z0-9_.+-]{1,80}$")?text:"unavailable";
+    }
+    private static object CpuMember(object o,string name)
+    {
+        if(o==null)return null;
+        try{
+            var prop=o.GetType().GetProperty(name,Members);
+            if(prop!=null&&prop.GetIndexParameters().Length==0)return prop.GetValue(o,null);
+            return RField(o.GetType(),name)?.GetValue(o);
+        }catch{return null;}
+    }
+    private void CpuVideoSnapshot(string phase)
+    {
+        var rows=new System.Collections.Generic.List<string>();
+        foreach(var p in SmokeProps("animated").Where(x=>x.MainAsset is LoadedVideoUrl)){
+            var player=RValue(p,"videoPlayer") as Component;
+            var vp=player as UnityEngine.Video.VideoPlayer;
+            if(vp!=null){
+                rows.Add(FormattableString.Invariant($"unity | {p.PropId} | {vp.isPlaying} | {vp.isPrepared} | {vp.width} | {vp.height} | {vp.frameRate:F3} | {vp.frame} | {vp.playbackSpeed:F3} | {vp.isLooping} | {vp.skipOnDrop} | {vp.renderMode}"));
+            }else if(player!=null&&player.GetType().FullName=="RenderHeads.Media.AVProVideo.MediaPlayer"){
+                var opt=CpuMember(player,"PlatformOptionsWindows")??CpuMember(player,"_optionsWindows")??CpuMember(player,"OptionsWindows");
+                var control=CpuMember(player,"Control");
+                var settings=new[]{"videoApi","VideoApi","useHardwareDecoding","UseHardwareDecoding","useTextureMips","UseTextureMips"}
+                    .Select(n=>n+"="+CpuSafeValue(CpuMember(opt,n)));
+                rows.Add("avpro | "+p.PropId+" | "+string.Join(" | ",settings)+" | control="+(control==null?"unavailable":CpuSafeValue(control.GetType().Name)));
+            }else rows.Add("unavailable | "+p.PropId);
+        }
+        Write("cpu-video-"+phase,string.Join("\n",rows));
+    }
+
     private IEnumerable MeasureReferenceWindow(string name)
     {
         if (p4Measure)
         {
             double settled = Time.realtimeSinceStartupAsDouble + 12.0;
             while (Time.realtimeSinceStartupAsDouble < settled) yield return null;
+            if(CpuProfile&&name=="animated")CpuVideoSnapshot("before");
+            using (var cpu=CpuProfile?new CpuUnityWindow(this,name):null)
             using (var watch = BeginP4Window(name))
             {
                 Step(name + "-ready");
@@ -517,6 +615,7 @@ internal sealed partial class EditorScenario
                 watch.Complete();
                 Step(name + "-end");
             }
+            if(CpuProfile&&name=="animated")CpuVideoSnapshot("after");
             yield break;
         }
         Step(name + "-ready");
@@ -922,6 +1021,8 @@ internal sealed partial class EditorScenario
             int catalogFocusEpoch = focusEpoch;
             bool catalogFocused = Application.isFocused;
             bool catalogNativeAgreement = NativeFocusAgrees();
+            if(CpuProfile)Write("cpu-main-tid",GetCurrentThreadId().ToString(CultureInfo.InvariantCulture));
+            using (var cpu=CpuProfile?new CpuUnityWindow(this,"catalog"):null)
             using (var catalogWatch = p4Measure ? BeginP4Window("catalog") : null)
             {
             Step("catalog-start");
@@ -1016,6 +1117,12 @@ internal sealed partial class EditorScenario
                 Step("animated-verified-" + i);
                 if (i == 1)
                     foreach (var frame in MeasureReferenceWindow("animated")) yield return frame;
+                if(CpuProfile){
+                    Write("smoke-manifest",File.ReadAllText(Path.Combine(root,"catalog-manifest")));
+                    Step("steady-ready");
+                    // No second transition or recovery benchmark on C1.
+                    while(true)yield return null;
+                }
                 foreach(var frame in ResidualSnapshot(storage,"animated-"+i,"animated"))yield return frame;
                 Step("static-transition-" + i);
                 foreach (var frame in ReturnReference(storage)) yield return frame;

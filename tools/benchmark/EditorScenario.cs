@@ -80,7 +80,7 @@ internal sealed partial class EditorScenario : BaseUnityPlugin
             return;
         }
         if (scenario == null) return;
-        if (p6Edit && !File.Exists(Path.Combine(root, "permit"))) { FinishScenario(); return; }
+        if ((p6Edit || CpuProfile) && !File.Exists(Path.Combine(root, "permit"))) { FinishScenario(); return; }
         try
         {
             p4Watch?.Tick();

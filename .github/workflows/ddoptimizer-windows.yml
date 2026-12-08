@@ -2,7 +2,7 @@ name: DDOptimizer Windows validation
 on:
   push:
     branches:
-      - 'codex/ddoptimizer-0.2.0'
+      - 'cpu/ddoptimizer-0.3.0'
     paths:
       - '*-DDOptimizer.cmd'
       - 'src/**'
@@ -24,136 +24,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  validate:
-    if: github.repository == 'Sir-Modak/DDOptimizer' && github.event_name == 'push' && github.ref == 'refs/heads/codex/ddoptimizer-0.2.0' && !contains(github.event.head_commit.message, '[p5.0]')
-    runs-on: [self-hosted, Windows, X64, ddoptimizer]
-    timeout-minutes: 40
-    steps:
-      - name: Confirm permitted branch and exact revision
-        env:
-          REQUESTED_SHA: ${{ github.sha }}
-          APPROVED_SHA: ${{ github.sha }}
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if ($env:REQUESTED_SHA -cnotmatch '^[a-f0-9]{40}$' -or $env:REQUESTED_SHA -cne $env:APPROVED_SHA -or
-              $env:GITHUB_REF -cne 'refs/heads/codex/ddoptimizer-0.2.0' -or $env:GITHUB_REPOSITORY -cne 'Sir-Modak/DDOptimizer') {
-            throw 'The requested commit is outside the dedicated QA branch.'
-          }
-          if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64' -or -not [Environment]::UserInteractive) {
-            throw 'Interactive Windows x64 runner required.'
-          }
-          $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
-          if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-            throw 'The QA runner must use a non-elevated session.'
-          }
-          $folder = 'ddqa-' + [guid]::NewGuid().ToString('N')
-          $checkout = Join-Path $env:GITHUB_WORKSPACE $folder
-          $report = Join-Path $env:RUNNER_TEMP $folder
-          $package = Join-Path $env:GITHUB_WORKSPACE ($folder + '-package')
-          if ((Test-Path -LiteralPath $checkout) -or (Test-Path -LiteralPath $report) -or (Test-Path -LiteralPath $package)) {
-            throw 'QA needs a new isolated checkout and report directory.'
-          }
-          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_QA_CHECKOUT=' + $folder) -Encoding UTF8
-      - name: Check out authorized revision into a new directory
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: ${{ github.sha }}
-          path: ${{ env.DD_QA_CHECKOUT }}
-          persist-credentials: false
-          set-safe-directory: false
-          clean: false
-          fetch-depth: 1
-      - name: Build candidate and check the changed hook and package
-        shell: powershell
-        env:
-          DD_OFFLINE_COMPARE: ${{ contains(github.event.head_commit.message, '[offline-compare]') }}
-          DD_REPLAY_TOKEN: ${{ contains(github.event.head_commit.message, '[offline-compare]') && github.token || '' }}
-          DD_QA_IMPORT_PROBE: ${{ contains(github.event.head_commit.message, '[import-probe]') }}
-          DD_QA_REFERENCE_SMOKE: ${{ contains(github.event.head_commit.message, '[reference-smoke]') }}
-          DD_QA_EXTERNAL_IMPORT_PACKAGE: ${{ contains(github.event.head_commit.message, '[external-import-package]') }}
-          DD_QA_P4: ${{ contains(github.event.head_commit.message, '[p4]') }}
-          DD_QA_RUNTIME_CHECK_ONLY: ${{ contains(github.event.head_commit.message, '[runtime-check]') }}
-          DD_QA_OPTIMIZED_DIAGNOSTIC: ${{ contains(github.event.head_commit.message, '[diagnostic-b]') }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $checkout = Join-Path $env:GITHUB_WORKSPACE $env:DD_QA_CHECKOUT
-          $head = git -C $checkout rev-parse HEAD 2>$null
-          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'QA checkout SHA mismatch.' }
-          $changes = @(git -C $checkout status --porcelain --untracked-files=all --ignored 2>$null)
-          if ($LASTEXITCODE -ne 0 -or $changes.Count) { throw 'QA checkout is not clean.' }
-          if ($env:DD_OFFLINE_COMPARE -eq 'true') {
-            & (Join-Path $checkout 'tests/Test.ps1') -BenchmarkOnly
-            & (Join-Path $checkout 'tests/Test-ReferenceReports.ps1') -OutputDirectory (Join-Path $env:GITHUB_WORKSPACE ($env:DD_QA_CHECKOUT + '-package'))
-            return
-          }
-          try {
-            & (Join-Path $checkout 'scripts/Windows-QA.ps1') -RunDirectory (Join-Path $env:RUNNER_TEMP $env:DD_QA_CHECKOUT) `
-              -PackageDirectory (Join-Path $env:GITHUB_WORKSPACE ($env:DD_QA_CHECKOUT + '-package'))
-          } catch {
-            $reason = $_.Exception.Message
-            if ($reason -cmatch '^qa-[A-Za-z-]+(?: CS[0-9]{4}(?:, CS[0-9]{4})*)?$') { throw $reason }
-            throw 'Windows QA aborted.'
-          }
-      - name: Publish offline comparison evidence
-        if: contains(github.event.head_commit.message, '[offline-compare]')
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: DDOptimizer-offline-comparison
-          path: ${{ env.DD_QA_CHECKOUT }}-package/offline-comparison.json
-          if-no-files-found: error
-          retention-days: 30
-      - name: Publish the verified test ZIP
-        if: "!contains(github.event.head_commit.message, '[offline-compare]')"
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: ${{ contains(github.event.head_commit.message, '[external-import-package]') && 'DDOptimizer-external-import-package' || contains(github.event.head_commit.message, '[runtime-check]') && 'DDOptimizer-runtime-check' || 'DDOptimizer-0.2.0-test-win-x64' }}
-          path: ${{ env.DD_QA_CHECKOUT }}-package
-          if-no-files-found: error
-          retention-days: 30
-      - name: Preserve failed trial evidence
-        if: failure() && env.DD_QA_CHECKOUT != '' && !contains(github.event.head_commit.message, '[offline-compare]')
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: DDOptimizer-failed-trial
-          path: ${{ env.DD_QA_CHECKOUT }}-package/windows-trial-results.zip
-          if-no-files-found: ignore
-          retention-days: 30
-      - name: Remove only this job's isolated files
-        if: always() && env.DD_QA_CHECKOUT != ''
-        shell: powershell
-        run: |
-          $name = $env:DD_QA_CHECKOUT
-          if ($name -cnotmatch '^ddqa-[a-f0-9]{32}$') { throw 'Unexpected QA directory name.' }
-          function Remove-QATree([IO.DirectoryInfo]$directory) {
-            if ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected link in QA directory.' }
-            foreach ($item in $directory.EnumerateFileSystemInfos()) {
-              if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected link in QA directory.' }
-              if ($item -is [IO.DirectoryInfo]) { Remove-QATree $item }
-              else {
-                if ($item.IsReadOnly) { $item.IsReadOnly = $false }
-                $item.Delete()
-              }
-            }
-            $directory.Delete()
-          }
-          $targets = @(
-            (Join-Path $env:GITHUB_WORKSPACE $name),
-            (Join-Path $env:RUNNER_TEMP $name),
-            (Join-Path $env:GITHUB_WORKSPACE ($name + '-package'))
-          )
-          foreach ($target in $targets) {
-            $item = Get-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
-            if ($item -and $item.PSIsContainer -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-              Remove-QATree $item
-            }
-          }
-
-  p5:
+  c1:
     permissions:
       contents: read
       actions: read
-    if: github.repository == 'Sir-Modak/DDOptimizer' && github.event_name == 'push' && github.ref == 'refs/heads/codex/ddoptimizer-0.2.0' && contains(github.event.head_commit.message, '[p5.0]')
+    if: github.repository == 'Sir-Modak/DDOptimizer' && github.event_name == 'push' && github.ref == 'refs/heads/cpu/ddoptimizer-0.3.0' && (contains(github.event.head_commit.message, '[c1-prepare]') || contains(github.event.head_commit.message, '[c1-profile-authorized]'))
     runs-on: [self-hosted, Windows, X64, ddoptimizer]
     timeout-minutes: 15
     steps:
@@ -165,7 +40,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:REQUESTED_SHA -cnotmatch '^[a-f0-9]{40}$' -or $env:REQUESTED_SHA -cne $env:APPROVED_SHA -or
-              $env:GITHUB_REF -cne 'refs/heads/codex/ddoptimizer-0.2.0' -or $env:GITHUB_REPOSITORY -cne 'Sir-Modak/DDOptimizer') {
+              $env:GITHUB_REF -cne 'refs/heads/cpu/ddoptimizer-0.3.0' -or $env:GITHUB_REPOSITORY -cne 'Sir-Modak/DDOptimizer') {
             throw 'The requested commit is outside the dedicated QA branch.'
           }
           if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64' -or -not [Environment]::UserInteractive) {
@@ -193,7 +68,7 @@ jobs:
           clean: false
           fetch-depth: 1
 
-      - name: Reuse archived baseline and validate ordinary preset
+      - name: C1 prepare or authorized profile only
         shell: powershell
         env:
           DD_P5_TOKEN: ${{ github.token }}
@@ -208,27 +83,14 @@ jobs:
           $changes = @(git -C $checkout status --porcelain --untracked-files=all --ignored 2>$null)
           if ($LASTEXITCODE -ne 0 -or $changes.Count) { throw 'P5 checkout is not clean.' }
           try {
-            $testScript=if($env:DD_P5_MONITOR -eq 'true'){'tests/Windows-Monitor.ps1'}else{'tests/Windows-P5.ps1'}
-            if ($env:DD_P5_MONITOR -eq 'true' -and '${{ contains(github.event.head_commit.message, '[monitor-retry]') }}' -eq 'true') { $testScript='tests/Windows-MonitorRetry.ps1' }
-            if ('${{ contains(github.event.head_commit.message, '[monitor-observe]') }}' -eq 'true') { $testScript='tests/Windows-MonitorObserve.ps1' }
-            if ('${{ contains(github.event.head_commit.message, '[monitor-upgrade]') }}' -eq 'true') { $testScript='tests/Windows-MonitorUpgrade.ps1' }
-            if ('${{ contains(github.event.head_commit.message, '[p6-recovery]') }}' -eq 'true') { $testScript='tests/Windows-P6Recovery.ps1' }
-            if ('${{ contains(github.event.head_commit.message, '[p6-startup-authorized]') }}' -eq 'true') { $testScript='tests/Windows-P6Startup.ps1' }
-            if ('${{ contains(github.event.head_commit.message, '[p6-memory-fix]') }}' -eq 'true') { $testScript='tests/Windows-P6MemoryFix.ps1' }
-            if ('${{ contains(github.event.head_commit.message, '[p6-close-prepare]') }}' -eq 'true') { $testScript='tests/Windows-P6ClosePrepare.ps1' }
-            if ('${{ contains(github.event.head_commit.message, '[p6-reference-authorized]') }}' -eq 'true') { $testScript='tests/Windows-P6Reference.ps1' }
-            if ('${{ contains(github.event.head_commit.message, '[p6-edit-authorized]') }}' -eq 'true') { $testScript='tests/Windows-P6Edit.ps1' }
-            if ('${{ contains(github.event.head_commit.message, '[p6-binding-native]') }}' -eq 'true') { $testScript='tests/Windows-P6EditBinding.ps1' }
-            if ('${{ contains(github.event.head_commit.message, '[p6-binding-compare]') }}' -eq 'true') { $testScript='tests/Windows-P6EditBindingCompare.ps1' }
-            if ('${{ contains(github.event.head_commit.message, '[p6-binding-cold]') }}' -eq 'true') { $testScript='tests/Windows-P6EditBindingCold.ps1' }
-            if ('${{ contains(github.event.head_commit.message, '[p7-package]') }}' -eq 'true') { $testScript='scripts/Package-P7.ps1' }
+            $testScript=if ('${{ contains(github.event.head_commit.message, '[c1-profile-authorized]') }}' -eq 'true') {'tests/Windows-C1Profile.ps1'} else {'tests/Windows-C1Prepare.ps1'}
             & (Join-Path $checkout $testScript) -RunDirectory (Join-Path $env:RUNNER_TEMP $env:DD_QA_CHECKOUT) -PackageDirectory (Join-Path $env:GITHUB_WORKSPACE ($env:DD_QA_CHECKOUT + '-package'))
-          } catch { throw 'P5 validation failed; see receipt.' }
-      - name: Publish P5 user candidate and separate evidence
+          } catch { throw 'C1 failed; see receipt.' }
+      - name: Publish C1 aggregate evidence
         if: always() && env.DD_QA_CHECKOUT != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ${{ contains(github.event.head_commit.message, '[p7-package]') && 'DDOptimizer-0.2.0-release-candidate' || contains(github.event.head_commit.message, '[p5.m]') && 'DDOptimizer-P5.M-monitor-candidate' || contains(github.event.head_commit.message, '[p5.1]') && 'DDOptimizer-P5.1-residual-evidence' || 'DDOptimizer-P5.0-user-candidate' }}
+          name: ${{ contains(github.event.head_commit.message, '[c1-profile-authorized]') && 'DDOptimizer-C1-profile' || 'DDOptimizer-C1-preparation' }}
           path: ${{ env.DD_QA_CHECKOUT }}-package
           if-no-files-found: warn
           retention-days: 30

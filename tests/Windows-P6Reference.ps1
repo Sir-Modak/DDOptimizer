@@ -1,8 +1,9 @@
 [CmdletBinding()]
-param([string]$RunDirectory,[string]$PackageDirectory,[switch]$Edit,[switch]$BindingProbe,[switch]$Control,[switch]$ColdOnly,[string]$PreparedAdapter)
+param([string]$RunDirectory,[string]$PackageDirectory,[switch]$Edit,[switch]$BindingProbe,[switch]$Control,[switch]$ColdOnly,[string]$PreparedAdapter,[switch]$CpuProfile,[string]$PreparedAdapterSHA256)
 if($Control -and -not $BindingProbe){throw 'reference-control-scope'}
 if($ColdOnly -and (-not $BindingProbe -or $Control)){throw 'reference-cold-scope'}
 if($BindingProbe){$Edit=$true}
+if($CpuProfile -and ($Edit -or $BindingProbe -or $Control -or -not $PreparedAdapter -or $PreparedAdapterSHA256 -cnotmatch '^[A-F0-9]{64}$')){throw 'reference-cpu-scope'}
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '../scripts/Deployment.ps1')
 . (Join-Path $PSScriptRoot '../tools/benchmark/ReferencePlan.ps1')
@@ -19,6 +20,7 @@ $r=[ordered]@{Schema=1;Status='blocked';Stage='preflight';Requested=$false;Runti
 $arm=$null;$adapter=$null;$job=$null;$observation=$null;$launch=$null;$ownedPid=0;$adapterInstalled=$false;$root=$null;$dataRoot=$null;$idle=$null;$request=[ordered]@{Status='not-requested';Returned=$false}
 if($Edit){$r.Scope='owned-reference-edit';$r.ExternalImport='not-tested-shared-write-set';$r.RegisteredDrag='not-tested';$r.Transform='not-tested'}
 if($BindingProbe){$r.Scope='preserved-archive-binding';$r.Control=[bool]$Control;$r.ColdOnly=[bool]$ColdOnly;$r.RegisteredDrag='previously-accepted';$r.Transform='previously-accepted'}
+if($CpuProfile){$r.Scope='C1-cpu-attribution';$r.Ablation='not-run';$r.Profile='unchanged-ordinary-0.2.0'}
 $cleanupSafe=$false;$scopeHealthy=$false;$cfgHash=$null;$sourceStory=$null
 function Assert-ReferenceRecoveryClear {
     Assert-DDDirectoryTree $dataRoot
@@ -126,7 +128,7 @@ try{
     # one-line fix; the installed runtime is never built or replaced.
     $env:DD_P5_TOKEN=$null
     if($PreparedAdapter){
-        if(-not $BindingProbe){throw 'reference-prepared-adapter-scope'}
+        if(-not $BindingProbe -and -not $CpuProfile){throw 'reference-prepared-adapter-scope'}
         $sourceAdapter=$PreparedAdapter
     }else{
         $sourceAdapter=Join-Path $RunDirectory 'DDScenario.dll'
@@ -134,6 +136,7 @@ try{
     }
     $adapterHash=Get-DDHash $sourceAdapter
     if($adapterHash -cnotmatch '^[A-F0-9]{64}$'){throw 'reference-adapter-hash'}
+    if($CpuProfile -and $adapterHash -cne $PreparedAdapterSHA256){throw 'reference-cpu-adapter-pin'}
     $r.AdapterSHA256=$adapterHash;$r.AdapterRebuilt=(-not $PreparedAdapter)
     $session=(Get-Process -Id $PID).SessionId
     $clients=@(Get-Process -Name steam -ErrorAction SilentlyContinue|Where-Object SessionId -eq $session)
@@ -168,6 +171,7 @@ try{
     [IO.File]::WriteAllText((Join-Path $arm 'manifest-key'),[guid]::NewGuid().ToString('N')+[guid]::NewGuid().ToString('N'))
     [IO.File]::WriteAllText((Join-Path $arm 'permit'),$(if($BindingProbe){'p6-edit-probe'}elseif($Edit){'p6-edit'}else{'reference-benchmark'}))
     if($ColdOnly){[IO.File]::Open((Join-Path $arm 'probe-cold-only'),[IO.FileMode]::CreateNew).Dispose()}
+    if($CpuProfile){[IO.File]::Open((Join-Path $arm 'cpu-profile'),[IO.FileMode]::CreateNew).Dispose()}
     # No benchmark or repeated scene workload in edit mode.
     if(-not $Edit){foreach($name in @('user-preset','smoke','performance')){[IO.File]::Open((Join-Path $arm $name),[IO.FileMode]::CreateNew).Dispose()}}
     $adapter=Get-DDSafePath $root 'BepInEx/plugins/DDScenario.dll'
@@ -186,6 +190,7 @@ try{
     if(-not $Edit){
     $r.Stage='arm-existing-sampler'
     $params=@{GameRoot=$root;Run=1;Scenario='reference-ab';Profile='Thumbnail';VSync=1;TargetFPS=-1;OutputDirectory=$PackageDirectory;AutomationDirectory=$arm;ScenarioHash=$adapterHash;SameWorkloadConfirmed=$true;ReferenceSHA256=$storyHash;ReferenceWorkloadSHA256=$workloadHash}
+    if($CpuProfile){$params.CpuAttribution=$true}
     $job=Start-Job -ArgumentList (Join-Path $repo 'tools/benchmark/Benchmark.ps1'),$params -ScriptBlock {
         param($benchmark,$options)
         try{& $benchmark @options -Phase B}
@@ -277,7 +282,7 @@ try{
     }else{$r.Issues+=@('benchmark-report-missing')}
     foreach($n in 1..2){if($r.Signals['cycle-'+$n] -cne '1 1 1'){$r.Issues+=@('catalog-cycle-'+$n)}}
     if($r.Signals['catalog-viewport'] -cnotmatch '^[A-F0-9]{64} 3$' -or $r.Signals['catalog-scope'] -cne 'catalog-scroll' -or $r.Signals['catalog-manifest'] -cne $r.Signals['smoke-manifest']){$r.Issues+=@('catalog-manifest')}
-    foreach($n in @('catalog','static','animated','recovery')){
+    foreach($n in $(if($CpuProfile){@('catalog','static','animated')}else{@('catalog','static','animated','recovery')})){
         $view=$r.Signals['smoke-view-'+$n]
         $counts=if($n -eq 'animated'){'11 8'}else{'3 0'}
         if($view -cnotmatch ('^1 [A-F0-9]{64} '+$counts+' [1-9]\d* [1-9]\d* [1-9]\d* [0-4] -?\d+$')){$r.Issues+=@('view-'+$n)}
@@ -285,8 +290,13 @@ try{
         # Focus can change. Rendering, playback and stable view must be observed.
         if($w -cnotmatch '^[01] [01] [01] 1 1 1 \d+(?:\.\d+)? \d+ \d+(?:\.\d+)? \d+ \d+ \d+$'){$r.Issues+=@('camera-'+$n)}
     }
-    foreach($name in @('animated-verified-1','animated-verified-2','static-verified-1','static-verified-2')){if(-not $r.Signals.Contains($name)){$r.Issues+=@('missing-'+$name)}}
-    if(@($r.ReferenceEvidence|Where-Object {$_ -ceq 'reopen-background=verified-videos-8-assets-11'}).Count -ne 2 -or @($r.ReferenceEvidence|Where-Object {$_ -ceq 'reopen-static-background=verified-videos-0-assets-3'}).Count -ne 3){$r.Issues+=@('reference-bindings-incomplete')}
+    if($CpuProfile){
+        if(-not $r.Signals.Contains('animated-verified-1') -or @($r.ReferenceEvidence|Where-Object {$_ -ceq 'reopen-background=verified-videos-8-assets-11'}).Count -ne 1 -or @($r.ReferenceEvidence|Where-Object {$_ -ceq 'reopen-static-background=verified-videos-0-assets-3'}).Count -ne 1){$r.Issues+=@('reference-cpu-bindings-incomplete')}
+        if($b -and (-not $b.CPUAttribution -or $b.StaticSamples.Count -ne 12 -or $b.AnimatedSamples.Count -ne 12)){$r.Issues+=@('reference-cpu-samples-incomplete')}
+    }else{
+        foreach($name in @('animated-verified-1','animated-verified-2','static-verified-1','static-verified-2')){if(-not $r.Signals.Contains($name)){$r.Issues+=@('missing-'+$name)}}
+        if(@($r.ReferenceEvidence|Where-Object {$_ -ceq 'reopen-background=verified-videos-8-assets-11'}).Count -ne 2 -or @($r.ReferenceEvidence|Where-Object {$_ -ceq 'reopen-static-background=verified-videos-0-assets-3'}).Count -ne 3){$r.Issues+=@('reference-bindings-incomplete')}
+    }
     }
     $r.Status='observed'
 }catch{
@@ -301,6 +311,21 @@ try{
         Remove-Job $job -Force -ErrorAction SilentlyContinue
     }
     if($arm -and (Test-Path -LiteralPath $arm -PathType Container)){try{Read-ReferenceSignals}catch{}}
+    if($CpuProfile -and $arm){
+        # Only bounded, fixed-format adapter aggregates; no raw Unity log.
+        $r.CpuSignals=[ordered]@{}
+        $names=@('cpu-main-tid','cpu-video-before','cpu-video-after')
+        foreach($phase in @('catalog','static','animated')){foreach($kind in @('available','markers','recorder-start','recorder-end')){$names+=@('cpu-'+$kind+'-'+$phase)}}
+        foreach($name in $names){
+            try{
+                $f=Get-Item -LiteralPath (Join-Path $arm $name) -Force -ErrorAction Stop
+                if(-not $f.PSIsContainer -and $f.Length -le 32768 -and -not($f.Attributes -band [IO.FileAttributes]::ReparsePoint)){
+                    $v=[IO.File]::ReadAllText($f.FullName)
+                    if($v -cmatch '^[A-Za-z0-9_.:|+()= \r\n-]{0,32768}$'){$r.CpuSignals[$name]=$v}
+                }
+            }catch{}
+        }
+    }
     if($observation -and $launch){
         try{
             Update-DDLaunchObservation $observation $arm $token $launch $installation $session
@@ -358,15 +383,15 @@ try{
     if($arm){
         # Revoke the edit permit if exit/ownership is unconfirmed; never delete a
         # loaded adapter or native recovery directory. Keep owned scratch on failure.
-        if($Edit -and -not $cleanupSafe){
+        if(($Edit -or $CpuProfile) -and -not $cleanupSafe){
             try{
                 $permit=Join-Path $arm 'permit'
                 $pi=Get-Item -LiteralPath $permit -Force -ErrorAction Stop
-                if(-not $pi.PSIsContainer -and -not($pi.Attributes -band [IO.FileAttributes]::ReparsePoint) -and [IO.File]::ReadAllText($permit) -cin @('p6-edit','p6-edit-probe')){[IO.File]::Delete($permit);$r.PermitRevoked=$true}
+                if(-not $pi.PSIsContainer -and -not($pi.Attributes -band [IO.FileAttributes]::ReparsePoint) -and [IO.File]::ReadAllText($permit) -cin @('p6-edit','p6-edit-probe','reference-benchmark')){[IO.File]::Delete($permit);$r.PermitRevoked=$true}
             }catch{}
         }
         $r.CleanupDeferred=$true
-        if($cleanupSafe -and ($scopeHealthy -or -not $r.Requested) -and $r.AdapterRemoved){
+        if($cleanupSafe -and ($scopeHealthy -or -not $r.Requested) -and $r.AdapterRemoved -and (-not $CpuProfile -or -not $r.Requested -or -not $r.Issues.Count)){
             try{
                 if($Edit -and -not $BindingProbe -and $r.Requested -and $r.NewSaveReopen -ne 'passed'){
                     $keep=Join-Path $arm 'saved-edit.ddstory'
@@ -391,6 +416,6 @@ try{
     if($r.Status -eq 'observed' -and -not $r.Issues.Count){$r.Status=$passed}elseif($r.Requested){$r.Status=if($Edit){'edit-workload-incomplete'}else{'reference-workload-incomplete'}}
     $r|ConvertTo-Json -Depth 14|Set-Content -LiteralPath (Join-Path $PackageDirectory $(if($BindingProbe){if($Control){'binding-control.json'}else{'binding-optimized.json'}}elseif($Edit){'edit-receipt.json'}else{'reference-receipt.json'})) -Encoding UTF8
     # Existing read-only, bounded, sanitized JSONL collection; no raw Unity log.
-    if(-not $BindingProbe){& (Join-Path $PSScriptRoot 'Windows-MonitorObserve.ps1') -RunDirectory $RunDirectory -PackageDirectory $PackageDirectory}
+    if(-not $BindingProbe -and -not $CpuProfile){& (Join-Path $PSScriptRoot 'Windows-MonitorObserve.ps1') -RunDirectory $RunDirectory -PackageDirectory $PackageDirectory}
 }
 if($r.Status -cne $passed){throw 'reference-workload-incomplete'}
