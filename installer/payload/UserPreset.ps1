@@ -136,8 +136,7 @@ function Assert-DDPresetClosed([string]$Root) {
             $actual=[IO.Path]::GetFullPath($Root).TrimEnd([char]92)
             $expected=[IO.Path]::GetFullPath($qaRoot).TrimEnd([char]92)
             $prefix='C:\DDO-E2E-'
-            $suffix='\steamapps\common\Dynamic Dungeons Editor'
-            if ($actual -ceq $expected -and $actual.StartsWith($prefix,[StringComparison]::Ordinal) -and $actual.EndsWith($suffix,[StringComparison]::Ordinal)) { return }
+            if ($actual -ceq $expected -and $actual.StartsWith($prefix,[StringComparison]::Ordinal)) { return }
         } catch { }
     }
     throw 'preset-editor-active'
