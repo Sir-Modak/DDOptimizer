@@ -12,7 +12,7 @@ $installation=Find-DDInstallation $GameRoot
 Assert-DDPresetClosed $installation.Root
 $build=Get-Content -LiteralPath (Join-Path $BuildDirectory 'build.json') -Raw|ConvertFrom-Json
 $plugin=Join-Path $BuildDirectory 'DDOptimizer.dll'
-if ($build.PluginSHA256 -cne $script:DDPresetPlugin -or (Get-DDHash $plugin) -cne $script:DDPresetPlugin -or $build.GameSHA256 -cne $installation.GameHash -or ($installation.BuildId -and $build.SteamBuildId -ne $installation.BuildId) -or $build.BepInExSHA256 -cne $script:DDDependencies.BepInExHash) { throw 'preset-build-identity' }
+if ($build.PluginSHA256 -cne $script:DDPresetPlugin -or (Get-DDHash $plugin) -cne $script:DDPresetPlugin -or $build.BepInExSHA256 -cne $script:DDDependencies.BepInExHash) { throw 'preset-build-identity' }
 $path=Get-DDSafePath $installation.Root $script:DDPresetRelative
 $observed=Read-DDPresetBytes $path
 if ($Choice -eq 'Ask') {
@@ -40,7 +40,7 @@ try {
         if ($existing) {
             $record=Read-DDJournal $installation.Root
             $installed=Get-DDSafePath $installation.Root $script:DDPlugin
-            if ($record.PluginSHA256 -cne $script:DDPresetPlugin -or -not (Test-Path -LiteralPath $installed -PathType Leaf) -or (Get-DDHash $installed) -cne $script:DDPresetPlugin -or (Get-DDLoaderState $installation.Root) -ne 'Pinned' -or (Test-DDOtherExtensions $installation.Root)) { throw 'preset-install-existing-conflict' }
+            if ($record.PluginSHA256 -cne $script:DDPresetPlugin -or -not (Test-Path -LiteralPath $installed -PathType Leaf) -or (Get-DDHash $installed) -cne $script:DDPresetPlugin -or (Get-DDLoaderState $installation.Root) -ne 'Pinned') { throw 'preset-install-existing-conflict' }
         }
         if ($Choice -eq 'Apply') {
             $existingPreset=Get-DDPresetRecord $installation.Root
@@ -52,7 +52,7 @@ try {
             if (-not $existing) { Invoke-DDInstall $installation.Root $plugin $loader $script:DDPresetPlugin }
             if ($Choice -eq 'Apply') {
                 $txn=Invoke-DDPresetApply $installation.Root (Join-Path $loader 'BepInEx/core') (Join-Path $installation.Root $script:DDManaged) $false
-                Write-Host 'User preset applied. Previous config backup retained. Run editor normally from Steam.'
+                Write-Host 'User preset applied. Previous config backup retained. Run Dynamic Dungeons Editor normally.'
             } else { Write-Host 'Installed with original configuration unchanged; five optimizations are not guaranteed active.' }
         } catch {
             if (-not $existing) {
