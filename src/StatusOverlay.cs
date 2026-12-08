@@ -1,5 +1,6 @@
 using System;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using UnityEngine;
 
 internal enum OptimizerUserState
@@ -14,6 +15,7 @@ internal enum OptimizerUserState
 internal sealed class StatusOverlay
 {
     private bool enabled;
+    private bool fallbackShown;
     private string text;
     private OptimizerUserState state;
     private bool reflectionReady;
@@ -33,6 +35,13 @@ internal sealed class StatusOverlay
     {
         state = value;
         text = String.IsNullOrEmpty(detail) ? title : title + "\n" + detail;
+        if (enabled && !reflectionReady && !fallbackShown &&
+            (value == OptimizerUserState.Unsupported || value == OptimizerUserState.Error))
+        {
+            fallbackShown = true;
+            try { MessageBox(IntPtr.Zero, text, "DDOptimizer", 0x00000030u); }
+            catch { }
+        }
     }
 
     internal void Disable()
@@ -101,6 +110,9 @@ internal sealed class StatusOverlay
         }
         catch { return false; }
     }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = false)]
+    private static extern int MessageBox(IntPtr hWnd, string text, string caption, uint type);
 
     private static Color Background(OptimizerUserState value)
     {
