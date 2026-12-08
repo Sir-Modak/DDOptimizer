@@ -812,6 +812,25 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Collect read-only main-menu lifecycle diagnostic
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $out=Join-Path $env:RUNNER_TEMP 'DDOptimizer-0.2.1-menu-lifecycle.json'
+          & .\tests\Windows-021MenuLifecycleDiagnostic.ps1 -OutputPath $out
+          if(-not(Test-Path -LiteralPath $out -PathType Leaf)){throw 'status-menu-diagnostic-missing'}
+          $d=Get-Content -LiteralPath $out -Raw|ConvertFrom-Json
+          if(-not $d.ReadOnly -or @($d.Candidates).Count -lt 1){throw 'status-menu-diagnostic-empty'}
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD021_MENU_DIAG='+$out) -Encoding UTF8
+
+      - name: Upload main-menu lifecycle diagnostic
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: DDOptimizer-0.2.1-Menu-Lifecycle-Diagnostic
+          path: ${{ env.DD021_MENU_DIAG }}
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Verify optimization core continuity and test source syntax
         shell: powershell
         run: |
