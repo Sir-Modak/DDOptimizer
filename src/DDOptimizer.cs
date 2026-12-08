@@ -56,7 +56,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
         requestedLazy = lazy;
         int edge = Math.Max(128, Math.Min(4096, Config.Bind("Thumbnails", "MinimumEdgeToReleaseCpuCopy", 512,
             "Minimum long edge of a video preview eligible for CPU-copy release.").Value));
-        int fps = Config.Bind("Performance", "MaxFPS", 60, "FPS cap when VSync is off. Set 0 to disable.").Value;
+        int fps = Config.Bind("Performance", "MaxFPS", 0, "FPS cap when VSync is off. Set 0 to disable.").Value;
         bool overrideVsync = Config.Bind("Performance", "OverrideVSync", false, "Opt in to replacing VSync with the FPS cap.").Value;
         report = Config.Bind("Diagnostics", "Enabled", false, "Write structured local benchmark markers.").Value || trial;
         bool control = Environment.GetCommandLineArgs().Contains("-ddoptimizer-control", StringComparer.Ordinal);
@@ -231,7 +231,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
     private void TryStartSessionMonitor(int edge, int fps, bool overrideVsync, bool direct, bool lazy, bool layout)
     {
         try {
-            if (!Config.Bind("SessionMonitor", "Enabled", true, "Record local prerelease load samples every ten seconds; restart to change.").Value) return;
+            if (!Config.Bind("SessionMonitor", "Enabled", false, "Record local prerelease load samples every ten seconds; restart to change.").Value) return;
             if (gameHash == null) return;
             if (pluginHash == null) pluginHash = HashFile(typeof(DDOptimizer).Assembly.Location);
             string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
