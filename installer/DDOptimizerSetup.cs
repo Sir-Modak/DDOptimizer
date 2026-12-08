@@ -885,13 +885,18 @@ namespace DDOptimizerSetup
             });
             if (!install.Success) return 43;
 
+            int verificationCode = 0;
+            bool uninstallFailed = false;
             try
             {
-                if (!File.Exists(plugin) || !String.Equals(HashUtil.Sha256(plugin), Constants.PluginHash, StringComparison.OrdinalIgnoreCase)) return 44;
-                if (!File.Exists(journal) || !File.Exists(winhttp) || !File.Exists(bepCore)) return 45;
-                string config = File.Exists(cfg) ? File.ReadAllText(cfg) : "";
-                if (!Regex.IsMatch(config, @"(?mi)^\s*\[SessionMonitor\]\s*$[\s\S]*?^\s*Enabled\s*=\s*false\s*$")) return 46;
-                if (!Regex.IsMatch(config, @"(?mi)^\s*\[Diagnostics\]\s*$[\s\S]*?^\s*Enabled\s*=\s*false\s*$")) return 47;
+                if (!File.Exists(plugin) || !String.Equals(HashUtil.Sha256(plugin), Constants.PluginHash, StringComparison.OrdinalIgnoreCase)) verificationCode = 44;
+                else if (!File.Exists(journal) || !File.Exists(winhttp) || !File.Exists(bepCore)) verificationCode = 45;
+                else
+                {
+                    string config = File.Exists(cfg) ? File.ReadAllText(cfg) : "";
+                    if (!Regex.IsMatch(config, @"(?mi)^\s*\[SessionMonitor\]\s*$[\s\S]*?^\s*Enabled\s*=\s*false\s*$")) verificationCode = 46;
+                    else if (!Regex.IsMatch(config, @"(?mi)^\s*\[Diagnostics\]\s*$[\s\S]*?^\s*Enabled\s*=\s*false\s*$")) verificationCode = 47;
+                }
             }
             finally
             {
@@ -901,9 +906,11 @@ namespace DDOptimizerSetup
                     Root = target.Root,
                     RestoreConfig = true
                 });
-                if (!uninstall.Success) return 48;
+                uninstallFailed = !uninstall.Success;
             }
 
+            if (uninstallFailed) return 48;
+            if (verificationCode != 0) return verificationCode;
             if (!String.Equals(HashOrAbsent(cfg), beforeCfg, StringComparison.OrdinalIgnoreCase)) return 49;
             if (File.Exists(plugin) || File.Exists(journal) || File.Exists(winhttp) || File.Exists(bepCore)) return 50;
             return 0;
