@@ -26,7 +26,7 @@ namespace DDOptimizerSetup
         internal const string AppId = "1694430";
         internal const string BuildId = "26266074";
         internal const string GameHash = "A3416F140BE5EEF52E235E877E0D95219189B62C1CE3135D4461BD9D8900FE2A";
-        internal const string PluginHash = "4419394A15CF13000CD34520341C2E5E93D08EDCD11A2B23892C1B3BD87276B4";
+        internal const string PluginHash = "B61296B90E04AF96D594355555013A9D7F9B07EB5A5CFB1FD89F8576BAADFBAB";
         internal const string PreviousPluginHash = "00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36";
         internal const string BepInExName = "BepInEx_win_x64_5.4.23.4.zip";
         internal const string BepInExHash = "F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7";
@@ -132,12 +132,18 @@ namespace DDOptimizerSetup
         internal string GameHash;
         internal bool Supported;
         internal bool Installed;
+        internal bool PreviousInstalled;
+        internal bool HasJournal;
+        internal bool EnvironmentHealthy;
         internal string Problem;
+        internal string EnvironmentProblem;
 
         public override string ToString()
         {
             string state = Supported ? "поддерживается" : "НЕ ПОДДЕРЖИВАЕТСЯ";
-            if (Installed) state += ", DDOptimizer установлен";
+            if (Installed) state += ", DDOptimizer 0.2.1 установлен";
+            else if (PreviousInstalled) state += ", DDOptimizer 0.2.0 установлен";
+            if (HasJournal && !EnvironmentHealthy) state += ", УСТАНОВКА ПОВРЕЖДЕНА/КОНФЛИКТ";
             string identity = String.IsNullOrEmpty(BuildId) ? "вне Steam, проверка SHA256" : ("build " + BuildId);
             return Root + "  —  " + identity + "  —  " + state;
         }
@@ -250,6 +256,46 @@ namespace DDOptimizerSetup
             catch { return null; }
         }
 
+        private static string CheckRuntimeEnvironment(string root, string ownPlugin)
+        {
+            string[,] critical = new string[,]
+            {
+                { "winhttp.dll", "C8D4F45CA81979ACDA889AAA1B4334E010B70E4C3960B15D323D2829AB424257" },
+                { @"BepInEx\core\BepInEx.dll", "A64AC503266928D4A939821FBA912B0510BA4AF50A9649072F0C408146ABAD63" },
+                { @"BepInEx\core\0Harmony.dll", "1A21CC03424FC82C3DD1346905D16494536B9595AE4162228D99FB7C285C1031" },
+                { @"BepInEx\core\BepInEx.Preloader.dll", "24EA4F141EB34631FD3A978ABBA1C6B4519A4C257B5F0716E09241DDF48A8628" },
+                { "doorstop_config.ini", "4D5C6DFA0F771C6A5B1B0C559ACA0BD0ECE7D08B08FFF894708DC3B73CE73CFC" }
+            };
+            for (int i = 0; i < critical.GetLength(0); i++)
+            {
+                string check = Path.Combine(root, critical[i, 0]);
+                try
+                {
+                    if (!File.Exists(check) || !String.Equals(HashUtil.Sha256(check), critical[i, 1], StringComparison.OrdinalIgnoreCase))
+                        return "BepInEx/Doorstop отсутствует или изменён: " + critical[i, 0] + ".";
+                }
+                catch { return "Не удалось проверить BepInEx/Doorstop: " + critical[i, 0] + "."; }
+            }
+
+            try
+            {
+                string own = File.Exists(ownPlugin) ? Path.GetFullPath(ownPlugin) : null;
+                foreach (string relative in new[] { @"BepInEx\plugins", @"BepInEx\patchers" })
+                {
+                    string directory = Path.Combine(root, relative);
+                    if (!Directory.Exists(directory)) continue;
+                    foreach (string entry in Directory.GetFileSystemEntries(directory))
+                    {
+                        string full = Path.GetFullPath(entry);
+                        if (own != null && String.Equals(full, own, StringComparison.OrdinalIgnoreCase)) continue;
+                        return "Обнаружено стороннее расширение BepInEx: " + Path.GetFileName(entry) + ".";
+                    }
+                }
+            }
+            catch { return "Не удалось проверить сторонние расширения BepInEx."; }
+            return null;
+        }
+
         internal static GameInstallation Validate(string root, string buildId)
         {
             try
@@ -263,8 +309,24 @@ namespace DDOptimizerSetup
                 string hash = HashUtil.Sha256(assembly);
                 string journal = Path.Combine(root, Constants.JournalName);
                 string plugin = Path.Combine(root, Constants.PluginRelative);
-                bool installed = File.Exists(journal) && File.Exists(plugin) &&
-                    String.Equals(HashUtil.Sha256(plugin), Constants.PluginHash, StringComparison.OrdinalIgnoreCase);
+                bool hasJournal = File.Exists(journal);
+                string pluginHash = File.Exists(plugin) ? HashUtil.Sha256(plugin) : null;
+                bool currentPlugin = String.Equals(pluginHash, Constants.PluginHash, StringComparison.OrdinalIgnoreCase);
+                bool previousPlugin = String.Equals(pluginHash, Constants.PreviousPluginHash, StringComparison.OrdinalIgnoreCase);
+                bool installed = hasJournal && currentPlugin;
+                bool previousInstalled = hasJournal && previousPlugin;
+                string environmentProblem = null;
+                bool environmentHealthy = true;
+                if (hasJournal || currentPlugin || previousPlugin)
+                {
+                    if (!hasJournal) { environmentHealthy = false; environmentProblem = "Отсутствует install-journal."; }
+                    else if (!currentPlugin && !previousPlugin) { environmentHealthy = false; environmentProblem = "DDOptimizer.dll отсутствует или изменена."; }
+                    else
+                    {
+                        environmentProblem = CheckRuntimeEnvironment(root, plugin);
+                        environmentHealthy = environmentProblem == null;
+                    }
+                }
                 bool hashMatches = String.Equals(hash, Constants.GameHash, StringComparison.OrdinalIgnoreCase);
                 bool buildMatches = String.IsNullOrEmpty(buildId) || String.Equals(buildId, Constants.BuildId, StringComparison.Ordinal);
                 bool supported = hashMatches && buildMatches;
@@ -275,6 +337,10 @@ namespace DDOptimizerSetup
                 result.GameHash = hash;
                 result.Supported = supported;
                 result.Installed = installed;
+                result.PreviousInstalled = previousInstalled;
+                result.HasJournal = hasJournal;
+                result.EnvironmentHealthy = environmentHealthy;
+                result.EnvironmentProblem = environmentProblem;
                 if (!supported)
                 {
                     if (!hashMatches)
@@ -708,7 +774,7 @@ namespace DDOptimizerSetup
             root.Controls.Add(log);
 
             Label footer = new Label();
-            footer.Text = "DDOptimizer 0.2.1: SHA256 4419394A…7276B4. BepInEx встроен; сеть не используется. В игре всегда виден статус оптимизатора.";
+            footer.Text = "DDOptimizer 0.2.1: SHA256 B61296B9…ADFBAB. BepInEx встроен; сеть не используется. В игре всегда виден статус оптимизатора.";
             footer.AutoSize = true;
             footer.MaximumSize = new Size(720, 0);
             footer.Margin = new Padding(0, 10, 0, 0);
@@ -785,22 +851,31 @@ namespace DDOptimizerSetup
             }
             if (!item.Supported)
             {
-                status.Text = "Установка найдена, но не поддерживается: " + item.Problem + " Мод не будет установлен.";
+                status.Text = "Установка найдена, но эта версия DD не поддерживается: " + item.Problem +
+                    " Оптимизации нельзя включать; удаление установленного DDOptimizer остаётся доступным.";
                 status.ForeColor = Color.DarkRed;
                 install.Enabled = false;
-                uninstall.Enabled = item.Installed || File.Exists(Path.Combine(item.Root, Constants.JournalName));
+                uninstall.Enabled = item.HasJournal || File.Exists(Path.Combine(item.Root, Constants.JournalName));
                 return;
             }
-                        bool previousInstalled = File.Exists(Path.Combine(item.Root, Constants.PluginRelative)) &&
-                String.Equals(HashUtil.Sha256(Path.Combine(item.Root, Constants.PluginRelative)), Constants.PreviousPluginHash, StringComparison.OrdinalIgnoreCase);
+            if (item.HasJournal && !item.EnvironmentHealthy)
+            {
+                status.Text = "DDOptimizer установлен, но окружение повреждено или конфликтует: " + item.EnvironmentProblem +
+                    " Наши патчи следует считать неработающими. Удаление остаётся доступным.";
+                status.ForeColor = Color.DarkRed;
+                install.Enabled = false;
+                uninstall.Enabled = true;
+                return;
+            }
+
             status.Text = item.Installed
-                ? "Поддерживаемая сборка подтверждена. DDOptimizer 0.2.1 уже установлен."
-                : previousInstalled
+                ? "Поддерживаемая сборка подтверждена. DDOptimizer 0.2.1 установлен; окончательный статус смотрите внутри DD."
+                : item.PreviousInstalled
                     ? "Найдена DDOptimizer 0.2.0. Можно безопасно обновить до 0.2.1."
                     : "Поддерживаемая сборка подтверждена. Можно установить DDOptimizer 0.2.1.";
-            status.ForeColor = Color.DarkGreen;
+            status.ForeColor = item.PreviousInstalled ? Color.DarkOrange : Color.DarkGreen;
             install.Enabled = true;
-            uninstall.Enabled = item.Installed || File.Exists(Path.Combine(item.Root, Constants.JournalName));
+            uninstall.Enabled = item.HasJournal || File.Exists(Path.Combine(item.Root, Constants.JournalName));
         }
 
         private void BeginOperation(bool installing)
