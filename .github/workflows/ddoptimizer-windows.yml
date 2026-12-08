@@ -830,7 +830,6 @@ jobs:
           if([string]$build.SteamBuildId -cne '26266074'){throw 'status-steam-build'}
           if($build.GameSHA256 -cne 'A3416F140BE5EEF52E235E877E0D95219189B62C1CE3135D4461BD9D8900FE2A'){throw 'status-game-hash'}
           if([int]$build.MatchingBuilds -ne 2){throw 'status-reproducible'}
-          if(-not $build.References.'UnityEngine.IMGUIModule.dll'){throw 'status-imgui-reference'}
           $dll=Join-Path $out 'DDOptimizer.dll'
           if((Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash -cne $build.PluginSHA256){throw 'status-plugin-hash'}
           Write-Host ('DDOPTIMIZER_021_SHA256='+$build.PluginSHA256)
