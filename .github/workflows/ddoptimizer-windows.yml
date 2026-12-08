@@ -448,6 +448,23 @@ jobs:
           $work=New-DDWorkDirectory
           try{
             $loader=Expand-DDLoader $work ''
+            $loaderManifest=Get-Content -LiteralPath '.\scripts\LoaderFiles.json' -Raw|ConvertFrom-Json
+            $loaderOk=$true
+            foreach($p in $loaderManifest.PSObject.Properties){
+              $lp=Join-Path $loader ($p.Name.Replace('/','\'))
+              if(-not(Test-Path -LiteralPath $lp -PathType Leaf) -or (Get-DDHash $lp) -cne [string]$p.Value){$loaderOk=$false;Write-Host ('LOADER_FILE_FAIL='+$p.Name)}
+            }
+            Write-Host ('LOADER_PAYLOAD='+$(if($loaderOk){'PASS'}else{'FAIL'}))
+            $probeDir=Join-Path $root ('.ddoptimizer-gui-write-probe-'+[guid]::NewGuid().ToString('N'))
+            try{
+              [void][IO.Directory]::CreateDirectory($probeDir)
+              $a=Join-Path $probeDir 'a.tmp';$b=Join-Path $probeDir 'b.tmp';$backup=Join-Path $probeDir 'backup.tmp'
+              [IO.File]::WriteAllText($a,'a',[Text.Encoding]::ASCII)
+              [IO.File]::WriteAllText($b,'b',[Text.Encoding]::ASCII)
+              [IO.File]::Replace($a,$b,$backup,$false)
+              Write-Host 'GAME_ROOT_WRITE_REPLACE=PASS'
+            }catch{Write-Host ('GAME_ROOT_WRITE_REPLACE=FAIL;TYPE='+$_.Exception.GetType().Name+';H='+('H{0:X8}' -f $_.Exception.HResult));throw}
+            finally{Remove-Item -LiteralPath $probeDir -Recurse -Force -ErrorAction SilentlyContinue}
             Copy-Item -LiteralPath '.\installer\payload\UserPreset.ps1' -Destination (Join-Path $work 'UserPreset.ps1')
             Copy-Item -LiteralPath '.\installer\payload\Test-PresetParser.ps1' -Destination (Join-Path $work 'Test-PresetParser.ps1')
             Copy-Item -LiteralPath '.\scripts\Common.ps1' -Destination (Join-Path $work 'Common.ps1')
