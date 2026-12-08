@@ -23,6 +23,7 @@ param(
     [string]$ReferenceWorkloadSHA256,
     [switch]$SameWorkloadConfirmed,
     [switch]$CpuAttribution,
+    [switch]$VideoProbe,
     [string]$OutputDirectory = (Join-Path $PSScriptRoot '../../artifacts/benchmark')
 )
 $ErrorActionPreference = 'Stop'
@@ -38,6 +39,9 @@ if($CpuAttribution){
     . (Join-Path $PSScriptRoot 'CpuAttribution.ps1')
     Initialize-DDCpuAttribution
 }
+if($VideoProbe -and (-not $CpuAttribution -or -not(Test-Path -LiteralPath (Join-Path $AutomationDirectory 'c11-video')))){throw 'c11-sampler-scope'}
+$videoWindows=[ordered]@{}
+if($VideoProbe){foreach($n in @('c11-a1','c11-b','c11-a2','c11-c','c11-a3')){$videoWindows[$n]=[Collections.Generic.List[object]]::new()}}
 $terminalWindow=if($CpuAttribution){'animated'}else{'recovery'}
 $sceneSamples = @{ static = [Collections.Generic.List[object]]::new(); animated = [Collections.Generic.List[object]]::new(); recovery = [Collections.Generic.List[object]]::new() }
 $scope = if ($catalogRun) { 'unknown' } else { 'synthetic-full' }
@@ -192,6 +196,21 @@ try {
             $lastCpu = $cpu
             $previous = $now
             $samplingStage = 'scenario-signals'
+            if($VideoProbe){
+                if(Test-Path -LiteralPath (Join-Path $AutomationDirectory 'error')){throw 'c11-native-scenario'}
+                foreach($window in $videoWindows.Keys){
+                    if($videoWindows[$window].Count -ge 6){continue}
+                    $ready=Read-DDTime ($window+'-ready')
+                    if($ready -and $utc.AddSeconds(-$interval) -ge $ready -and
+                       ([datetime]::Parse($detail.AfterUtc).ToUniversalTime().AddSeconds(-$detail.Seconds)) -ge $ready){
+                        $videoWindows[$window].Add($sample)
+                        if($videoWindows[$window].Count -eq 6){[IO.File]::WriteAllText((Join-Path $AutomationDirectory ($window+'-done')),'')}
+                    }
+                }
+                if(Test-Path -LiteralPath (Join-Path $AutomationDirectory 'steady-ready')){$stability='stable';break}
+                if($watch.Elapsed.TotalSeconds -ge 540){break}
+                continue
+            }
             if ($automated) {
                 $failure = Join-Path $AutomationDirectory 'error'
                 if (Test-Path -LiteralPath $failure) {
@@ -311,6 +330,17 @@ try {
         if ($detail -cmatch '^(editor-exited-[A-F0-9]{8}|editor-identity-changed|sampling-interval-invalid)$') {
             $issues.Add($detail)
         } else { $issues.Add('sampling-stage-' + $samplingStage) }
+    }
+    if($VideoProbe){
+        $skipped=Test-Path -LiteralPath (Join-Path $AutomationDirectory 'c11-ablation-skipped')
+        $required=if($skipped){@('c11-a1')}else{@('c11-a1','c11-b','c11-a2','c11-c','c11-a3')}
+        $windows=[ordered]@{}
+        foreach($key in $videoWindows.Keys){$windows[$key]=$videoWindows[$key].ToArray()}
+        $valid=$stability -eq 'stable' -and @($required|Where-Object {$windows[$_].Count -ne 6}).Count -eq 0
+        [ordered]@{Schema=1;Status=if($valid){'complete'}else{'incomplete'};AblationSkipped=$skipped;EditorPid=$editorPid;LogicalProcessors=[Environment]::ProcessorCount;
+            PluginSHA256=$pluginHash;GameSHA256=$installation.GameHash;ReferenceSHA256=$ReferenceSHA256;WorkloadSHA256=$ReferenceWorkloadSHA256;AdapterSHA256=$ScenarioHash;
+            Issues=$issues.ToArray();Windows=$windows}|ConvertTo-Json -Depth 11|Set-Content -LiteralPath (Join-Path $OutputDirectory 'c11-video-samples.json') -Encoding UTF8
+        return
     }
     $end = if ($p4 -and $sceneSamples[$terminalWindow].Count -eq 12) { Parse-DDUtc $sceneSamples[$terminalWindow][-1].Utc } else { $fullBegin.AddSeconds($previous) }
     $samples = @($stable.ToArray())

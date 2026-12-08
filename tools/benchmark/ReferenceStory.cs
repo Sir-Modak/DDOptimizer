@@ -616,6 +616,183 @@ internal sealed partial class EditorScenario
         Write("cpu-video-"+phase,string.Join("\n",rows));
     }
 
+
+    // C1.1 uses only the existing exact owned scene and read-only native APIs.
+    // No new product patch, callback instrumentation, quality or timeline seek.
+    private static object C11Call(object o,string method,Type[] types,object[] args)
+    {
+        if(o==null)return null;
+        try{
+            var m=o.GetType().GetMethod(method,Members,null,types,null);
+            return m?.Invoke(o,args);
+        }catch{return null;}
+    }
+    private static object C11Call(object o,string method)=>C11Call(o,method,Type.EmptyTypes,null);
+    private static string C11Text(object v)
+    {
+        if(v==null)return "unavailable";
+        if(!(v is Enum)&&!(v is bool)&&!(v is string)&&!(v is int)&&!(v is uint)&&!(v is long)&&!(v is ulong)&&!(v is float)&&!(v is double)&&!(v is ushort))return "unavailable";
+        string t=Convert.ToString(v,CultureInfo.InvariantCulture);
+        return System.Text.RegularExpressions.Regex.IsMatch(t??"",@"^[A-Za-z0-9 ._()+:-]{1,120}$")?t:"unavailable";
+    }
+    private static Component C11Player(Prop p)=>RValue(p,"videoPlayer") as Component;
+    private static bool C11Playing(Prop p)
+    {
+        var player=C11Player(p);
+        if(player is UnityEngine.Video.VideoPlayer vp)return vp.isPlaying;
+        return C11Call(CpuMember(player,"Control"),"IsPlaying") is bool b&&b;
+    }
+    private static bool C11AudioAbsent(Prop p)
+    {
+        var player=C11Player(p);
+        if(player is UnityEngine.Video.VideoPlayer vp)return vp.audioTrackCount==0;
+        return C11Call(CpuMember(player,"Info"),"HasAudio") is bool b&&!b;
+    }
+    private static void C11SetPlaying(Prop p,bool play)
+    {
+        if(C11Playing(p)==play)return;
+        var player=C11Player(p);
+        if(player is UnityEngine.Video.VideoPlayer vp){if(play)vp.Play();else vp.Pause();return;}
+        if(player==null||player.GetType().FullName!="RenderHeads.Media.AVProVideo.MediaPlayer")throw new InvalidOperationException("c11-player");
+        var m=player.GetType().GetMethod(play?"Play":"Pause",Members,null,Type.EmptyTypes,null);
+        if(m==null)throw new MissingMethodException("c11-play-pause");
+        m.Invoke(player,null);
+    }
+    private static string C11SavedFlags(Prop[] props)
+    {
+        return string.Join("\n",props.OrderBy(p=>p.PropId).Select(p=>{
+            var d=p.ToDataClass();
+            return p.PropId+" "+string.Join(" ",new[]{"autoPlay","loop","volume","mute"}.Select(n=>C11Text(CpuMember(d,n))));
+        }));
+    }
+    private string C11Topology()
+    {
+        return string.Join("\n",Camera.allCameras.OrderBy(c=>c.GetInstanceID()).Select(c=>
+            FormattableString.Invariant($"camera {c.GetInstanceID()} {c.targetDisplay} {c.isActiveAndEnabled} {c.cullingMask} {c.pixelWidth} {c.pixelHeight} {c.targetTexture!=null}"))
+            .Concat(Display.displays.Select((d,i)=>FormattableString.Invariant($"display {i} {d.active} {d.renderingWidth} {d.renderingHeight}"))));
+    }
+    private string C11PlayerStats(Prop[] videos,bool descriptors)
+    {
+        var rows=new List<string>();
+        foreach(var p in videos.OrderBy(x=>x.PropId)){
+            var pl=C11Player(p);
+            if(pl is UnityEngine.Video.VideoPlayer vp){
+                var rt=vp.targetTexture;
+                rows.Add(FormattableString.Invariant($"unity {p.PropId} {vp.GetInstanceID()} playing={vp.isPlaying} prepared={vp.isPrepared} frame={vp.frame} time={vp.time:F4} frames={vp.frameCount} fps={vp.frameRate:F3} speed={vp.playbackSpeed:F3} loop={vp.isLooping} skip={vp.skipOnDrop} frameReady={vp.sendFrameReadyEvents} audioTracks={vp.audioTrackCount}"));
+                if(descriptors&&rt!=null){
+                    rows.Add(FormattableString.Invariant($"rt {p.PropId} {rt.GetInstanceID()} {rt.width} {rt.height} depth={rt.depth} depthFormat={rt.depthStencilFormat} format={rt.graphicsFormat} msaa={rt.antiAliasing} mipmap={rt.useMipMap} autoMips={rt.autoGenerateMips} wrap={rt.wrapMode} filter={rt.filterMode} aniso={rt.anisoLevel}"));
+                }
+            }else if(pl!=null&&pl.GetType().FullName=="RenderHeads.Media.AVProVideo.MediaPlayer"){
+                object info=CpuMember(pl,"Info"),control=CpuMember(pl,"Control"),producer=CpuMember(pl,"TextureProducer");
+                object[] args={0,0,0};var byref=typeof(int).MakeByRefType();
+                bool decoder=C11Call(info,"GetDecoderPerformance",new[]{byref,byref,byref},args) is bool yes&&yes;
+                bool frameCount=C11Call(producer,"SupportsTextureFrameCount") is bool fc&&fc;
+                rows.Add("avpro "+p.PropId+" "+pl.GetInstanceID()+" playing="+C11Playing(p)+" description="+C11Text(C11Call(info,"GetPlayerDescription"))+
+                    " time="+C11Text(C11Call(control,"GetCurrentTime"))+" displayRate="+C11Text(C11Call(info,"GetVideoDisplayRate"))+
+                    " decoderStats="+decoder+" threads="+(decoder?C11Text(args[0]):"unavailable")+" decoded="+(decoder?C11Text(args[1]):"unavailable")+" dropped="+(decoder?C11Text(args[2]):"unavailable")+
+                    " textureFrames="+(frameCount?C11Text(C11Call(producer,"GetTextureFrameCount")):"unavailable")+" stalled="+C11Text(C11Call(info,"IsPlaybackStalled"))+
+                    " audio="+C11Text(C11Call(info,"HasAudio")));
+                if(descriptors){
+                    var opt=CpuMember(pl,"PlatformOptionsWindows")??CpuMember(pl,"_optionsWindows");
+                    var options=new[]{"useHardwareDecoding","useLowLatency","useStereoDetection","useHapNotchLC","useTextTrackSupport","useFacebookAudio360Support","useTextureMips","useRendererSync","useCustomMovParser"};
+                    rows.Add("options "+p.PropId+" "+string.Join(" ",options.Select(n=>n+"="+C11Text(CpuMember(opt,n))+" effective-"+n+"="+C11Text(CpuMember(control,"_"+n))))+
+                        " resampler="+C11Text(CpuMember(pl,"_useResampler"))+" resolved="+(CpuMember(control,"_resolvedTexture") is RenderTexture rt2&&rt2!=null)+
+                        " stereoHint="+C11Text(CpuMember(CpuMember(pl,"_fallbackMediaHints"),"stereoPacking"))+" eventMask="+C11Text(CpuMember(pl,"_eventMask")));
+                }
+            }else throw new InvalidOperationException("c11-player-backend");
+            if(descriptors){
+                Texture tex=pl is UnityEngine.Video.VideoPlayer v?v.targetTexture:RAvTexture(pl);
+                int renderers=0,raw=0;
+                if(tex!=null){
+                    foreach(var renderer in Find<Renderer>().Where(x=>x.enabled&&x.gameObject.activeInHierarchy)){
+                        if(renderer.sharedMaterials.Any(m=>m!=null&&m.GetTexturePropertyNames().Any(n=>m.GetTexture(n)==tex)))renderers++;
+                    }
+                    raw=Find<RawImage>().Count(x=>x.isActiveAndEnabled&&x.texture==tex);
+                }
+                rows.Add(FormattableString.Invariant($"consumers {p.PropId} {renderers} {raw}"));
+            }
+        }
+        if(descriptors){
+            int unity=Find<UnityEngine.Video.VideoPlayer>().Count(x=>x.isPlaying);
+            var avtype=videos.Select(C11Player).First(x=>x.GetType().FullName=="RenderHeads.Media.AVProVideo.MediaPlayer").GetType();
+            int av=UnityEngine.Object.FindObjectsByType(avtype,FindObjectsInactive.Exclude,FindObjectsSortMode.None).OfType<Component>().Count(x=>C11Call(CpuMember(x,"Control"),"IsPlaying") is bool b&&b);
+            rows.Add(FormattableString.Invariant($"active-playing {unity} {av}"));
+        }
+        return string.Join("\n",rows);
+    }
+    private IEnumerable C11Counters()
+    {
+        var handles=new List<Unity.Profiling.LowLevel.Unsafe.ProfilerRecorderHandle>();
+        var counters=new List<Unity.Profiling.ProfilerRecorder>();var names=new List<string>();var lines=new List<string>();
+        try{
+            Unity.Profiling.LowLevel.Unsafe.ProfilerRecorderHandle.GetAvailable(handles);
+            foreach(var h in handles){
+                var d=Unity.Profiling.LowLevel.Unsafe.ProfilerRecorderHandle.GetDescription(h);
+                if(d.Name==null||!System.Text.RegularExpressions.Regex.IsMatch(d.Name,@"video",System.Text.RegularExpressions.RegexOptions.IgnoreCase))continue;
+                if(!System.Text.RegularExpressions.Regex.IsMatch(d.Name,@"^[A-Za-z0-9_.: +()-]{1,100}$"))continue;
+                lines.Add(d.Name+" | "+d.UnitType);
+                if(counters.Count>=12||d.UnitType.ToString()=="TimeNanoseconds")continue;
+                try{
+                    var r=new Unity.Profiling.ProfilerRecorder(h,1,Unity.Profiling.ProfilerRecorderOptions.StartImmediately);
+                    if(!r.Valid){r.Dispose();continue;}
+                    counters.Add(r);names.Add(d.Name);
+                }catch{}
+            }
+            Write("c11-counter-available",string.Join("\n",lines.Take(80)));
+            double until=Time.realtimeSinceStartupAsDouble+1.0;
+            while(Time.realtimeSinceStartupAsDouble<until)yield return null;
+            Write("c11-counter-values",string.Join("\n",counters.Select((r,i)=>names[i]+" | "+r.UnitType+" | "+r.Count+" | "+(r.Count>0?r.LastValue.ToString(CultureInfo.InvariantCulture):"unavailable"))));
+        }finally{foreach(var r in counters)r.Dispose();}
+    }
+    private IEnumerable C11VideoProbe(SaveFileStorage storage)
+    {
+        if(!OwnsCampaign(storage))throw new InvalidOperationException("c11-foreign");
+        var props=SmokeProps("animated");
+        var videos=props.Where(p=>p.MainAsset is LoadedVideoUrl).ToArray();
+        var unity=videos.Where(p=>C11Player(p) is UnityEngine.Video.VideoPlayer).ToArray();
+        var av=videos.Except(unity).ToArray();
+        if(props.Length!=11||unity.Length!=6||av.Length!=2||videos.Select(C11Player).Distinct().Count()!=8||
+           videos.Any(p=>!C11Playing(p)))throw new InvalidOperationException("c11-eight-players");
+        string flags=C11SavedFlags(videos);
+        bool safe=flags.IndexOf("unavailable",StringComparison.Ordinal)<0&&videos.All(C11AudioAbsent);
+        Write("c11-main-tid",GetCurrentThreadId().ToString(CultureInfo.InvariantCulture));
+        Write("c11-topology-initial",C11Topology());
+        Write("c11-players",C11PlayerStats(videos,true));
+        Write("c11-flags-initial",flags);
+        foreach(var frame in C11Counters())yield return frame;
+        if(!safe)Write("c11-ablation-skipped","audio-or-serialized-state-unverified");
+        string[] windows=safe?new[]{"c11-a1","c11-b","c11-a2","c11-c","c11-a3"}:new[]{"c11-a1"};
+        try{
+            foreach(string window in windows){
+                if(!OwnsCampaign(storage))throw new InvalidOperationException("c11-foreign");
+                var stopped=new HashSet<int>((window=="c11-b"?unity:window=="c11-c"?av:Array.Empty<Prop>()).Select(x=>x.PropId));
+                foreach(var p in videos)C11SetPlaying(p,!stopped.Contains(p.PropId));
+                foreach(var frame in Wait(window+"-state",()=>videos.All(p=>C11Playing(p)!=stopped.Contains(p.PropId)),12f))yield return frame;
+                double until=Time.realtimeSinceStartupAsDouble+8.0;
+                while(Time.realtimeSinceStartupAsDouble<until)yield return null;
+                if(!OwnsCampaign(storage)||C11SavedFlags(videos)!=flags)throw new InvalidOperationException("c11-saved-flags");
+                Write(window+"-before",C11PlayerStats(videos,false));
+                Write(window+"-topology-before",C11Topology());
+                using(var watch=p4Watch=new ReferenceWindowWatch(this,window,stopped)){
+                    Step(window+"-ready");
+                    foreach(var frame in Wait(window+"-sampler",()=>File.Exists(Path.Combine(root,window+"-done")),85f))yield return frame;
+                    watch.Complete();
+                    Step(window+"-end");
+                }
+                Write(window+"-after",C11PlayerStats(videos,false));
+                Write(window+"-topology-after",C11Topology());
+            }
+        }finally{
+            if(OwnsCampaign(storage))foreach(var p in videos)C11SetPlaying(p,true);
+        }
+        foreach(var frame in Wait("c11-restored",()=>videos.All(C11Playing),12f))yield return frame;
+        if(!OwnsCampaign(storage)||C11SavedFlags(videos)!=flags)throw new InvalidOperationException("c11-restoration");
+        Write("c11-flags-final",C11SavedFlags(videos));
+        Write("c11-restored","all-playing-flags-unchanged");
+        Step("steady-ready");
+    }
+
+
     private IEnumerable MeasureReferenceWindow(string name)
     {
         if (p4Measure)
@@ -803,6 +980,7 @@ internal sealed partial class EditorScenario
         private readonly string name;
         private readonly Camera camera;
         private readonly Prop[] props, videos;
+        private readonly HashSet<int> paused;
         private readonly double[] previous, lastMove;
         private readonly double started;
         private readonly int epoch;
@@ -814,13 +992,14 @@ internal sealed partial class EditorScenario
         private string view;
         private int frameCount, lastFrame = -1, previousCount, checks;
         private double lastRender, maxGap, lastCheck;
-        public ReferenceWindowWatch(EditorScenario owner, string name)
+        public ReferenceWindowWatch(EditorScenario owner, string name, HashSet<int> paused=null)
         {
-            this.owner = owner; this.name = name;
+            this.owner = owner; this.name = name; this.paused=paused;
             camera = Camera.main;
-            props = owner.SmokeProps(name);
+            string scene=paused!=null?"animated":name;
+            props = owner.SmokeProps(scene);
             videos = props.Where(p => p.MainAsset is LoadedVideoUrl).ToArray();
-            if (props.Length != (name == "animated" ? 11 : 3) || videos.Length != (name == "animated" ? 8 : 0))
+            if (props.Length != (scene == "animated" ? 11 : 3) || videos.Length != (scene == "animated" ? 8 : 0))
                 throw new InvalidOperationException("p4-scene-count");
             previous = videos.Select(Playback).ToArray();
             started = lastRender = lastCheck = Time.realtimeSinceStartupAsDouble;
@@ -855,9 +1034,15 @@ internal sealed partial class EditorScenario
             for (int i = 0; i < videos.Length; i++)
             {
                 double position = Playback(videos[i]);
-                if (Math.Abs(position - previous[i]) > .02) lastMove[i] = now;
+                bool stopped=paused!=null && paused.Contains(videos[i].PropId);
+                if(paused!=null && C11Playing(videos[i])==stopped)playback=false;
+                if(stopped){
+                    if(Math.Abs(position-previous[i])>.05)playback=false;
+                }else{
+                    if (Math.Abs(position - previous[i]) > .02) lastMove[i] = now;
+                    if (now - lastMove[i] > 4.0) playback = false;
+                }
                 previous[i] = position;
-                if (now - lastMove[i] > 4.0) playback = false;
             }
             fps.Add(FormattableString.Invariant($"{(frameCount - previousCount) / (now - lastCheck):F3}"));
             previousCount = frameCount; lastCheck = now;
@@ -868,7 +1053,7 @@ internal sealed partial class EditorScenario
             double now = Time.realtimeSinceStartupAsDouble;
             maxGap = Math.Max(maxGap, now - lastRender);
             bool rendered = frameCount >= 3 && maxGap <= 3.0 && checks > 0;
-            playback &= lastMove.All(x => x > started && now - x <= 4.0);
+            playback &= lastMove.Select((x,i)=>paused!=null&&paused.Contains(videos[i].PropId) || (x>started&&now-x<=4.0)).All(x=>x);
             string final = owner.SmokeView(camera, props);
             viewStable &= view != null && final == view;
             owner.Write("smoke-render-" + name, (agreement ? "1" : "0") + " " + (focused ? "1" : "0"));
@@ -988,6 +1173,11 @@ internal sealed partial class EditorScenario
             stage = "benchmark-open-copy";
             if (storage.IsSaveFileOpen || !File.Exists(CampaignPath)) throw new InvalidOperationException("benchmark-copy-not-owned");
             storage.OpenSaveFile(CampaignPath, null, null);
+            if(videoProbe){
+                foreach(var frame in ObserveReferenceScene(storage,0,animated))yield return frame;
+                foreach(var frame in C11VideoProbe(storage))yield return frame;
+                while(true)yield return null;
+            }
             foreach (var frame in ObserveReferenceScene(storage, 1, still)) yield return frame;
 
             if (expectedFocus != Application.isFocused) RecordFocus(Application.isFocused);

@@ -24,7 +24,7 @@ internal sealed partial class EditorScenario : BaseUnityPlugin
     private string root, stage = "boot";
     private bool quitRequested, watchFocus, expectedFocus, referenceMeasurement, p6Idle, p6Edit;
     private float p6NextPoll, cpuPermitNextPoll;
-    private bool cpuProfile;
+    private bool cpuProfile, videoProbe;
     private int focusEpoch;
     private uint ownPid;
     private ReferenceWindowWatch p4Watch;
@@ -50,6 +50,7 @@ internal sealed partial class EditorScenario : BaseUnityPlugin
         p6Idle = mode == "p6-idle";
         referenceMeasurement = mode == "reference-benchmark";
         cpuProfile=referenceMeasurement && File.Exists(Path.Combine(root,"cpu-profile"));
+        videoProbe=cpuProfile && File.Exists(Path.Combine(root,"c11-video"));
         if (referenceMeasurement) RecordFocus(Application.isFocused);
         using (var process = System.Diagnostics.Process.GetCurrentProcess()) { ownPid = (uint)process.Id; Write("pid", process.Id.ToString()); }
         // No campaign, scene, library, focus or optimizer control operations in this mode.

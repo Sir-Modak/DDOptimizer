@@ -1,5 +1,6 @@
 [CmdletBinding()]
-param([string]$RunDirectory,[string]$PackageDirectory,[switch]$Edit,[switch]$BindingProbe,[switch]$Control,[switch]$ColdOnly,[string]$PreparedAdapter,[switch]$CpuProfile,[string]$PreparedAdapterSHA256)
+param([string]$RunDirectory,[string]$PackageDirectory,[switch]$Edit,[switch]$BindingProbe,[switch]$Control,[switch]$ColdOnly,[string]$PreparedAdapter,[switch]$CpuProfile,[string]$PreparedAdapterSHA256,[switch]$VideoProbe)
+if($VideoProbe){$CpuProfile=$true}
 if($Control -and -not $BindingProbe){throw 'reference-control-scope'}
 if($ColdOnly -and (-not $BindingProbe -or $Control)){throw 'reference-cold-scope'}
 if($BindingProbe){$Edit=$true}
@@ -21,6 +22,7 @@ $arm=$null;$adapter=$null;$job=$null;$observation=$null;$launch=$null;$ownedPid=
 if($Edit){$r.Scope='owned-reference-edit';$r.ExternalImport='not-tested-shared-write-set';$r.RegisteredDrag='not-tested';$r.Transform='not-tested'}
 if($BindingProbe){$r.Scope='preserved-archive-binding';$r.Control=[bool]$Control;$r.ColdOnly=[bool]$ColdOnly;$r.RegisteredDrag='previously-accepted';$r.Transform='previously-accepted'}
 if($CpuProfile){$r.Scope='C1-cpu-attribution';$r.Ablation='not-run';$r.Profile='unchanged-ordinary-0.2.0'}
+if($VideoProbe){$r.Scope='C1.1-video-path';$r.Ablation='conditional-owned-silent-video-only'}
 $cleanupSafe=$false;$scopeHealthy=$false;$cfgHash=$null;$sourceStory=$null
 function Assert-ReferenceRecoveryClear {
     Assert-DDDirectoryTree $dataRoot
@@ -173,6 +175,7 @@ try{
     [IO.File]::WriteAllText((Join-Path $arm 'permit'),$(if($BindingProbe){'p6-edit-probe'}elseif($Edit){'p6-edit'}else{'reference-benchmark'}))
     if($ColdOnly){[IO.File]::Open((Join-Path $arm 'probe-cold-only'),[IO.FileMode]::CreateNew).Dispose()}
     if($CpuProfile){[IO.File]::Open((Join-Path $arm 'cpu-profile'),[IO.FileMode]::CreateNew).Dispose()}
+    if($VideoProbe){[IO.File]::Open((Join-Path $arm 'c11-video'),[IO.FileMode]::CreateNew).Dispose()}
     # No benchmark or repeated scene workload in edit mode.
     if(-not $Edit){foreach($name in @('user-preset','smoke','performance')){[IO.File]::Open((Join-Path $arm $name),[IO.FileMode]::CreateNew).Dispose()}}
     $adapter=Get-DDSafePath $root 'BepInEx/plugins/DDScenario.dll'
@@ -192,6 +195,7 @@ try{
     $r.Stage='arm-existing-sampler'
     $params=@{GameRoot=$root;Run=1;Scenario='reference-ab';Profile='Thumbnail';VSync=1;TargetFPS=-1;OutputDirectory=$PackageDirectory;AutomationDirectory=$arm;ScenarioHash=$adapterHash;SameWorkloadConfirmed=$true;ReferenceSHA256=$storyHash;ReferenceWorkloadSHA256=$workloadHash}
     if($CpuProfile){$params.CpuAttribution=$true}
+    if($VideoProbe){$params.VideoProbe=$true}
     $job=Start-Job -ArgumentList (Join-Path $repo 'tools/benchmark/Benchmark.ps1'),$params -ScriptBlock {
         param($benchmark,$options)
         try{& $benchmark @options -Phase B}
@@ -247,7 +251,23 @@ try{
     $r.Stage=if($Edit){'evaluate-edit'}else{'evaluate-reference'}
     if(-not $ordinaryVerified -or $observation.ForeignObserved -or $observation.IdentityUnknown){$r.Issues+=@('identity-unverified')}
     if(-not $r.ScenarioComplete -or $r.Signals.Contains('error')){$r.Issues+=@('native-scenario-incomplete')}
-    if($BindingProbe){
+    if($VideoProbe){
+        $file=Join-Path $PackageDirectory 'c11-video-samples.json'
+        if(Test-Path -LiteralPath $file -PathType Leaf){
+            $b=Get-Content -LiteralPath $file -Raw|ConvertFrom-Json
+            $r.BenchmarkStatus=$b.Status
+            if($b.Status -cne 'complete' -or $b.EditorPid -ne $ownedPid -or $b.PluginSHA256 -cne $pluginHash -or $b.ReferenceSHA256 -cne $storyHash -or $b.WorkloadSHA256 -cne $workloadHash){$r.Issues+=@('c11-sampler-incomplete')}
+            $r.Ablation=if($b.AblationSkipped){'skipped-safety'}else{'five-windows'}
+            $required=if($b.AblationSkipped){@('c11-a1')}else{@('c11-a1','c11-b','c11-a2','c11-c','c11-a3')}
+            foreach($window in $required){
+                $w=Join-Path $arm ('p4-window-'+$window)
+                $view=Join-Path $arm ('smoke-view-'+$window)
+                if(-not(Test-Path -LiteralPath $w -PathType Leaf) -or -not(Test-Path -LiteralPath $view -PathType Leaf)){$r.Issues+=@('c11-window-'+$window);continue}
+                if([IO.File]::ReadAllText($w) -cnotmatch '^[01] [01] 1 1 1 1 \d+(?:\.\d+)? \d+ \d+(?:\.\d+)? \d+ \d+ \d+$'){$r.Issues+=@('c11-playback-'+$window)}
+            }
+        }else{$r.Issues+=@('c11-samples-missing')}
+        if(-not(Test-Path -LiteralPath (Join-Path $arm 'c11-restored') -PathType Leaf)){$r.Issues+=@('c11-restore-unverified')}
+    }elseif($BindingProbe){
         $expectedMode=if($Control){'^1 0 [01]$'}else{'^0 3 0$'}
         $r.ModeVerified=$r.Signals['probe-mode'] -cmatch $expectedMode
         if(-not $r.ModeVerified){$r.Issues+=@('probe-mode-unverified')}
@@ -316,6 +336,13 @@ try{
         # Only bounded, fixed-format adapter aggregates; no raw Unity log.
         $r.CpuSignals=[ordered]@{}
         $names=@('cpu-main-tid','cpu-video-before','cpu-video-after')
+        if($VideoProbe){
+            $names+=@('c11-main-tid','c11-topology-initial','c11-players','c11-flags-initial','c11-flags-final','c11-counter-available','c11-counter-values','c11-restored','c11-ablation-skipped')
+            foreach($n in @('c11-a1','c11-b','c11-a2','c11-c','c11-a3')){
+                foreach($suffix in @('-before','-after','-topology-before','-topology-after','-ready','-end')){$names+=@($n+$suffix)}
+                foreach($prefix in @('p4-window-','p4-fps-','smoke-view-')){$names+=@($prefix+$n)}
+            }
+        }
         foreach($phase in @('catalog','static','animated')){foreach($kind in @('available','markers','recorder-start','recorder-end')){$names+=@('cpu-'+$kind+'-'+$phase)}}
         foreach($name in $names){
             try{
@@ -413,7 +440,7 @@ try{
     }
     if(-not $r.AdapterRemoved -or $r.CleanupDeferred){$r.Issues+=@('owned-cleanup-deferred')}
     if($r.Requested -and (-not $r.ConfigUnchanged -or -not $r.RuntimeUnchanged -or -not $r.ReferenceUnchanged)){$r.Issues+=@('source-or-installation-unverified')}
-    $passed=if($ColdOnly){'preserved-archive-cold-grid-passed'}elseif($Edit){'edit-workload-passed'}else{'reference-workload-passed'}
+    $passed=if($VideoProbe){'c11-video-observed'}elseif($ColdOnly){'preserved-archive-cold-grid-passed'}elseif($Edit){'edit-workload-passed'}else{'reference-workload-passed'}
     if($r.Status -eq 'observed' -and -not $r.Issues.Count){$r.Status=$passed}elseif($r.Requested){$r.Status=if($Edit){'edit-workload-incomplete'}else{'reference-workload-incomplete'}}
     $r|ConvertTo-Json -Depth 14|Set-Content -LiteralPath (Join-Path $PackageDirectory $(if($BindingProbe){if($Control){'binding-control.json'}else{'binding-optimized.json'}}elseif($Edit){'edit-receipt.json'}else{'reference-receipt.json'})) -Encoding UTF8
     # Existing read-only, bounded, sanitized JSONL collection; no raw Unity log.
