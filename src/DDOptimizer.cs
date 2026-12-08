@@ -41,9 +41,9 @@ public sealed class DDOptimizer : BaseUnityPlugin
         bool trial = Environment.GetCommandLineArgs().Contains("-ddoptimizer-trial", StringComparer.Ordinal);
         trialMode = trial;
         generalEnabled = enabled;
-        bool showStatus = Config.Bind("StatusOverlay", "Enabled", true,
-            "Show a small non-interactive DDOptimizer status badge in the editor.").Value;
-        statusOverlay = new StatusOverlay(showStatus);
+        // Status is deliberately always-on: absence of the badge must mean the plugin did not load.
+        // Keeping it out of BepInEx config also preserves byte-exact 0.2.0 config rollback during upgrades.
+        statusOverlay = new StatusOverlay(true);
         previews = Feature("Thumbnails", "ExperimentalReleaseCpuCopy", trial, "-ddoptimizer-no-cpu-copy");
         decoders = Feature("Thumbnails", "ExperimentalReleasePooledDecoder", trial, "-ddoptimizer-no-decoder");
         bool direct = Feature("Thumbnails", "ExperimentalDirectAllocation", trial, "-ddoptimizer-no-direct");
