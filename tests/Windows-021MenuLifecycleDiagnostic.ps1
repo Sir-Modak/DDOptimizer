@@ -37,6 +37,8 @@ try{
     $installState=[ordered]@{
         PluginExists=(Test-Path -LiteralPath $plugin -PathType Leaf)
         PluginSHA256=if(Test-Path -LiteralPath $plugin -PathType Leaf){(Get-FileHash -LiteralPath $plugin -Algorithm SHA256).Hash}else{'absent'}
+        PluginAssemblyVersion=if(Test-Path -LiteralPath $plugin -PathType Leaf){[string]([Reflection.AssemblyName]::GetAssemblyName($plugin).Version)}else{$null}
+        PluginBepInVersion=$null
         JournalExists=(Test-Path -LiteralPath $journal -PathType Leaf)
         JournalValid=$false
         JournalVersion=$null
@@ -47,6 +49,16 @@ try{
         LoaderState=(Get-DDLoaderState $installation.Root)
         OtherExtensions=(Test-DDOtherExtensions $installation.Root)
         DeploymentLockPresent=(Test-Path -LiteralPath (Join-Path $installation.Root 'DDOptimizer-0.2.lock'))
+    }
+    if($installState.PluginExists){
+        $pluginModule=$null
+        try{
+            $pluginModule=[Mono.Cecil.ModuleDefinition]::ReadModule($plugin)
+            $attr=@($pluginModule.Assembly.CustomAttributes|Where-Object{$_.AttributeType.FullName -eq 'BepInEx.BepInPlugin'}|Select-Object -First 1)
+            if($attr.Count -eq 1 -and $attr[0].ConstructorArguments.Count -ge 3){
+                $installState.PluginBepInVersion=[string]$attr[0].ConstructorArguments[2].Value
+            }
+        }finally{if($pluginModule){$pluginModule.Dispose()}}
     }
     if($installState.JournalExists){
         try{
