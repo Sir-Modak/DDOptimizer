@@ -136,7 +136,8 @@ namespace DDOptimizerSetup
         {
             string state = Supported ? "поддерживается" : "НЕ ПОДДЕРЖИВАЕТСЯ";
             if (Installed) state += ", DDOptimizer установлен";
-            return Root + "  —  build " + (String.IsNullOrEmpty(BuildId) ? "?" : BuildId) + "  —  " + state;
+            string identity = String.IsNullOrEmpty(BuildId) ? "вне Steam, проверка SHA256" : ("build " + BuildId);
+            return Root + "  —  " + identity + "  —  " + state;
         }
     }
 
@@ -262,8 +263,9 @@ namespace DDOptimizerSetup
                 string plugin = Path.Combine(root, Constants.PluginRelative);
                 bool installed = File.Exists(journal) && File.Exists(plugin) &&
                     String.Equals(HashUtil.Sha256(plugin), Constants.PluginHash, StringComparison.OrdinalIgnoreCase);
-                bool supported = String.Equals(buildId, Constants.BuildId, StringComparison.Ordinal) &&
-                    String.Equals(hash, Constants.GameHash, StringComparison.OrdinalIgnoreCase);
+                bool hashMatches = String.Equals(hash, Constants.GameHash, StringComparison.OrdinalIgnoreCase);
+                bool buildMatches = String.IsNullOrEmpty(buildId) || String.Equals(buildId, Constants.BuildId, StringComparison.Ordinal);
+                bool supported = hashMatches && buildMatches;
 
                 GameInstallation result = new GameInstallation();
                 result.Root = root;
@@ -273,9 +275,11 @@ namespace DDOptimizerSetup
                 result.Installed = installed;
                 if (!supported)
                 {
-                    if (!String.Equals(buildId, Constants.BuildId, StringComparison.Ordinal))
+                    if (!hashMatches)
+                        result.Problem = "Assembly-CSharp.dll не совпадает с проверенной сборкой.";
+                    else if (!String.IsNullOrEmpty(buildId) && !String.Equals(buildId, Constants.BuildId, StringComparison.Ordinal))
                         result.Problem = "Steam build не совпадает с поддерживаемой " + Constants.BuildId + ".";
-                    else result.Problem = "Assembly-CSharp.dll не совпадает с проверенной сборкой.";
+                    else result.Problem = "Установка не прошла проверку совместимости.";
                 }
                 return result;
             }
@@ -868,7 +872,7 @@ namespace DDOptimizerSetup
             string fixtureRoot = Environment.GetEnvironmentVariable("DDOPTIMIZER_E2E_ROOT");
             if (!String.IsNullOrWhiteSpace(fixtureRoot))
             {
-                target = SteamLocator.Validate(fixtureRoot, Constants.BuildId);
+                target = SteamLocator.ValidateBrowsedRoot(fixtureRoot);
                 if (target == null || !target.Supported) return 40;
             }
             else
