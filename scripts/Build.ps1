@@ -22,10 +22,33 @@ $originalTelemetry = $env:DOTNET_CLI_TELEMETRY_OPTOUT
 try {
     $env:DOTNET_CLI_HOME = $work
     $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
-    $loader = Expand-DDLoader $work $BepInExZip
+    if ($ScenarioOnly -and $C6Scenario) {
+        . (Join-Path $PSScriptRoot 'Deployment.ps1')
+        if ((Get-DDLoaderState $installation.Root) -cne 'Pinned') { throw 'c6-pinned-loader-required' }
+        # The C6-F adapter compiles against the already installed, hash-pinned loader.
+        # Do not download a second BepInEx archive for every cold arm.
+        $loader = $installation.Root
+    } else {
+        $loader = Expand-DDLoader $work $BepInExZip
+    }
     $sdkArchive = Join-Path $work 'sdk.zip'
-    if ($SdkZip) { Copy-Item -LiteralPath $SdkZip -Destination $sdkArchive }
-    Get-DDArchive $sdkArchive $script:DDDependencies.SdkUrl $script:DDDependencies.SdkHash SHA512
+    if ($ScenarioOnly -and $C6Scenario -and -not $SdkZip) {
+        $local = [Environment]::GetFolderPath('LocalApplicationData')
+        if (-not [IO.Path]::IsPathRooted($local)) { throw 'c6-dependency-cache-root' }
+        $cache = Join-Path $local 'DDOptimizer/Dependencies'
+        Assert-DDDirectoryTree $cache
+        [void][IO.Directory]::CreateDirectory($cache)
+        $sdkArchive = Join-Path $cache ('dotnet-sdk-' + $script:DDDependencies.SdkVersion + '-win-x64.zip')
+        try {
+            # Existing cache is always re-hashed; network is attempted only when absent.
+            Get-DDArchive $sdkArchive $script:DDDependencies.SdkUrl $script:DDDependencies.SdkHash SHA512 45
+        } catch [System.Net.WebException] {
+            throw [InvalidOperationException]::new('c6-dependency-network-sdk', $_.Exception)
+        }
+    } else {
+        if ($SdkZip) { Copy-Item -LiteralPath $SdkZip -Destination $sdkArchive }
+        Get-DDArchive $sdkArchive $script:DDDependencies.SdkUrl $script:DDDependencies.SdkHash SHA512
+    }
     $sdk = if ($ExtractSdkTo) {
         $destination = [IO.Path]::GetFullPath($ExtractSdkTo)
         if (Test-Path -LiteralPath $destination) { throw 'SDK extraction destination already exists.' }
