@@ -28,6 +28,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
     private readonly Stopwatch frameTimer = Stopwatch.StartNew();
     private SessionMonitor sessionMonitor;
     private StatusOverlay statusOverlay;
+    private MainMenuGate menuGate;
     private CompatibilityResult compatibility;
     private bool generalEnabled, requestedPreviews, requestedDecoders, requestedDirect, requestedLayout, requestedLazy;
     private bool initializationFailed, controlMode, trialMode;
@@ -72,6 +73,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
             Assembly game = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == "Assembly-CSharp")
                 ?? Assembly.Load("Assembly-CSharp");
             gameHash = HashFile(game.Location);
+            menuGate = new MainMenuGate(game);
             if (report)
             {
                 pluginHash = HashFile(typeof(DDOptimizer).Assembly.Location);
@@ -123,23 +125,53 @@ public sealed class DDOptimizer : BaseUnityPlugin
                     "General.Enabled = false.");
                 return;
             }
+            bool thumbnailTrackingReady = !lazy;
             if (previews || decoders || direct || lazy)
             {
-                harmony = new Harmony(Id);
-                try
+                bool installed = TryInstallThumbnailGroup(game, edge, previews, decoders, direct, lazy);
+                bool decoderRejected = false;
+                bool trackingRejected = false;
+
+                if (!installed && decoders)
                 {
-                    ThumbnailPatch.Install(harmony, game, edge, Thread.CurrentThread.ManagedThreadId, previews, decoders, direct, lazy);
-                    patchState = previews || decoders ? "active" : "disabled";
-                    if (direct) allocationState = ThumbnailPatch.DirectEnabled ? "active" : "rejected";
+                    installed = TryInstallThumbnailGroup(game, edge, previews, false, direct, lazy);
+                    if (installed) decoderRejected = true;
                 }
-                catch (Exception)
+                if (!installed && lazy)
                 {
-                    ThumbnailPatch.Disable();
-                    RemovePatch();
-                    patchState = "rejected";
+                    installed = TryInstallThumbnailGroup(game, edge, previews, decoders, direct, false);
+                    if (installed) trackingRejected = true;
+                }
+                if (!installed && decoders && lazy)
+                {
+                    installed = TryInstallThumbnailGroup(game, edge, previews, false, direct, false);
+                    if (installed) { decoderRejected = true; trackingRejected = true; }
+                }
+
+                if (installed)
+                {
+                    thumbnailTrackingReady = lazy && !trackingRejected;
+                    patchState = previews || decoders
+                        ? (ThumbnailPatch.IsEnabled || ThumbnailPatch.DecoderEnabled ? "active" : "rejected")
+                        : "disabled";
+                    if (decoders && !ThumbnailPatch.DecoderEnabled)
+                    {
+                        decoderRejected = true;
+                        Logger.LogWarning("Pooled decoder release rejected by its address guard; other compatible thumbnail functions remain eligible.");
+                    }
+                    if (direct) allocationState = ThumbnailPatch.DirectEnabled ? "active" : "rejected";
+                    if (trackingRejected)
+                    {
+                        lazyState = "rejected";
+                        Logger.LogWarning("Lazy-thumbnail tracking boundary rejected; independent thumbnail functions remain active.");
+                    }
+                }
+                else
+                {
+                    patchState = previews || decoders ? "rejected" : "disabled";
                     if (direct) allocationState = "rejected";
                     if (lazy) lazyState = "rejected";
-                    Logger.LogWarning("Video preview patch rejected by compatibility checks.");
+                    Logger.LogWarning("Thumbnail ProcessFrame group rejected by its address guard.");
                 }
             }
 
@@ -156,6 +188,8 @@ public sealed class DDOptimizer : BaseUnityPlugin
                     layoutHarmony.UnpatchSelf();
                 }
             }
+            if (lazy && !thumbnailTrackingReady)
+                lazyState = "rejected";
             if (lazy && lazyState != "rejected")
             {
                 lazyHarmony = new Harmony(Id + ".lazy");
@@ -209,7 +243,9 @@ public sealed class DDOptimizer : BaseUnityPlugin
         {
             RefreshUserStatus(true);
             if (statusOverlay != null && !statusOverlay.Available)
-                Logger.LogWarning("DDOptimizer status badge unavailable; runtime safety checks remain active.");
+                Logger.LogWarning("DDOptimizer status badge renderer unavailable; runtime safety checks remain active.");
+            if (menuGate == null || !menuGate.Available)
+                Logger.LogWarning("DDOptimizer main-menu lifecycle binding unavailable; badge remains hidden outside a proven menu state.");
             Logger.LogInfo("Video preview patch: " + patchState);
             if (report && pluginHash != null && gameHash != null && pid > 0)
             {
@@ -267,6 +303,25 @@ public sealed class DDOptimizer : BaseUnityPlugin
             (Config.Bind(section, name, false, "Experimental optimization for validated workloads.").Value || trial);
     }
 
+    private bool TryInstallThumbnailGroup(Assembly game, int edge, bool releaseCpuCopy, bool releaseDecoder, bool direct, bool track)
+    {
+        Harmony candidate = new Harmony(Id + ".thumbnail." + Guid.NewGuid().ToString("N"));
+        try
+        {
+            ThumbnailPatch.Install(candidate, game, edge, Thread.CurrentThread.ManagedThreadId,
+                releaseCpuCopy, releaseDecoder, direct, track);
+            harmony = candidate;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            try { candidate.UnpatchSelf(); } catch { }
+            ThumbnailPatch.Disable();
+            Logger.LogWarning("Thumbnail address-guard attempt rejected: " + ex.GetType().Name);
+            return false;
+        }
+    }
+
     private void Update()
     {
         if (lazyState == "active") CatalogTexturePatch.Tick();
@@ -297,7 +352,9 @@ public sealed class DDOptimizer : BaseUnityPlugin
 
     private void OnGUI()
     {
-        if (statusOverlay != null) statusOverlay.Draw();
+        if (statusOverlay == null) return;
+        bool mainMenu = menuGate != null && menuGate.IsMainMenu();
+        statusOverlay.Draw(mainMenu);
     }
 
     private void SetUserStatus(OptimizerUserState state, string title, string detail)
@@ -330,7 +387,9 @@ public sealed class DDOptimizer : BaseUnityPlugin
         {
             SetUserStatus(OptimizerUserState.Active,
                 "DDOptimizer " + Version + " — РАБОТАЕТ (5/5)",
-                compatibility != null && !compatibility.SteamLayout ? "Portable/non-Steam: совместимость подтверждена по SHA256 и Unity." : null);
+                compatibility != null && !compatibility.VerifiedBaseline
+                    ? "Неизвестная сборка DD: активны только функции, прошедшие адресные проверки."
+                    : null);
         }
         else if (active == requested)
         {
