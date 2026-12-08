@@ -7,6 +7,7 @@ internal sealed class CompatibilityResult
     internal bool Supported;
     internal bool SteamLayout;
     internal string SteamBuild;
+    internal bool VerifiedBaseline;
     internal string Reason;
     internal string Detail;
 }
@@ -26,24 +27,10 @@ internal static class CompatibilityGate
     internal static CompatibilityResult Evaluate(string gameHash, string unityVersion, string dataPath, string ownPluginPath,
         string coreHash, string videoHash, string unityUiHash, string uiModuleHash, string bepInExHash, string harmonyHash)
     {
-        if (!String.Equals(gameHash, GameSHA256, StringComparison.Ordinal))
-            return Reject("game-hash", "Версия DD не поддерживается. Assembly-CSharp.dll изменён.");
-
-        if (!String.Equals(unityVersion, UnityVersion, StringComparison.Ordinal))
-            return Reject("unity-version", "Версия Unity не поддерживается: " + Safe(unityVersion) + ".");
-
-        if (!String.Equals(coreHash, CoreModuleSHA256, StringComparison.Ordinal))
-            return Reject("unity-core-hash", "UnityEngine.CoreModule.dll изменён.");
-        if (!String.Equals(videoHash, VideoModuleSHA256, StringComparison.Ordinal))
-            return Reject("unity-video-hash", "UnityEngine.VideoModule.dll изменён.");
-        if (!String.Equals(unityUiHash, UnityUISHA256, StringComparison.Ordinal))
-            return Reject("unity-ui-hash", "UnityEngine.UI.dll изменён.");
-        if (!String.Equals(uiModuleHash, UIModuleSHA256, StringComparison.Ordinal))
-            return Reject("unity-ui-module-hash", "UnityEngine.UIModule.dll изменён.");
         if (!String.Equals(bepInExHash, BepInExSHA256, StringComparison.Ordinal))
-            return Reject("bepinex-hash", "BepInEx.dll отличается от проверенной версии.");
+            return Reject("bepinex-hash", "BepInEx.dll отличается от поставляемой DDOptimizer версии.");
         if (!String.Equals(harmonyHash, HarmonySHA256, StringComparison.Ordinal))
-            return Reject("harmony-hash", "0Harmony.dll отличается от проверенной версии.");
+            return Reject("harmony-hash", "0Harmony.dll отличается от поставляемой DDOptimizer версии.");
 
         string root = null;
         try
@@ -55,97 +42,65 @@ internal static class CompatibilityGate
             }
         }
         catch { root = null; }
-
         if (String.IsNullOrEmpty(root))
-            return Reject("game-root", "Не удалось подтвердить расположение Dynamic Dungeons Editor.");
+            return Reject("game-root", "Не удалось определить корень Dynamic Dungeons Editor.");
 
         DirectoryInfo game = new DirectoryInfo(root);
-        string extensionProblem = FindForeignExtension(game.FullName, ownPluginPath);
-        if (extensionProblem != null)
-            return Reject("foreign-extension", "Обнаружено стороннее расширение BepInEx: " + extensionProblem + ". Наши патчи отключены.");
-
         DirectoryInfo common = game.Parent;
         DirectoryInfo steamapps = common == null ? null : common.Parent;
         bool steamLayout = common != null && steamapps != null &&
             String.Equals(common.Name, "common", StringComparison.OrdinalIgnoreCase) &&
             String.Equals(steamapps.Name, "steamapps", StringComparison.OrdinalIgnoreCase);
-
-        if (!steamLayout)
-            return new CompatibilityResult {
-                Supported = true, SteamLayout = false, SteamBuild = null,
-                Reason = "portable-exact-hash", Detail = "Совместимость подтверждена по SHA256 и версии Unity."
-            };
-
-        string manifest = Path.Combine(steamapps.FullName, "appmanifest_1694430.acf");
-        if (!File.Exists(manifest))
-            return RejectSteam("steam-manifest-missing", null, "Steam build не подтверждён: appmanifest_1694430.acf отсутствует.");
-
-        try
+        string build = null;
+        if (steamLayout)
         {
-            string text = File.ReadAllText(manifest);
-            string appId = Match(text, "appid", @"\d+");
-            string build = Match(text, "buildid", @"\d+");
-            string folder = Match(text, "installdir", @"[^""\r\n]+");
-            string candidate = String.IsNullOrEmpty(folder) ? null : Path.GetFullPath(Path.Combine(common.FullName, folder));
-            if (appId != "1694430" || candidate == null ||
-                !String.Equals(candidate.TrimEnd('\\'), game.FullName.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
-                return RejectSteam("steam-manifest-mismatch", build, "Steam manifest не соответствует этой папке DD.");
-            if (!String.Equals(build, SteamBuild, StringComparison.Ordinal))
-                return RejectSteam("steam-build", build, "Steam build " + Safe(build) + " ещё не проверен.");
+            try
+            {
+                string manifest = Path.Combine(steamapps.FullName, "appmanifest_1694430.acf");
+                if (File.Exists(manifest))
+                {
+                    string text = File.ReadAllText(manifest);
+                    string appId = Match(text, "appid", @"\d+");
+                    string folder = Match(text, "installdir", @"[^""\r\n]+");
+                    string candidate = String.IsNullOrEmpty(folder) ? null : Path.GetFullPath(Path.Combine(common.FullName, folder));
+                    if (appId == "1694430" && candidate != null &&
+                        String.Equals(candidate.TrimEnd('\\'), game.FullName.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                        build = Match(text, "buildid", @"\d+");
+                }
+            }
+            catch { build = null; }
+        }
 
-            return new CompatibilityResult {
-                Supported = true, SteamLayout = true, SteamBuild = build,
-                Reason = "steam-pinned", Detail = "Steam build и игровые файлы подтверждены."
-            };
-        }
-        catch
+        bool verified =
+            String.Equals(gameHash, GameSHA256, StringComparison.Ordinal) &&
+            String.Equals(unityVersion, UnityVersion, StringComparison.Ordinal) &&
+            String.Equals(coreHash, CoreModuleSHA256, StringComparison.Ordinal) &&
+            String.Equals(videoHash, VideoModuleSHA256, StringComparison.Ordinal) &&
+            String.Equals(unityUiHash, UnityUISHA256, StringComparison.Ordinal) &&
+            String.Equals(uiModuleHash, UIModuleSHA256, StringComparison.Ordinal) &&
+            (!steamLayout || String.Equals(build, SteamBuild, StringComparison.Ordinal));
+
+        return new CompatibilityResult
         {
-            return RejectSteam("steam-manifest-unreadable", null, "Не удалось прочитать Steam manifest. Оптимизации отключены.");
-        }
+            Supported = true,
+            SteamLayout = steamLayout,
+            SteamBuild = build,
+            VerifiedBaseline = verified,
+            Reason = verified ? "verified-baseline" : "structural-address-guarded",
+            Detail = verified
+                ? "Проверенная baseline-среда; адресные проверки патчей также обязательны."
+                : "Сборка DD отличается от baseline или не имеет подтверждённого BuildID; каждый патч проверяется по своей фактической сигнатуре/IL."
+        };
     }
 
     private static CompatibilityResult Reject(string reason, string detail)
     {
-        return new CompatibilityResult { Supported = false, SteamLayout = false, Reason = reason, Detail = detail };
-    }
-
-    private static CompatibilityResult RejectSteam(string reason, string build, string detail)
-    {
-        return new CompatibilityResult {
-            Supported = false, SteamLayout = true, SteamBuild = build, Reason = reason, Detail = detail
-        };
-    }
-
-    private static string FindForeignExtension(string gameRoot, string ownPluginPath)
-    {
-        try
-        {
-            string own = String.IsNullOrEmpty(ownPluginPath) ? null : Path.GetFullPath(ownPluginPath);
-            foreach (string relative in new[] { Path.Combine("BepInEx", "plugins"), Path.Combine("BepInEx", "patchers") })
-            {
-                string directory = Path.Combine(gameRoot, relative);
-                if (!Directory.Exists(directory)) continue;
-                foreach (string entry in Directory.GetFileSystemEntries(directory))
-                {
-                    string full = Path.GetFullPath(entry);
-                    if (own != null && String.Equals(full, own, StringComparison.OrdinalIgnoreCase)) continue;
-                    return Path.GetFileName(entry);
-                }
-            }
-        }
-        catch { return "не удалось проверить каталог расширений"; }
-        return null;
+        return new CompatibilityResult { Supported = false, SteamLayout = false, VerifiedBaseline = false, Reason = reason, Detail = detail };
     }
 
     private static string Match(string text, string key, string valuePattern)
     {
         Match m = Regex.Match(text, @"(?m)^\s*""" + Regex.Escape(key) + @"""\s*""(" + valuePattern + @")""");
         return m.Success ? m.Groups[1].Value : null;
-    }
-
-    private static string Safe(string value)
-    {
-        if (String.IsNullOrEmpty(value)) return "неизвестен";
-        return Regex.IsMatch(value, @"^[A-Za-z0-9._-]{1,64}$") ? value : "неизвестен";
     }
 }
