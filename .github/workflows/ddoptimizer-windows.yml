@@ -856,7 +856,9 @@ jobs:
           $setup=Get-Content -LiteralPath 'installer/DDOptimizerSetup.cs' -Raw
           if($preset -notmatch [regex]::Escape($runtime)){throw 'status-preset-runtime-pin'}
           if($setup -notmatch [regex]::Escape($runtime)){throw 'status-setup-runtime-pin'}
-          if($preset -notmatch [regex]::Escape("StatusOverlay=[ordered]@{Enabled='true'}")){throw 'status-overlay-preset'}
+          if($preset -match '(?i)StatusOverlay'){throw 'status-overlay-must-not-touch-config'}
+          $runtimeSource=Get-Content -LiteralPath 'src/DDOptimizer.cs' -Raw
+          if($runtimeSource -notmatch [regex]::Escape('statusOverlay = new StatusOverlay(true);')){throw 'status-overlay-not-mandatory'}
           if($preset -notmatch [regex]::Escape("SessionMonitor=[ordered]@{Enabled='false'}")){throw 'status-monitor-preset'}
           if($preset -notmatch [regex]::Escape("DDPresetPreviousPlugin='00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36'")){throw 'status-upgrade-predecessor-pin'}
           $name='BepInEx_win_x64_5.4.23.4.zip'
