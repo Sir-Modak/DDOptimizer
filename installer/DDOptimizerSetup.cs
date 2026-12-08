@@ -850,6 +850,13 @@ namespace DDOptimizerSetup
 
     internal static class OfflineE2E
     {
+        private static void Receipt(string text)
+        {
+            string path = Environment.GetEnvironmentVariable("DDOPTIMIZER_E2E_LOG");
+            if (String.IsNullOrWhiteSpace(path)) return;
+            try { File.AppendAllText(path, text + Environment.NewLine, Encoding.UTF8); } catch { }
+        }
+
         private static string HashOrAbsent(string path)
         {
             return File.Exists(path) ? HashUtil.Sha256(path) : "absent";
@@ -894,7 +901,13 @@ namespace DDOptimizerSetup
                 RestoreConfig = true,
                 IgnoreUnrelatedEditorProcesses = !String.IsNullOrWhiteSpace(fixtureRoot)
             });
-            if (!install.Success) return 43;
+            if (!install.Success)
+            {
+                Receipt("INSTALL_FAIL: " + install.Summary);
+                Receipt(install.Details ?? "");
+                return 43;
+            }
+            Receipt("INSTALL_PASS: " + install.Summary);
 
             int verificationCode = 0;
             bool uninstallFailed = false;
@@ -921,10 +934,12 @@ namespace DDOptimizerSetup
                 uninstallFailed = !uninstall.Success;
             }
 
-            if (uninstallFailed) return 48;
+            if (uninstallFailed) { Receipt("UNINSTALL_FAIL"); return 48; }
+            Receipt("UNINSTALL_PASS");
             if (verificationCode != 0) return verificationCode;
-            if (!String.Equals(HashOrAbsent(cfg), beforeCfg, StringComparison.OrdinalIgnoreCase)) return 49;
-            if (File.Exists(plugin) || File.Exists(journal) || File.Exists(winhttp) || File.Exists(bepCore)) return 50;
+            if (!String.Equals(HashOrAbsent(cfg), beforeCfg, StringComparison.OrdinalIgnoreCase)) { Receipt("ROLLBACK_CFG_MISMATCH"); return 49; }
+            if (File.Exists(plugin) || File.Exists(journal) || File.Exists(winhttp) || File.Exists(bepCore)) { Receipt("ROLLBACK_PAYLOAD_REMAINS"); return 50; }
+            Receipt("OFFLINE_E2E_PASS");
             return 0;
         }
     }
