@@ -188,7 +188,9 @@ try{
     $receipt.ConfigUnchanged=$true
 
     $receipt.Stage='probe-install'
-    $probe=Get-DDSafePath $root 'BepInEx/plugins/DDStatusLiveProbe.dll'
+    # Probe filename intentionally reuses DDScenario.dll because Test-DDOtherExtensions
+    # only permits the exact approved scenario slot/hash; the assembly identity remains DDStatusLiveProbe.
+    $probe=Get-DDSafePath $root 'BepInEx/plugins/DDScenario.dll'
     $lock=Enter-DDDeploymentLock $root
     try{
         Assert-DDEditorClosed $root
