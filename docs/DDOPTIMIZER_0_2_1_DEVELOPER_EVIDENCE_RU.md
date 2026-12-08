@@ -2,35 +2,33 @@
 
 Дата: 08.12.2026  
 Рабочая ветка: `release/ddoptimizer-0.2.1-status`  
-Протестированный source HEAD: `95b4f2446c278c2898913454a9b826990425fc6e`  
-Workflow run: `48105507299`  
-Job: `147616026167 / status_release`  
-Итог CI: `success`
+Исходный implementation source HEAD: `95b4f2446c278c2898913454a9b826990425fc6e`  
+Финальный продуктовый source revision: `e651cd79cd5a2e0ef977f49c4df68a9c36a6832c`  
+Финальный product CI: `48122746191 / status_release` — `success`  
+Live acceptance: `48125931084 / status_live_acceptance` — `success`
 
 ## Собственные артефакты
 
 ### Runtime artifact
-- GitHub Actions artifact: `16187604380 / DDOptimizer-0.2.1-status-runtime`
-- artifact ZIP SHA256: `076619C719BBDED03B7F66710F499C76FD7262C17ACFBF8F8F909C2DC717131C`
-- `DDOptimizer.dll` SHA256: `B042F4A721003E0B42521E1D93576FDAB85B02B1A195C99D2B03457F1ABC4289`
-- version: `0.2.1`
-- reproducible builds: `MatchingBuilds = 2`
-- build SDK: `8.0.416`
-- bundled BepInEx archive pin: `F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7`
+- GitHub Actions artifact: `16195197990 / DDOptimizer-0.2.1-status-runtime`;
+- GitHub artifact digest: `sha256:7aebdb3dfe3040b81ffc84649fef8d65fabb0a7e29bd880e079d95047a083b05`;
+- `DDOptimizer.dll` SHA256: `B042F4A721003E0B42521E1D93576FDAB85B02B1A195C99D2B03457F1ABC4289`;
+- version: `0.2.1`;
+- runtime остаётся тем же воспроизводимым `B042...4289`, что был собран на исходном implementation gate;
+- bundled BepInEx archive pin: `F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7`.
 
-### GUI installer artifact
-- GitHub Actions artifact: `16188098333 / DDOptimizer-0.2.1-GUI-Setup`
-- artifact ZIP SHA256: `3C20464D4989A42EAA4A120AF050A8936BD25ABE5AF31564DE5E4F32B6539DBA`
+### GUI installer artifact — финальный live-проверенный пакет
+- source revision: `e651cd79cd5a2e0ef977f49c4df68a9c36a6832c`;
+- GitHub Actions artifact: `16195603027 / DDOptimizer-0.2.1-GUI-Setup`;
+- GitHub artifact digest: `sha256:1b9ae9ec5950e4d4631375f4646a792f1d8f41c518579e979a6f6c1882135511`;
 - inner user package `DDOptimizer-0.2.1-GUI-Setup.zip` SHA256:
-  `F5C717C66E066384B084CB39F7D835FE0A98981FA5E10B2630C09282D76D56AB`
+  `6BC58CF61A9A41CF9D6CAB16594FC548DF9425D772B74A87637D25029370BCCA`;
 - `DDOptimizer-Setup.exe` SHA256:
-  `B646A417C06AB2284B58AA7C8BC9CE0EA255090F2FE799A5DAFEB6B8C7D16C5B`
-- inner package members checked exactly:
-  - `DDOptimizer-Setup.exe`
-  - `BepInEx_win_x64_5.4.23.4.zip`
-  - `README.txt`
-  - `SHA256.txt`
-- ZIP CRC check: PASS.
+  `1832111A0626C6C1D340847AEC7859EEC29AF05BDE69C9813FFBA7602272F3B3`;
+- embedded `DDOptimizer.dll` SHA256:
+  `B042F4A721003E0B42521E1D93576FDAB85B02B1A195C99D2B03457F1ABC4289`;
+- пакет содержит только `DDOptimizer-Setup.exe`, `BepInEx_win_x64_5.4.23.4.zip`, `README.txt`, `SHA256.txt`;
+- этот exact package использован в успешном live acceptance, а не произвольная повторная сборка.
 
 ## Acceptance evidence
 
@@ -148,6 +146,17 @@ Job: `147616026167 / status_release`
 - `PresetTransactionUnchanged = true`;
 - временный acceptance probe установлен и удалён: `ProbeInstalled = true`, `ProbeRemoved = true`;
 - после PASS личная установка намеренно восстановлена к исходному `7ACC...B811`; замена личной установки остаётся отдельным решением владельца.
+
+Независимая post-live read-only сверка:
+- workflow: `48126309891 / status_lifecycle_diag` — `success`;
+- artifact: `16196248260 / DDOptimizer-0.2.1-Lifecycle-Expanded`;
+- artifact digest: `sha256:1b63978c7e4169b84d92b743329dd5556296ba92c623a636bdba6225e66aaeff`;
+- установленный runtime и journal снова `7ACC140845D4C52BA750E5ADFAA8A1590445780D175A4086D29CE5219A75B811`;
+- `LoaderState = Pinned`, `JournalOwnsLoader = true`, `OtherExtensions = false`, deployment lock отсутствует;
+- `EditorProcessCount = 0`, временный `DDScenario.dll` отсутствует;
+- config SHA256: `83052803A00C2BF464037E5FEC116E7979F2657E62F496491AE06042B81586CC`;
+- preset transaction SHA256: `1896BDF67E74008A5EA61D5AAC985E8B273B9DE4C9D7C91BB421EFB4868B99CF`.
+Эти два последних hash совпадают с read-only состоянием до финального успешного live-run.
 - независимая post-live read-only проверка: run `48126309891` — `success`; runtime/journal `7ACC...B811`, loader `Pinned`, `OtherExtensions=false`, deployment lock отсутствует, editor process count `0`, acceptance probe отсутствует, config/preset transaction hashes совпадают с исходными.
 
 В ходе live-подготовки адресно исправлены два выявленных продуктовых дефекта:
@@ -159,6 +168,7 @@ Job: `147616026167 / status_release`
 ## Ограничения результата
 
 - Автоматический live acceptance по активному ТЗ выполнен и PASS; ручная визуальная приёмка badge отдельно не проводилась.
+- В live-сессии `Display.displays.Length = 1`: фактическое отдельное native player window `Dynamic Dungeon Player` было открыто и проверено, но физическая конфигурация Unity с `displayIndex > 0` не воспроизводилась. Secondary-display suppression остаётся подтверждён source/policy/unit проверками, а не отдельным multi-monitor live proof.
 - Отдельные live-состояния Unsupported/Partial/Error не форсировались; их policy/unit coverage сохранён.
 - Release/tag/merge/default branch не создавались и не менялись.
 - Личная установка после теста восстановлена; финальная установка 0.2.1 и публичный release остаются отдельными решениями владельца/куратора.
