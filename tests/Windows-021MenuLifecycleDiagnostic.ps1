@@ -132,7 +132,7 @@ try{
         Methods=@()
     }
     $targets=@()
-    if($multi.Count -eq 1){$targets+=@($multi[0].Methods|Where-Object{$_.Name -in @('ShowWindow','HideWindow','HideProjectedWindow','OnSceneTransition','get_IsPlayerWindowShown')})}
+    if($multi.Count -eq 1){$targets+=@($multi[0].Methods|Where-Object{$_.Name -in @('.ctor','Awake','Start','OnEnable','OnDisable','ShowWindow','HideWindow','HideProjectedWindow','OnSceneTransition','get_IsPlayerWindowShown','set_IsPlayerWindowShown')})}
     if($pluginInterface.Count -eq 1){$targets+=@($pluginInterface[0].Methods|Where-Object{$_.Name -in @('Start','StartWindow','StartFullscreenById','StartWindowById','ShowBorderlessWindow','ShowExternalWindow','CloseExternalWindow')})}
     foreach($state in $showMachines){$targets+=@($state.Methods|Where-Object{$_.Name -in @('MoveNext','.ctor')})}
     $playerWindow.Methods=@($targets|ForEach-Object{
@@ -146,6 +146,28 @@ try{
             IL=Get-ILView $_
         }
     })
+    $usageRows=@()
+    foreach($type in $allTypes){
+        foreach($method in @($type.Methods|Where-Object HasBody)){
+            foreach($instruction in $method.Body.Instructions){
+                $operand=$instruction.Operand
+                $full=$null
+                if($operand -is [Mono.Cecil.MethodReference] -or $operand -is [Mono.Cecil.FieldReference]){$full=[string]$operand.FullName}
+                if(-not $full){continue}
+                if($full -match 'DynamicDungeons\.MultiWindowSystem\.MultiWindow::(?:ShowWindow|HideWindow|get_IsPlayerWindowShown|set_IsPlayerWindowShown)' -or
+                   $full -match 'DynamicDungeons\.MultiWindowSystem\.MultiWindow::<IsPlayerWindowShown>k__BackingField'){
+                    $usageRows += [pscustomobject]@{
+                        CallerType=[string]$method.DeclaringType.FullName
+                        CallerMethod=[string]$method.Name
+                        Offset=('IL_'+('{0:X4}' -f $instruction.Offset))
+                        Op=[string]$instruction.OpCode.Code
+                        Target=$full
+                    }
+                }
+            }
+        }
+    }
+    $playerWindow.Usages=@($usageRows|Sort-Object CallerType,CallerMethod,Offset)
 
     function Format-IlOperand($Operand) {
         if($null -eq $Operand){return $null}
