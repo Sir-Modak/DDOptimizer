@@ -47,6 +47,41 @@ function Assert-DDDirectoryTree([string]$Path) {
 
 function Find-DDInstallation([string]$GameRoot, [switch]$AllowUnsupported) {
     Assert-DDWindows
+    $requested = if ($GameRoot) { [IO.Path]::GetFullPath($GameRoot).TrimEnd('\', '/') }
+
+    if ($requested) {
+        Assert-DDDirectoryTree $requested
+        $assembly = Get-DDSafePath $requested "$script:DDManaged/Assembly-CSharp.dll"
+        $exe = Get-DDSafePath $requested "$script:DDEditor.exe"
+        if (-not (Test-Path -LiteralPath $assembly -PathType Leaf) -or -not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+            throw 'Selected folder does not contain Dynamic Dungeons Editor.'
+        }
+
+        $build = $null
+        try {
+            $common = Split-Path -Parent $requested
+            $steamApps = Split-Path -Parent $common
+            if ((Split-Path -Leaf $common) -ieq 'common' -and (Split-Path -Leaf $steamApps) -ieq 'steamapps') {
+                $acf = Join-Path $steamApps 'appmanifest_1694430.acf'
+                if (Test-Path -LiteralPath $acf -PathType Leaf) {
+                    $manifest = [IO.File]::ReadAllText($acf)
+                    $folder = [regex]::Match($manifest, '(?m)^\s*"(?:installdir)"\s*"([^"\r\n]+)"').Groups[1].Value
+                    $appId = [regex]::Match($manifest, '(?m)^\s*"appid"\s*"(\d+)"').Groups[1].Value
+                    $manifestBuild = [regex]::Match($manifest, '(?m)^\s*"buildid"\s*"(\d+)"').Groups[1].Value
+                    $candidate = if ($folder) { [IO.Path]::GetFullPath((Join-Path $common $folder)) } else { '' }
+                    if ($appId -eq '1694430' -and $candidate -eq $requested) { $build = $manifestBuild }
+                }
+            }
+        } catch { $build = $null }
+
+        $installation=[pscustomobject]@{ Root=$requested; BuildId=$build; Assembly=$assembly; Exe=$exe; GameHash=(Get-DDHash $assembly) }
+        if (-not $AllowUnsupported) {
+            if ($installation.GameHash -ne $script:DDDependencies.GameHash) { throw 'Unsupported Steam build or Assembly-CSharp hash.' }
+            if ($installation.BuildId -and $installation.BuildId -ne $script:DDDependencies.BuildId) { throw 'Unsupported Steam build or Assembly-CSharp hash.' }
+        }
+        return $installation
+    }
+
     $steam = foreach ($key in @('HKCU:/Software/Valve/Steam', 'HKLM:/SOFTWARE/WOW6432Node/Valve/Steam', 'HKLM:/SOFTWARE/Valve/Steam')) {
         $entry = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
         if ($entry) { $entry.SteamPath; $entry.InstallPath }
@@ -61,11 +96,6 @@ function Find-DDInstallation([string]$GameRoot, [switch]$AllowUnsupported) {
             }
         }
     })
-    $requested = if ($GameRoot) { [IO.Path]::GetFullPath($GameRoot).TrimEnd('\', '/') }
-    if ($requested) {
-        $steamApps = Split-Path -Parent (Split-Path -Parent $requested)
-        $libraries += Split-Path -Parent $steamApps
-    }
     $matches = @($(foreach ($library in @($libraries | Where-Object { $_ } | Select-Object -Unique)) {
         $acf = Join-Path $library 'steamapps/appmanifest_1694430.acf'
         if (-not (Test-Path -LiteralPath $acf -PathType Leaf)) { continue }
@@ -75,7 +105,6 @@ function Find-DDInstallation([string]$GameRoot, [switch]$AllowUnsupported) {
         $appId = [regex]::Match($manifest, '(?m)^\s*"appid"\s*"(\d+)"').Groups[1].Value
         if ($appId -ne '1694430' -or $folder -notmatch '^[A-Za-z0-9_][A-Za-z0-9_. -]*$' -or $folder -match '[ .]$') { continue }
         $candidate = [IO.Path]::GetFullPath((Join-Path $library ('steamapps/common/' + $folder)))
-        if ($requested -and $candidate -ne $requested) { continue }
         Assert-DDDirectoryTree $candidate
         $assembly = Get-DDSafePath $candidate "$script:DDManaged/Assembly-CSharp.dll"
         $exe = Get-DDSafePath $candidate "$script:DDEditor.exe"
