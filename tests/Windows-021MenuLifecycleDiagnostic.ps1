@@ -49,6 +49,16 @@ try{
         LoaderState=(Get-DDLoaderState $installation.Root)
         OtherExtensions=(Test-DDOtherExtensions $installation.Root)
         DeploymentLockPresent=(Test-Path -LiteralPath (Join-Path $installation.Root 'DDOptimizer-0.2.lock'))
+        EditorProcessCount=@(Get-Process -Name 'Dynamic Dungeons Editor' -ErrorAction SilentlyContinue).Count
+        ConfigSHA256=if(Test-Path -LiteralPath (Join-Path $installation.Root 'BepInEx\config\org.ddoptimizer.core.cfg') -PathType Leaf){
+            (Get-FileHash -LiteralPath (Join-Path $installation.Root 'BepInEx\config\org.ddoptimizer.core.cfg') -Algorithm SHA256).Hash
+        }else{'absent'}
+        PresetTransactionSHA256=if(Test-Path -LiteralPath (Join-Path $installation.Root 'DDOptimizer-0.2-gui-preset\transaction.json') -PathType Leaf){
+            (Get-FileHash -LiteralPath (Join-Path $installation.Root 'DDOptimizer-0.2-gui-preset\transaction.json') -Algorithm SHA256).Hash
+        }else{'absent'}
+        ScenarioProbeSHA256=if(Test-Path -LiteralPath (Join-Path $installation.Root 'BepInEx\plugins\DDScenario.dll') -PathType Leaf){
+            (Get-FileHash -LiteralPath (Join-Path $installation.Root 'BepInEx\plugins\DDScenario.dll') -Algorithm SHA256).Hash
+        }else{'absent'}
     }
     if($installState.PluginExists){
         $pluginModule=$null
@@ -136,6 +146,47 @@ try{
             IL=Get-ILView $_
         }
     })
+
+    function Format-IlOperand($Operand) {
+        if($null -eq $Operand){return $null}
+        if($Operand -is [Mono.Cecil.MethodReference]){return ('method:'+([string]$Operand.FullName))}
+        if($Operand -is [Mono.Cecil.FieldReference]){return ('field:'+([string]$Operand.FullName))}
+        if($Operand -is [Mono.Cecil.TypeReference]){return ('type:'+([string]$Operand.FullName))}
+        if($Operand -is [Mono.Cecil.ParameterDefinition]){return ('param:'+([string]$Operand.Index)+':'+([string]$Operand.ParameterType.FullName))}
+        if($Operand -is [Mono.Cecil.Cil.VariableDefinition]){return ('var:'+([string]$Operand.Index)+':'+([string]$Operand.VariableType.FullName))}
+        if($Operand -is [Mono.Cecil.Cil.Instruction]){return ('il_'+('{0:X4}' -f $Operand.Offset))}
+        if($Operand -is [Mono.Cecil.Cil.Instruction[]]){return ('targets:'+(@($Operand|ForEach-Object{'il_'+('{0:X4}' -f $_.Offset)}) -join ','))}
+        if($Operand -is [string]){return ('string:length='+$Operand.Length)}
+        if($Operand -is [ValueType]){return ([string]$Operand)}
+        return ('operand:'+([string]$Operand.GetType().FullName))
+    }
+    function Convert-IlMethod($Method) {
+        [pscustomobject]@{
+            Type=[string]$Method.DeclaringType.FullName
+            Name=[string]$Method.Name
+            Return=[string]$Method.ReturnType.FullName
+            Parameters=@($Method.Parameters|ForEach-Object{[string]$_.ParameterType.FullName})
+            Instructions=if($Method.HasBody){@($Method.Body.Instructions|ForEach-Object{
+                [pscustomobject]@{
+                    Offset=('IL_'+('{0:X4}' -f $_.Offset))
+                    OpCode=[string]$_.OpCode.Code
+                    Operand=Format-IlOperand $_.Operand
+                }
+            })}else{@()}
+        }
+    }
+    $targetIl=@()
+    $multi=@($module.Types|Where-Object FullName -eq 'DynamicDungeons.MultiWindowSystem.MultiWindow')
+    if($multi.Count -eq 1){
+        foreach($m in @($multi[0].Methods|Where-Object Name -in @('ShowWindow','HideWindow','OnSceneTransition'))){$targetIl+=Convert-IlMethod $m}
+        foreach($nested in @($multi[0].NestedTypes|Where-Object Name -match '<ShowWindow>')){
+            foreach($m in @($nested.Methods|Where-Object Name -eq 'MoveNext')){$targetIl+=Convert-IlMethod $m}
+        }
+    }
+    $pluginInterface=@($module.Types|Where-Object FullName -eq 'DynamicDungeons.MultiWindowSystem.PluginInterface')
+    if($pluginInterface.Count -eq 1){
+        foreach($m in @($pluginInterface[0].Methods|Where-Object Name -in @('ShowExternalWindow','ShowBorderlessWindow','CloseExternalWindow'))){$targetIl+=Convert-IlMethod $m}
+    }
 
     $result=[ordered]@{
         Schema=1
