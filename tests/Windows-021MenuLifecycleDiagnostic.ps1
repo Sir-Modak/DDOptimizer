@@ -32,11 +32,42 @@ try{
             $rows += [pscustomobject]@{Type=$type.FullName;Methods=$methods;Fields=$fields;Properties=$props}
         }
     }
+    $plugin=Join-Path $installation.Root 'BepInEx\plugins\DDOptimizer.dll'
+    $journal=Join-Path $installation.Root 'DDOptimizer-0.2-install.json'
+    $installState=[ordered]@{
+        PluginExists=(Test-Path -LiteralPath $plugin -PathType Leaf)
+        PluginSHA256=if(Test-Path -LiteralPath $plugin -PathType Leaf){(Get-FileHash -LiteralPath $plugin -Algorithm SHA256).Hash}else{'absent'}
+        JournalExists=(Test-Path -LiteralPath $journal -PathType Leaf)
+        JournalValid=$false
+        JournalVersion=$null
+        JournalPluginSHA256=$null
+        JournalOwnsLoader=$null
+        JournalStageReady=$null
+        JournalStageItemCount=$null
+        LoaderState=(Get-DDLoaderState $installation.Root)
+        OtherExtensions=(Test-DDOtherExtensions $installation.Root)
+        DeploymentLockPresent=(Test-Path -LiteralPath (Join-Path $installation.Root 'DDOptimizer-0.2.lock'))
+    }
+    if($installState.JournalExists){
+        try{
+            $record=Read-DDJournal $installation.Root
+            $installState.JournalValid=$true
+            $installState.JournalVersion=[string]$record.Version
+            $installState.JournalPluginSHA256=[string]$record.PluginSHA256
+            $installState.JournalOwnsLoader=[bool]$record.OwnsLoader
+            $stage=Join-Path $installation.Root ([string]$record.Stage)
+            $installState.JournalStageReady=(Test-Path -LiteralPath (Join-Path $stage 'ready') -PathType Leaf)
+            $installState.JournalStageItemCount=if(Test-Path -LiteralPath $stage -PathType Container){@(Get-ChildItem -LiteralPath $stage -Force).Count}else{-1}
+        }catch{
+            $installState.JournalValid=$false
+        }
+    }
     $result=[ordered]@{
         Schema=1
         Revision=$env:GITHUB_SHA
         ReadOnly=$true
         AssemblySHA256=(Get-FileHash -LiteralPath $installation.Assembly -Algorithm SHA256).Hash
+        InstalledState=$installState
         Candidates=@($rows|Sort-Object Type|Select-Object -First 200)
     }
     $result|ConvertTo-Json -Depth 8|Set-Content -LiteralPath $OutputPath -Encoding UTF8
