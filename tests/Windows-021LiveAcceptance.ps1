@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory=$true)][string]$RuntimeDirectory,
+    [Parameter(Mandatory=$true)][string]$SetupExe,
+    [Parameter(Mandatory=$true)][string]$SetupSHA256,
     [Parameter(Mandatory=$true)][string]$BepInExZip,
     [Parameter(Mandatory=$true)][string]$OutputDirectory
 )
@@ -17,18 +18,25 @@ $bepHash='F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7'
 $receipt=[ordered]@{
     Schema=1;Status='blocked';Stage='preflight';Reason=$null;Authorized=$false
     FromSHA256=$oldHash;ToSHA256=$newHash;RuntimeUpdated=$false;Rollback='not-required'
+    SetupSHA256=$null;SetupExitCode=$null;OriginalOwnsLoader=$null
     ProbeSHA256=$null;ProbeInstalled=$false;ProbeRemoved=$false;ConfigUnchanged=$false
+    PresetTransactionBeforeSHA256=$null;PresetTransactionUnchanged=$false;ProofComplete=$false
     Requested=$false;OwnedProcess=$false;Exited=$false;ExitCode=$null
     Features=$null;MenuBefore=$null;Editor=$null;PlayerOutput=$null;MenuReturn=$null
     Baseline=$null
 }
 $installation=$null;$root=$null;$cfg=$null;$cfgHash=$null;$plugin=$null;$journal=$null
 $oldBackup=$null;$work=$null;$loader=$null;$probe=$null;$probeHash=$null;$probeInstalled=$false
-$upgraded=$false;$arm=$null;$launchDir=$null;$observation=$null;$launch=$null;$ownedPid=0;$ownedCommand=$false
+$originalOwnsLoader=$null;$presetTxnPath=$null;$presetTxnHash=$null;$upgradeAttempted=$false;$upgraded=$false
+$arm=$null;$launchDir=$null;$observation=$null;$launch=$null;$ownedPid=0;$ownedCommand=$false
 $dataRoot=$null;$steam=$null;$session=0;$token=$null
 
 function Save-Receipt {
     $receipt|ConvertTo-Json -Depth 10|Set-Content -LiteralPath (Join-Path $OutputDirectory 'live-acceptance.json') -Encoding UTF8
+}
+function Get-OptionalHash([string]$Path) {
+    if(Test-Path -LiteralPath $Path -PathType Leaf){return Get-DDHash $Path}
+    'absent'
 }
 function Read-Marker([string]$Name) {
     if(-not $arm){return $null}
@@ -105,23 +113,40 @@ function Remove-Probe {
         $receipt.ProbeRemoved=$true
     }finally{$lock.Dispose()}
 }
-function Restore-Stable {
-    if(-not $upgraded){return}
+function Restore-Original {
+    if(-not $upgradeAttempted){return}
     Assert-DDEditorClosed $root
     if(@(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue).Count){$receipt.Rollback='blocked-editor-active';return}
     try{
+        $changed=$false
         $lock=Enter-DDDeploymentLock $root
         try{
-            $current=Read-DDJournal $root
-            $currentPlugin=Get-DDHash $plugin
-            if($current.PluginSHA256 -ceq $newHash -and $currentPlugin -ceq $newHash){Undo-DDInstall $root}
-            elseif($current.PluginSHA256 -ceq $oldHash -and $currentPlugin -ceq $oldHash){$receipt.Rollback='already-stable';return}
-            else{throw 'live-rollback-conflict'}
-            Invoke-DDInstall $root $oldBackup $loader $oldHash
+            $journalExists=Test-Path -LiteralPath $journal -PathType Leaf
+            $pluginExists=Test-Path -LiteralPath $plugin -PathType Leaf
+            if($journalExists -ne $pluginExists){throw 'live-rollback-partial-install'}
+            if($journalExists){
+                $current=Read-DDJournal $root
+                $currentPlugin=Get-DDHash $plugin
+                if($current.PluginSHA256 -cne $currentPlugin){throw 'live-rollback-conflict'}
+                if($currentPlugin -ceq $newHash){
+                    Undo-DDInstall $root
+                    $changed=$true
+                }elseif($currentPlugin -cne $oldHash){
+                    throw 'live-rollback-conflict'
+                }
+            }
+            if(-not(Test-Path -LiteralPath $journal) -and -not(Test-Path -LiteralPath $plugin)){
+                Invoke-DDInstall $root $oldBackup $loader $oldHash
+                $changed=$true
+            }
         }finally{$lock.Dispose()}
         $restored=Read-DDJournal $root
-        if($restored.PluginSHA256 -cne $oldHash -or (Get-DDHash $plugin) -cne $oldHash -or (Get-DDLoaderState $root) -ne 'Pinned' -or (Get-DDHash $cfg) -cne $cfgHash){throw 'live-rollback-postcheck'}
-        $receipt.Rollback='restored-original-0.2.1'
+        if($restored.PluginSHA256 -cne $oldHash -or (Get-DDHash $plugin) -cne $oldHash -or
+           (Get-DDLoaderState $root) -ne 'Pinned' -or [bool]$restored.OwnsLoader -ne [bool]$originalOwnsLoader -or
+           (Get-DDHash $cfg) -cne $cfgHash -or (Get-OptionalHash $presetTxnPath) -cne $presetTxnHash){
+            throw 'live-rollback-postcheck'
+        }
+        $receipt.Rollback=if($changed){'restored-original-0.2.1'}else{'already-original-0.2.1'}
     }catch{
         $receipt.Rollback='failed'
         $receipt.RollbackReason=if($_.Exception.Message -cmatch '^live-[a-z0-9.-]+$'){$_.Exception.Message}else{$_.Exception.GetType().Name}
@@ -147,10 +172,13 @@ try{
     if(-not [Environment]::UserInteractive){throw 'live-interactive'}
     $principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
     if($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'live-elevated'}
-    if((Get-FileHash -LiteralPath (Join-Path $RuntimeDirectory 'DDOptimizer.dll') -Algorithm SHA256).Hash -cne $newHash){throw 'live-runtime-artifact'}
-    $build=Get-Content -LiteralPath (Join-Path $RuntimeDirectory 'build.json') -Raw|ConvertFrom-Json
-    if($build.PluginSHA256 -cne $newHash -or $build.Version -cne '0.2.1'){throw 'live-runtime-metadata'}
+    if($SetupSHA256 -cnotmatch '^[A-F0-9]{64}$' -or -not(Test-Path -LiteralPath $SetupExe -PathType Leaf) -or
+       (Get-FileHash -LiteralPath $SetupExe -Algorithm SHA256).Hash -cne $SetupSHA256){throw 'live-setup-artifact'}
+    $receipt.SetupSHA256=$SetupSHA256
     if((Get-FileHash -LiteralPath $BepInExZip -Algorithm SHA256).Hash -cne $bepHash){throw 'live-bepinex-artifact'}
+    $self=Start-Process -FilePath $SetupExe -ArgumentList '/selftest' -PassThru -Wait -WindowStyle Hidden
+    try{$selfCode=$self.ExitCode}finally{$self.Dispose()}
+    if($selfCode -ne 0){throw 'live-setup-selftest'}
 
     $installation=Find-DDInstallation ''
     $root=$installation.Root
@@ -172,12 +200,18 @@ try{
         OtherExtensions=$otherExtensions
         DDScenarioSHA256=if(Test-Path -LiteralPath $scenarioProbe -PathType Leaf){Get-DDHash $scenarioProbe}else{'absent'}
         DDStatusLiveProbeSHA256=if(Test-Path -LiteralPath $statusProbe -PathType Leaf){Get-DDHash $statusProbe}else{'absent'}
+        OwnsLoader=[bool]$record.OwnsLoader
     }
     if($record.PluginSHA256 -cne $oldHash -or $installedHash -cne $oldHash -or $loaderState -ne 'Pinned' -or $otherExtensions){throw 'live-legacy021-baseline'}
+    $originalOwnsLoader=[bool]$record.OwnsLoader
+    $receipt.OriginalOwnsLoader=$originalOwnsLoader
     $stage=Get-DDSafePath $root $record.Stage
     if(-not(Test-Path -LiteralPath (Get-DDSafePath $root ($record.Stage+'/ready')) -PathType Leaf) -or @(Get-ChildItem -LiteralPath $stage -Force).Count -ne 1 -or (Test-Path -LiteralPath (Get-DDSafePath $root 'DDOptimizer-0.2.lock'))){throw 'live-install-recovery'}
     Assert-Preset $cfg
     $cfgHash=Get-DDHash $cfg
+    $presetTxnPath=Get-DDSafePath $root 'DDOptimizer-0.2-gui-preset/transaction.json'
+    $presetTxnHash=Get-OptionalHash $presetTxnPath
+    $receipt.PresetTransactionBeforeSHA256=$presetTxnHash
 
     $metadata=[IO.File]::ReadAllLines((Get-DDSafePath $root 'Dynamic Dungeons Editor_Data/app.info'))
     if($metadata.Length -lt 2 -or @($metadata[0..1]|Where-Object {$_ -notmatch '^[A-Za-z0-9][A-Za-z0-9 ._-]{0,80}$' -or $_ -match '[ .]$'}).Count){throw 'live-profile-identity'}
@@ -187,7 +221,7 @@ try{
     Assert-NoRecovery 'before'
 
     $work=New-DDWorkDirectory
-    $oldBackup=Join-Path $work 'DDOptimizer-0.2.0.dll'
+    $oldBackup=Join-Path $work 'DDOptimizer-original-0.2.1.dll'
     [IO.File]::Copy($plugin,$oldBackup,$false)
     if((Get-DDHash $oldBackup) -cne $oldHash){throw 'live-legacy021-backup'}
     $loader=Expand-DDLoader $work $BepInExZip
@@ -197,10 +231,31 @@ try{
     $receipt.ProbeSHA256=$probeHash
 
     $receipt.Stage='upgrade'
-    & (Join-Path $PSScriptRoot '../scripts/Update-UserPreset.ps1') -GameRoot $root -BepInExZip $BepInExZip -BuildDirectory $RuntimeDirectory -Choice Apply
+    $upgradeAttempted=$true
+    $envNames=@('DDOPTIMIZER_E2E_ROOT','DDOPTIMIZER_E2E_LOG','HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY')
+    $savedEnv=@{}
+    foreach($name in $envNames){$savedEnv[$name]=[Environment]::GetEnvironmentVariable($name,'Process')}
+    try{
+        $env:DDOPTIMIZER_E2E_ROOT=$root
+        $env:DDOPTIMIZER_E2E_LOG=Join-Path $work 'setup-upgrade.log'
+        $env:HTTP_PROXY='http://127.0.0.1:9';$env:HTTPS_PROXY='http://127.0.0.1:9';$env:ALL_PROXY='http://127.0.0.1:9';$env:NO_PROXY=''
+        $setup=Start-Process -FilePath $SetupExe -ArgumentList '/install-only-e2e' -PassThru -Wait -WindowStyle Hidden
+        try{$setupCode=$setup.ExitCode}finally{$setup.Dispose()}
+        $receipt.SetupExitCode=$setupCode
+        if($setupCode -ne 0){throw 'live-setup-upgrade'}
+    }finally{
+        foreach($name in $envNames){
+            if($null -eq $savedEnv[$name]){Remove-Item -Path ('Env:'+$name) -ErrorAction SilentlyContinue}
+            else{Set-Item -Path ('Env:'+$name) -Value $savedEnv[$name]}
+        }
+    }
     $upgraded=$true;$receipt.RuntimeUpdated=$true
-    if((Read-DDJournal $root).PluginSHA256 -cne $newHash -or (Get-DDHash $plugin) -cne $newHash -or (Get-DDLoaderState $root) -ne 'Pinned' -or (Get-DDHash $cfg) -cne $cfgHash){throw 'live-upgrade-postcheck'}
+    $newRecord=Read-DDJournal $root
+    if($newRecord.PluginSHA256 -cne $newHash -or (Get-DDHash $plugin) -cne $newHash -or (Get-DDLoaderState $root) -ne 'Pinned' -or
+       [bool]$newRecord.OwnsLoader -ne [bool]$originalOwnsLoader -or (Get-DDHash $cfg) -cne $cfgHash){throw 'live-upgrade-postcheck'}
     $receipt.ConfigUnchanged=$true
+    if((Get-OptionalHash $presetTxnPath) -cne $presetTxnHash){throw 'live-preset-transaction-changed'}
+    $receipt.PresetTransactionUnchanged=$true
 
     $receipt.Stage='probe-install'
     # Probe filename intentionally reuses DDScenario.dll because Test-DDOtherExtensions
@@ -278,9 +333,15 @@ try{
 
     $receipt.Stage='cleanup'
     Remove-Probe
-    if((Read-DDJournal $root).PluginSHA256 -cne $newHash -or (Get-DDHash $plugin) -cne $newHash -or (Get-DDLoaderState $root) -ne 'Pinned' -or
-       (Get-DDHash $cfg) -cne $cfgHash -or (Test-DDOtherExtensions $root)){throw 'live-postcheck'}
-    $receipt.Status='pass';$receipt.Stage='complete';$receipt.Rollback='not-required-0.2.1-retained'
+    $finalCandidate=Read-DDJournal $root
+    if($finalCandidate.PluginSHA256 -cne $newHash -or (Get-DDHash $plugin) -cne $newHash -or (Get-DDLoaderState $root) -ne 'Pinned' -or
+       [bool]$finalCandidate.OwnsLoader -ne [bool]$originalOwnsLoader -or (Get-DDHash $cfg) -cne $cfgHash -or
+       (Get-OptionalHash $presetTxnPath) -cne $presetTxnHash -or (Test-DDOtherExtensions $root)){throw 'live-postcheck'}
+    $receipt.ProofComplete=$true
+    $receipt.Stage='restore'
+    Restore-Original
+    if($receipt.Rollback -cnotin @('restored-original-0.2.1','already-original-0.2.1')){throw 'live-posttest-restore'}
+    $receipt.Status='pass';$receipt.Stage='complete'
 }catch{
     if(-not $receipt.Reason){$receipt.Reason=if($_.Exception.Message -cmatch '^live-[A-Za-z0-9.-]+$'){$_.Exception.Message}else{$_.Exception.GetType().Name}}
 }finally{
@@ -298,9 +359,9 @@ try{
     $editorActive=@(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue).Count -gt 0
     if(-not $editorActive){
         try{Remove-Probe}catch{if(-not $receipt.CleanupReason){$receipt.CleanupReason=$_.Exception.Message}}
-        if($receipt.Status -cne 'pass'){Restore-Stable}
+        if($receipt.Status -cne 'pass'){Restore-Original}
     }else{
-        if($receipt.Status -cne 'pass' -and $upgraded){$receipt.Rollback='blocked-editor-active'}
+        if($receipt.Status -cne 'pass' -and $upgradeAttempted){$receipt.Rollback='blocked-editor-active'}
     }
     if($arm -and -not $editorActive){
         try{
