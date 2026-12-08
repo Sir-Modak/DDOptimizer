@@ -681,156 +681,13 @@ namespace DDOptimizerSetup
         }
     }
 
-    internal sealed class PreparedUpdate
-    {
-        internal string Directory;
-        internal string SetupPath;
-    }
-
-    internal static class UpdatePackage
-    {
-        internal static PreparedUpdate Prepare(string packagePath)
-        {
-            if (String.IsNullOrWhiteSpace(packagePath) || !File.Exists(packagePath))
-                throw new InvalidDataException("Скачанный пакет обновления отсутствует.");
-
-            string directory = Path.Combine(Path.GetTempPath(), "DDOptimizer-Update-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(directory);
-            try
-            {
-                string setup = null;
-                string dependency = null;
-                using (ZipArchive archive = ZipFile.OpenRead(packagePath))
-                {
-                    if (archive.Entries.Count == 0) throw new InvalidDataException("Пакет обновления пуст.");
-                    foreach (ZipArchiveEntry entry in archive.Entries)
-                    {
-                        if (String.IsNullOrEmpty(entry.Name) || entry.FullName.IndexOf('/') >= 0 || entry.FullName.IndexOf('\\') >= 0)
-                            throw new InvalidDataException("Пакет обновления содержит неподдерживаемую структуру.");
-                        string target = Path.Combine(directory, entry.Name);
-                        string full = Path.GetFullPath(target);
-                        if (!String.Equals(Path.GetDirectoryName(full), Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase))
-                            throw new InvalidDataException("Пакет обновления содержит небезопасный путь.");
-                        using (Stream input = entry.Open())
-                        using (FileStream output = new FileStream(full, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                        {
-                            input.CopyTo(output);
-                            output.Flush(true);
-                        }
-                        if (String.Equals(entry.Name, "DDOptimizer-Setup.exe", StringComparison.OrdinalIgnoreCase)) setup = full;
-                        if (String.Equals(entry.Name, Constants.BepInExName, StringComparison.OrdinalIgnoreCase)) dependency = full;
-                    }
-                }
-                if (setup == null || dependency == null)
-                    throw new InvalidDataException("Пакет обновления не содержит Setup или offline dependency.");
-                if (!String.Equals(HashUtil.Sha256(dependency), Constants.BepInExHash, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("BepInEx в пакете обновления не прошёл проверку целостности.");
-                return new PreparedUpdate { Directory = directory, SetupPath = setup };
-            }
-            catch
-            {
-                TryCleanup(directory);
-                throw;
-            }
-        }
-
-        internal static bool SelfTest(string dependencyPath)
-        {
-            string root = Path.Combine(Path.GetTempPath(), "DDOptimizer-Update-SelfTest-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(root);
-            string package = Path.Combine(root, "fixture.zip");
-            PreparedUpdate prepared = null;
-            try
-            {
-                using (ZipArchive archive = ZipFile.Open(package, ZipArchiveMode.Create))
-                {
-                    archive.CreateEntryFromFile(Application.ExecutablePath, "DDOptimizer-Setup.exe", CompressionLevel.NoCompression);
-                    archive.CreateEntryFromFile(dependencyPath, Constants.BepInExName, CompressionLevel.NoCompression);
-                    ZipArchiveEntry readme = archive.CreateEntry("README.txt", CompressionLevel.NoCompression);
-                    using (StreamWriter writer = new StreamWriter(readme.Open())) writer.Write("fixture");
-                }
-                prepared = Prepare(package);
-                if (!File.Exists(prepared.SetupPath) || !File.Exists(Path.Combine(prepared.Directory, Constants.BepInExName))) return false;
-                TryCleanup(prepared.Directory);
-                prepared = null;
-
-                string bad = Path.Combine(root, "bad.zip");
-                using (ZipArchive archive = ZipFile.Open(bad, ZipArchiveMode.Create))
-                {
-                    ZipArchiveEntry entry = archive.CreateEntry("README.txt", CompressionLevel.NoCompression);
-                    using (StreamWriter writer = new StreamWriter(entry.Open())) writer.Write("missing setup");
-                }
-                try { Prepare(bad); return false; }
-                catch (InvalidDataException) { }
-                return true;
-            }
-            finally
-            {
-                if (prepared != null) TryCleanup(prepared.Directory);
-                try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch { }
-            }
-        }
-
-        internal static Process Launch(PreparedUpdate update, string gameRoot)
-        {
-            if (update == null || String.IsNullOrEmpty(update.SetupPath) || !File.Exists(update.SetupPath))
-                throw new InvalidOperationException("Подготовленный Setup отсутствует.");
-            GameInstallation target = SteamLocator.ValidateBrowsedRoot(gameRoot);
-            if (target == null || !target.Supported) throw new InvalidOperationException("Текущая папка DD больше не проходит структурную проверку.");
-
-            ProcessStartInfo info = new ProcessStartInfo();
-            info.FileName = update.SetupPath;
-            info.Arguments = "/apply-update /update-root \"" + EscapeArgument(target.Root) + "\" /update-cleanup \"" + EscapeArgument(update.Directory) +
-                "\" /update-parent-pid " + Process.GetCurrentProcess().Id.ToString();
-            info.WorkingDirectory = update.Directory;
-            info.UseShellExecute = false;
-            Process process = Process.Start(info);
-            if (process == null) throw new InvalidOperationException("Новый Setup не был запущен.");
-            return process;
-        }
-
-        internal static void TryCleanup(string directory)
-        {
-            if (String.IsNullOrEmpty(directory)) return;
-            try
-            {
-                string full = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar);
-                string temp = Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-                if (!full.StartsWith(temp, StringComparison.OrdinalIgnoreCase) ||
-                    !Path.GetFileName(full).StartsWith("DDOptimizer-Update-", StringComparison.Ordinal))
-                    return;
-
-                string self = Path.GetFullPath(Application.ExecutablePath);
-                foreach (string file in Directory.GetFiles(full))
-                {
-                    string item = Path.GetFullPath(file);
-                    if (String.Equals(item, self, StringComparison.OrdinalIgnoreCase))
-                        MoveFileEx(item, null, 4);
-                    else
-                        File.Delete(item);
-                }
-                try { Directory.Delete(full, false); }
-                catch { MoveFileEx(full, null, 4); }
-            }
-            catch { }
-        }
-
-        private static string EscapeArgument(string value)
-        {
-            return (value ?? "").Replace("\"", "\\\"");
-        }
-
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        private static extern bool MoveFileEx(string existing, string replacement, int flags);
-    }
-
     internal sealed class CommandLineOptions
     {
         internal bool Uninstall;
         internal bool ApplyUpdate;
         internal string UpdateRoot;
-        internal string UpdateCleanup;
-        internal int UpdateParentPid;
+        internal string UpdateTemp;
+        internal int WaitManagerPid;
 
         internal static CommandLineOptions Parse(string[] args)
         {
@@ -838,37 +695,81 @@ namespace DDOptimizerSetup
             for (int i = 0; i < (args == null ? 0 : args.Length); i++)
             {
                 string arg = args[i];
-                if (String.Equals(arg, "/uninstall", StringComparison.OrdinalIgnoreCase)) result.Uninstall = true;
-                else if (String.Equals(arg, "/apply-update", StringComparison.OrdinalIgnoreCase)) result.ApplyUpdate = true;
-                else if (String.Equals(arg, "/update-root", StringComparison.OrdinalIgnoreCase))
+                if (String.Equals(arg, "/uninstall", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (++i >= args.Length || String.IsNullOrWhiteSpace(args[i])) throw new ArgumentException("Missing /update-root value.");
+                    result.Uninstall = true;
+                }
+                else if (String.Equals(arg, "/apply-update", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (++i >= args.Length || String.IsNullOrWhiteSpace(args[i])) throw new ArgumentException("Missing /apply-update DD root.");
+                    result.ApplyUpdate = true;
                     result.UpdateRoot = Path.GetFullPath(args[i]);
                 }
-                else if (String.Equals(arg, "/update-cleanup", StringComparison.OrdinalIgnoreCase))
-                {
-                    if (++i >= args.Length || String.IsNullOrWhiteSpace(args[i])) throw new ArgumentException("Missing /update-cleanup value.");
-                    result.UpdateCleanup = Path.GetFullPath(args[i]);
-                }
-                else if (String.Equals(arg, "/update-parent-pid", StringComparison.OrdinalIgnoreCase))
+                else if (String.Equals(arg, "/wait-manager-pid", StringComparison.OrdinalIgnoreCase))
                 {
                     int pid;
-                    if (++i >= args.Length || !Int32.TryParse(args[i], out pid) || pid <= 0) throw new ArgumentException("Invalid /update-parent-pid value.");
-                    result.UpdateParentPid = pid;
+                    if (++i >= args.Length || !Int32.TryParse(args[i], out pid) || pid <= 0) throw new ArgumentException("Invalid /wait-manager-pid value.");
+                    result.WaitManagerPid = pid;
+                }
+                else if (String.Equals(arg, "/update-temp", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (++i >= args.Length || String.IsNullOrWhiteSpace(args[i])) throw new ArgumentException("Missing /update-temp value.");
+                    result.UpdateTemp = Path.GetFullPath(args[i]);
                 }
             }
-            if (result.ApplyUpdate && String.IsNullOrEmpty(result.UpdateRoot))
-                throw new ArgumentException("/apply-update requires /update-root.");
+            if (result.ApplyUpdate && (String.IsNullOrEmpty(result.UpdateRoot) || result.WaitManagerPid <= 0 || String.IsNullOrEmpty(result.UpdateTemp)))
+                throw new ArgumentException("Incomplete update handoff.");
             return result;
         }
 
         internal static bool SelfTest()
         {
             string root = Path.Combine(Path.GetTempPath(), "DD Root");
-            CommandLineOptions value = Parse(new string[] { "/apply-update", "/update-root", root, "/update-cleanup", Path.GetTempPath(), "/update-parent-pid", "42" });
-            return value.ApplyUpdate && !value.Uninstall && value.UpdateParentPid == 42 &&
-                String.Equals(value.UpdateRoot, Path.GetFullPath(root), StringComparison.OrdinalIgnoreCase);
+            string temp = Path.Combine(Path.GetTempPath(), "DDOptimizer-Update-selftest");
+            CommandLineOptions value = Parse(new string[] { "/apply-update", root, "/wait-manager-pid", "42", "/update-temp", temp });
+            return value.ApplyUpdate && !value.Uninstall && value.WaitManagerPid == 42 &&
+                String.Equals(value.UpdateRoot, Path.GetFullPath(root), StringComparison.OrdinalIgnoreCase) &&
+                String.Equals(value.UpdateTemp, Path.GetFullPath(temp), StringComparison.OrdinalIgnoreCase);
         }
+    }
+
+    internal static class UpdateChildCleanup
+    {
+        internal static void TryCleanup(string root)
+        {
+            if (String.IsNullOrWhiteSpace(root)) return;
+            try
+            {
+                string full = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar);
+                string temp = Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                if (!full.StartsWith(temp, StringComparison.OrdinalIgnoreCase) ||
+                    !Path.GetFileName(full).StartsWith("DDOptimizer-Update-", StringComparison.Ordinal))
+                    return;
+
+                string self = Path.GetFullPath(Application.ExecutablePath);
+                if (Directory.Exists(full))
+                {
+                    foreach (string file in Directory.GetFiles(full, "*", SearchOption.AllDirectories))
+                    {
+                        string item = Path.GetFullPath(file);
+                        if (String.Equals(item, self, StringComparison.OrdinalIgnoreCase)) continue;
+                        try { File.Delete(item); } catch { }
+                    }
+                    string[] dirs = Directory.GetDirectories(full, "*", SearchOption.AllDirectories);
+                    Array.Sort(dirs, delegate(string a, string b) { return b.Length.CompareTo(a.Length); });
+                    foreach (string dir in dirs)
+                    {
+                        try { if (Directory.Exists(dir) && Directory.GetFileSystemEntries(dir).Length == 0) Directory.Delete(dir); } catch { }
+                    }
+                }
+                MoveFileEx(self, null, 4);
+                MoveFileEx(full, null, 4);
+            }
+            catch { }
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool MoveFileEx(string existing, string replacement, int flags);
     }
 
     internal sealed class UpdateCheckRequest
@@ -878,7 +779,7 @@ namespace DDOptimizerSetup
 
     internal sealed class UpdateDownloadRequest
     {
-        internal UpdateManifest Manifest;
+        internal UpdateCheckResult Check;
         internal string GameRoot;
     }
 
@@ -1104,7 +1005,7 @@ namespace DDOptimizerSetup
             updateWorker.DoWork += UpdateWorkerDoWork;
             updateWorker.RunWorkerCompleted += UpdateWorkerCompleted;
 
-            FormClosed += delegate { UpdatePackage.TryCleanup(cleanupAfterExit); };
+            FormClosed += delegate { UpdateChildCleanup.TryCleanup(cleanupAfterExit); };
             Shown += delegate
             {
                 LoadInstallations(preferredGameRoot);
@@ -1272,7 +1173,7 @@ namespace DDOptimizerSetup
             restoreConfig.Enabled = !busy;
             checkUpdates.Enabled = !busy;
             directManifest.Enabled = !busy;
-            downloadUpdate.Enabled = !busy && checkedUpdate != null && checkedUpdate.State == UpdateCheckState.Available;
+            downloadUpdate.Enabled = !busy && checkedUpdate != null && checkedUpdate.Status == UpdateCheckStatus.Available;
             progress.Visible = busy;
         }
 
@@ -1290,7 +1191,7 @@ namespace DDOptimizerSetup
 
         private void BeginUpdateDownload(object sender, EventArgs e)
         {
-            if (worker.IsBusy || updateWorker.IsBusy || checkedUpdate == null || checkedUpdate.State != UpdateCheckState.Available) return;
+            if (worker.IsBusy || updateWorker.IsBusy || checkedUpdate == null || checkedUpdate.Status != UpdateCheckStatus.Available) return;
             GameInstallation item = Selected;
             if (item == null || !item.Supported || !item.HasJournal)
             {
@@ -1305,7 +1206,7 @@ namespace DDOptimizerSetup
             SetBusy(true);
             updateStatus.ForeColor = SystemColors.ControlText;
             updateStatus.Text = "Скачиваю и проверяю пакет…";
-            updateWorker.RunWorkerAsync(new UpdateDownloadRequest { Manifest = checkedUpdate.Manifest, GameRoot = item.Root });
+            updateWorker.RunWorkerAsync(new UpdateDownloadRequest { Check = checkedUpdate, GameRoot = item.Root });
         }
 
         private void OpenReleaseNotes(object sender, LinkLabelLinkClickedEventArgs e)
@@ -1329,24 +1230,14 @@ namespace DDOptimizerSetup
                 IUpdateSource source = String.IsNullOrWhiteSpace(check.DirectManifestUrl)
                     ? (IUpdateSource)new GitHubReleaseUpdateSource(false)
                     : new DirectUrlUpdateSource(check.DirectManifestUrl);
-                e.Result = UpdateClient.Check(source, new HttpsUpdateTransport(), Constants.Version, Constants.Version);
+                e.Result = new UpdateClient(new HttpsUpdateTransport()).Check(source, Constants.Version, Constants.Version);
                 return;
             }
 
             UpdateDownloadRequest download = e.Argument as UpdateDownloadRequest;
             if (download == null) throw new InvalidOperationException("Unknown update operation.");
-            string temporary = Path.Combine(Path.GetTempPath(), "DDOptimizer-Update-Download-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(temporary);
-            try
-            {
-                string package = UpdateClient.DownloadVerified(download.Manifest, new HttpsUpdateTransport(), temporary);
-                PreparedUpdate prepared = UpdatePackage.Prepare(package);
-                e.Result = new UpdateDownloadResult { Prepared = prepared, GameRoot = download.GameRoot };
-            }
-            finally
-            {
-                try { Directory.Delete(temporary, true); } catch { }
-            }
+            PreparedUpdate prepared = new UpdateClient(new HttpsUpdateTransport()).DownloadAndPrepare(download.Check);
+            e.Result = new UpdateDownloadResult { Prepared = prepared, GameRoot = download.GameRoot };
         }
 
         private void UpdateWorkerCompleted(object sender, RunWorkerCompletedEventArgs e)
@@ -1365,9 +1256,9 @@ namespace DDOptimizerSetup
             {
                 checkedUpdate = check;
                 updateStatus.Text = check.Message;
-                updateStatus.ForeColor = check.State == UpdateCheckState.Available ? Color.DarkGreen :
-                    (check.State == UpdateCheckState.InstallerTooOld ? Color.DarkOrange : SystemColors.ControlText);
-                downloadUpdate.Enabled = check.State == UpdateCheckState.Available;
+                updateStatus.ForeColor = check.Status == UpdateCheckStatus.Available ? Color.DarkGreen :
+                    (check.Status == UpdateCheckStatus.InstallerTooOld ? Color.DarkOrange : SystemColors.ControlText);
+                downloadUpdate.Enabled = check.Status == UpdateCheckStatus.Available;
                 releaseNotes.Visible = check.Manifest != null && check.Manifest.ReleaseNotesUri != null;
                 return;
             }
@@ -1376,7 +1267,7 @@ namespace DDOptimizerSetup
             if (download == null) return;
             try
             {
-                using (Process process = UpdatePackage.Launch(download.Prepared, download.GameRoot))
+                using (Process process = UpdateHandoff.Start(download.Prepared, download.GameRoot, Process.GetCurrentProcess().Id))
                 {
                     updateStatus.ForeColor = Color.DarkGreen;
                     updateStatus.Text = "Проверенный Setup запущен. Передаю ему обновление…";
@@ -1385,7 +1276,7 @@ namespace DDOptimizerSetup
             }
             catch (Exception ex)
             {
-                UpdatePackage.TryCleanup(download.Prepared == null ? null : download.Prepared.Directory);
+                UpdatePackage.TryDeleteTree(download.Prepared == null ? null : download.Prepared.TempDirectory);
                 updateStatus.ForeColor = Color.DarkRed;
                 updateStatus.Text = "Новый Setup не запущен; текущая версия не изменена: " + ex.Message;
             }
@@ -1611,7 +1502,6 @@ namespace DDOptimizerSetup
                 if (!UpdateManifestParser.SelfTest()) return 16;
                 if (!CommandLineOptions.SelfTest()) return 17;
                 if (!RegistryIntegration.SelfTest()) return 18;
-                if (!UpdatePackage.SelfTest(dependency)) return 19;
                 return 0;
             }
             catch { return 20; }
@@ -1641,7 +1531,7 @@ namespace DDOptimizerSetup
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new MainForm(options.Uninstall, options.UpdateRoot, options.ApplyUpdate, options.UpdateCleanup, options.UpdateParentPid));
+            Application.Run(new MainForm(options.Uninstall, options.UpdateRoot, options.ApplyUpdate, options.UpdateTemp, options.WaitManagerPid));
             return 0;
         }
     }
