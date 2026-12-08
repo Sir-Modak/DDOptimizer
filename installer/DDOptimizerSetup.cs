@@ -1,0 +1,970 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Net;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+[assembly: AssemblyTitle("DDOptimizer Setup")]
+[assembly: AssemblyProduct("DDOptimizer")]
+[assembly: AssemblyCompany("DDOptimizer")]
+[assembly: AssemblyVersion("0.2.0.0")]
+[assembly: AssemblyFileVersion("0.2.0.0")]
+
+namespace DDOptimizerSetup
+{
+    internal static class Constants
+    {
+        internal const string Version = "0.2.0";
+        internal const string AppId = "1694430";
+        internal const string BuildId = "26266074";
+        internal const string GameHash = "A3416F140BE5EEF52E235E877E0D95219189B62C1CE3135D4461BD9D8900FE2A";
+        internal const string PluginHash = "00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36";
+        internal const string BepInExName = "BepInEx_win_x64_5.4.23.4.zip";
+        internal const string BepInExUrl = "https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.4/BepInEx_win_x64_5.4.23.4.zip";
+        internal const string BepInExHash = "F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7";
+        internal const string JournalName = "DDOptimizer-0.2-install.json";
+        internal const string PluginRelative = @"BepInEx\plugins\DDOptimizer.dll";
+        internal const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\DDOptimizer";
+    }
+
+    internal sealed class PayloadItem
+    {
+        internal readonly string Resource;
+        internal readonly string Relative;
+        internal PayloadItem(string resource, string relative)
+        {
+            Resource = resource;
+            Relative = relative;
+        }
+    }
+
+    internal static class HashUtil
+    {
+        internal static string Sha256(string path)
+        {
+            using (FileStream stream = File.OpenRead(path))
+            using (SHA256 sha = SHA256.Create())
+            {
+                return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "");
+            }
+        }
+    }
+
+    internal static class Payload
+    {
+        private static readonly PayloadItem[] Items = new PayloadItem[]
+        {
+            new PayloadItem("DDOptimizer.Payload.DDOptimizer.dll", @"build\DDOptimizer.dll"),
+            new PayloadItem("DDOptimizer.Payload.build.json", @"build\build.json"),
+            new PayloadItem("DDOptimizer.Payload.Common.ps1", @"scripts\Common.ps1"),
+            new PayloadItem("DDOptimizer.Payload.Dependencies.psd1", @"scripts\Dependencies.psd1"),
+            new PayloadItem("DDOptimizer.Payload.LoaderFiles.json", @"scripts\LoaderFiles.json"),
+            new PayloadItem("DDOptimizer.Payload.Deployment.ps1", @"scripts\Deployment.ps1"),
+            new PayloadItem("DDOptimizer.Payload.UserPreset.ps1", @"scripts\UserPreset.ps1"),
+            new PayloadItem("DDOptimizer.Payload.TestPresetParser.ps1", @"scripts\Test-PresetParser.ps1"),
+            new PayloadItem("DDOptimizer.Payload.InstallUserPreset.ps1", @"scripts\Install-UserPreset.ps1"),
+            new PayloadItem("DDOptimizer.Payload.RestoreUserPreset.ps1", @"scripts\Restore-UserPreset.ps1"),
+            new PayloadItem("DDOptimizer.Payload.Uninstall.ps1", @"scripts\Uninstall.ps1")
+        };
+
+        internal static string Extract()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "DDOptimizer-GUI-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            Assembly assembly = Assembly.GetExecutingAssembly();
+            try
+            {
+                foreach (PayloadItem item in Items)
+                {
+                    string target = Path.Combine(root, item.Relative);
+                    Directory.CreateDirectory(Path.GetDirectoryName(target));
+                    using (Stream input = assembly.GetManifestResourceStream(item.Resource))
+                    {
+                        if (input == null) throw new InvalidDataException("В установщике отсутствует ресурс: " + item.Resource);
+                        using (FileStream output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        {
+                            input.CopyTo(output);
+                            output.Flush(true);
+                        }
+                    }
+                }
+                string plugin = Path.Combine(root, @"build\DDOptimizer.dll");
+                if (!String.Equals(HashUtil.Sha256(plugin), Constants.PluginHash, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Встроенная DDOptimizer.dll не совпадает с принятой 0.2.0.");
+                string preset = File.ReadAllText(Path.Combine(root, @"scripts\UserPreset.ps1"), Encoding.UTF8);
+                if (preset.IndexOf("SessionMonitor=[ordered]@{Enabled='false'}", StringComparison.Ordinal) < 0)
+                    throw new InvalidDataException("Встроенный пользовательский preset не отключает мониторинг.");
+                return root;
+            }
+            catch
+            {
+                TryDelete(root);
+                throw;
+            }
+        }
+
+        internal static void TryDelete(string root)
+        {
+            if (String.IsNullOrEmpty(root)) return;
+            try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch { }
+        }
+    }
+
+    internal sealed class GameInstallation
+    {
+        internal string Root;
+        internal string BuildId;
+        internal string GameHash;
+        internal bool Supported;
+        internal bool Installed;
+        internal string Problem;
+
+        public override string ToString()
+        {
+            string state = Supported ? "поддерживается" : "НЕ ПОДДЕРЖИВАЕТСЯ";
+            if (Installed) state += ", DDOptimizer установлен";
+            return Root + "  —  build " + (String.IsNullOrEmpty(BuildId) ? "?" : BuildId) + "  —  " + state;
+        }
+    }
+
+    internal static class SteamLocator
+    {
+        private static string ReadRegistry(RegistryHive hive, string subkey, string name, RegistryView view)
+        {
+            try
+            {
+                using (RegistryKey baseKey = RegistryKey.OpenBaseKey(hive, view))
+                using (RegistryKey key = baseKey.OpenSubKey(subkey))
+                {
+                    object value = key == null ? null : key.GetValue(name);
+                    return value as string;
+                }
+            }
+            catch { return null; }
+        }
+
+        internal static List<GameInstallation> Find()
+        {
+            HashSet<string> libraries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            AddSteamRoot(libraries, ReadRegistry(Registry.CurrentUser, @"Software\Valve\Steam", "SteamPath", RegistryView.Registry64));
+            AddSteamRoot(libraries, ReadRegistry(Registry.LocalMachine, @"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath", RegistryView.Registry64));
+            AddSteamRoot(libraries, ReadRegistry(Registry.LocalMachine, @"SOFTWARE\Valve\Steam", "InstallPath", RegistryView.Registry64));
+
+            List<GameInstallation> found = new List<GameInstallation>();
+            foreach (string library in libraries)
+            {
+                string manifest = Path.Combine(library, @"steamapps\appmanifest_" + Constants.AppId + ".acf");
+                if (!File.Exists(manifest)) continue;
+                try
+                {
+                    string text = File.ReadAllText(manifest);
+                    string appid = Match(text, "appid", @"\d+");
+                    string build = Match(text, "buildid", @"\d+");
+                    string folder = Match(text, "installdir", @"[^""\r\n]+");
+                    if (appid != Constants.AppId || String.IsNullOrEmpty(folder)) continue;
+                    string root = Path.GetFullPath(Path.Combine(library, @"steamapps\common", folder));
+                    GameInstallation item = Validate(root, build);
+                    if (item != null && !ContainsRoot(found, item.Root)) found.Add(item);
+                }
+                catch { }
+            }
+
+            string registered = RegistryIntegration.ReadInstallLocation();
+            if (!String.IsNullOrEmpty(registered) && Directory.Exists(registered) && !ContainsRoot(found, registered))
+            {
+                GameInstallation item = Validate(registered, ReadBuildIdFromRoot(registered));
+                if (item != null) found.Insert(0, item);
+            }
+
+            found.Sort(delegate(GameInstallation a, GameInstallation b)
+            {
+                if (a.Installed != b.Installed) return a.Installed ? -1 : 1;
+                if (a.Supported != b.Supported) return a.Supported ? -1 : 1;
+                return StringComparer.OrdinalIgnoreCase.Compare(a.Root, b.Root);
+            });
+            return found;
+        }
+
+        private static bool ContainsRoot(List<GameInstallation> list, string root)
+        {
+            foreach (GameInstallation item in list)
+                if (String.Equals(item.Root, root, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
+        private static void AddSteamRoot(HashSet<string> libraries, string steam)
+        {
+            if (String.IsNullOrWhiteSpace(steam)) return;
+            string root;
+            try { root = Path.GetFullPath(steam.Replace('/', '\\')); } catch { return; }
+            if (!Directory.Exists(root)) return;
+            libraries.Add(root);
+            string vdf = Path.Combine(root, @"steamapps\libraryfolders.vdf");
+            if (!File.Exists(vdf)) return;
+            try
+            {
+                string text = File.ReadAllText(vdf);
+                MatchCollection matches = Regex.Matches(text, @"(?m)^\s*""(?:path|\d+)""\s*""([^""\r\n]+)""");
+                foreach (Match match in matches)
+                {
+                    string value = match.Groups[1].Value.Replace(@"\\", @"\");
+                    if (Path.IsPathRooted(value) && Directory.Exists(value)) libraries.Add(Path.GetFullPath(value));
+                }
+            }
+            catch { }
+        }
+
+        private static string Match(string text, string key, string valuePattern)
+        {
+            Match m = Regex.Match(text, @"(?m)^\s*""" + Regex.Escape(key) + @"""\s*""(" + valuePattern + @")""");
+            return m.Success ? m.Groups[1].Value : null;
+        }
+
+        private static string ReadBuildIdFromRoot(string root)
+        {
+            try
+            {
+                DirectoryInfo common = Directory.GetParent(root);
+                DirectoryInfo steamapps = common == null ? null : common.Parent;
+                if (common == null || steamapps == null || !String.Equals(common.Name, "common", StringComparison.OrdinalIgnoreCase)) return null;
+                string manifest = Path.Combine(steamapps.FullName, "appmanifest_" + Constants.AppId + ".acf");
+                if (!File.Exists(manifest)) return null;
+                return Match(File.ReadAllText(manifest), "buildid", @"\d+");
+            }
+            catch { return null; }
+        }
+
+        internal static GameInstallation Validate(string root, string buildId)
+        {
+            try
+            {
+                if (String.IsNullOrWhiteSpace(root)) return null;
+                root = Path.GetFullPath(root.TrimEnd('\\', '/'));
+                string exe = Path.Combine(root, "Dynamic Dungeons Editor.exe");
+                string assembly = Path.Combine(root, @"Dynamic Dungeons Editor_Data\Managed\Assembly-CSharp.dll");
+                if (!File.Exists(exe) || !File.Exists(assembly)) return null;
+
+                string hash = HashUtil.Sha256(assembly);
+                string journal = Path.Combine(root, Constants.JournalName);
+                string plugin = Path.Combine(root, Constants.PluginRelative);
+                bool installed = File.Exists(journal) && File.Exists(plugin) &&
+                    String.Equals(HashUtil.Sha256(plugin), Constants.PluginHash, StringComparison.OrdinalIgnoreCase);
+                bool supported = String.Equals(buildId, Constants.BuildId, StringComparison.Ordinal) &&
+                    String.Equals(hash, Constants.GameHash, StringComparison.OrdinalIgnoreCase);
+
+                GameInstallation result = new GameInstallation();
+                result.Root = root;
+                result.BuildId = buildId;
+                result.GameHash = hash;
+                result.Supported = supported;
+                result.Installed = installed;
+                if (!supported)
+                {
+                    if (!String.Equals(buildId, Constants.BuildId, StringComparison.Ordinal))
+                        result.Problem = "Steam build не совпадает с поддерживаемой " + Constants.BuildId + ".";
+                    else result.Problem = "Assembly-CSharp.dll не совпадает с проверенной сборкой.";
+                }
+                return result;
+            }
+            catch { return null; }
+        }
+
+        internal static GameInstallation ValidateBrowsedRoot(string root)
+        {
+            return Validate(root, ReadBuildIdFromRoot(root));
+        }
+    }
+
+    internal sealed class ProcessResult
+    {
+        internal int ExitCode;
+        internal string Output;
+        internal bool TimedOut;
+    }
+
+    internal static class PowerShellRunner
+    {
+        private static string Quote(string value)
+        {
+            if (value == null) return "\"\"";
+            StringBuilder sb = new StringBuilder();
+            sb.Append('"');
+            int slashes = 0;
+            foreach (char c in value)
+            {
+                if (c == '\\') { slashes++; continue; }
+                if (c == '"')
+                {
+                    sb.Append('\\', slashes * 2 + 1);
+                    sb.Append('"');
+                    slashes = 0;
+                    continue;
+                }
+                if (slashes > 0) { sb.Append('\\', slashes); slashes = 0; }
+                sb.Append(c);
+            }
+            if (slashes > 0) sb.Append('\\', slashes * 2);
+            sb.Append('"');
+            return sb.ToString();
+        }
+
+        internal static ProcessResult Run(string script, string gameRoot, string buildDirectory, string bepInExZip, string choice)
+        {
+            string powershell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
+            if (!File.Exists(powershell)) powershell = "powershell.exe";
+
+            StringBuilder args = new StringBuilder();
+            args.Append("-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ");
+            args.Append(Quote(script));
+            args.Append(" -GameRoot ").Append(Quote(gameRoot));
+            if (!String.IsNullOrEmpty(buildDirectory)) args.Append(" -BuildDirectory ").Append(Quote(buildDirectory));
+            if (!String.IsNullOrEmpty(bepInExZip)) args.Append(" -BepInExZip ").Append(Quote(bepInExZip));
+            if (!String.IsNullOrEmpty(choice)) args.Append(" -Choice ").Append(choice);
+
+            ProcessStartInfo info = new ProcessStartInfo();
+            info.FileName = powershell;
+            info.Arguments = args.ToString();
+            info.WorkingDirectory = Path.GetDirectoryName(script);
+            info.UseShellExecute = false;
+            info.CreateNoWindow = true;
+            info.WindowStyle = ProcessWindowStyle.Hidden;
+            info.RedirectStandardOutput = true;
+            info.RedirectStandardError = true;
+            info.StandardOutputEncoding = Encoding.UTF8;
+            info.StandardErrorEncoding = Encoding.UTF8;
+
+            StringBuilder output = new StringBuilder();
+            object gate = new object();
+            using (Process process = new Process())
+            {
+                process.StartInfo = info;
+                process.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e)
+                {
+                    if (e.Data == null) return;
+                    lock (gate) output.AppendLine(e.Data);
+                };
+                process.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e)
+                {
+                    if (e.Data == null) return;
+                    lock (gate) output.AppendLine(e.Data);
+                };
+                process.Start();
+                process.BeginOutputReadLine();
+                process.BeginErrorReadLine();
+                bool exited = process.WaitForExit(300000);
+                if (!exited)
+                {
+                    try { process.Kill(); } catch { }
+                    return new ProcessResult { ExitCode = -1, Output = output.ToString(), TimedOut = true };
+                }
+                process.WaitForExit();
+                return new ProcessResult { ExitCode = process.ExitCode, Output = output.ToString(), TimedOut = false };
+            }
+        }
+    }
+
+    internal static class DependencyCache
+    {
+        internal static string Ensure(string selected)
+        {
+            if (!String.IsNullOrWhiteSpace(selected))
+            {
+                string local = Path.GetFullPath(selected);
+                if (!File.Exists(local)) throw new FileNotFoundException("Выбранный архив BepInEx не найден.", local);
+                Verify(local);
+                return local;
+            }
+
+            string cacheDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DDOptimizer", "cache");
+            Directory.CreateDirectory(cacheDir);
+            string archive = Path.Combine(cacheDir, Constants.BepInExName);
+            if (File.Exists(archive))
+            {
+                try { Verify(archive); return archive; }
+                catch { try { File.Delete(archive); } catch { } }
+            }
+
+            string temp = archive + "." + Guid.NewGuid().ToString("N") + ".download";
+            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+            try
+            {
+                using (WebClient client = new WebClient())
+                {
+                    client.Headers[HttpRequestHeader.UserAgent] = "DDOptimizer-Setup/0.2.0";
+                    client.DownloadFile(Constants.BepInExUrl, temp);
+                }
+                Verify(temp);
+                if (File.Exists(archive)) File.Delete(archive);
+                File.Move(temp, archive);
+                return archive;
+            }
+            catch
+            {
+                try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+                throw;
+            }
+        }
+
+        private static void Verify(string path)
+        {
+            string hash = HashUtil.Sha256(path);
+            if (!String.Equals(hash, Constants.BepInExHash, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("SHA256 архива BepInEx не совпадает с закреплённой версией 5.4.23.4.");
+        }
+    }
+
+    internal static class RegistryIntegration
+    {
+        internal static string ReadInstallLocation()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(Constants.UninstallKey))
+                {
+                    return key == null ? null : key.GetValue("InstallLocation") as string;
+                }
+            }
+            catch { return null; }
+        }
+
+        internal static string ManagerPath
+        {
+            get
+            {
+                return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "DDOptimizer", "DDOptimizer-Manager.exe");
+            }
+        }
+
+        internal static string Register(string gameRoot)
+        {
+            string manager = ManagerPath;
+            string dir = Path.GetDirectoryName(manager);
+            Directory.CreateDirectory(dir);
+            if (!String.Equals(Path.GetFullPath(Application.ExecutablePath), Path.GetFullPath(manager), StringComparison.OrdinalIgnoreCase))
+                File.Copy(Application.ExecutablePath, manager, true);
+
+            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(Constants.UninstallKey))
+            {
+                key.SetValue("DisplayName", "DDOptimizer 0.2.0");
+                key.SetValue("DisplayVersion", Constants.Version);
+                key.SetValue("Publisher", "DDOptimizer");
+                key.SetValue("InstallLocation", gameRoot);
+                key.SetValue("DisplayIcon", manager);
+                key.SetValue("UninstallString", "\"" + manager + "\" /uninstall");
+                key.SetValue("NoModify", 1, RegistryValueKind.DWord);
+                key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
+            }
+            return manager;
+        }
+
+        internal static void Unregister()
+        {
+            try { Registry.CurrentUser.DeleteSubKeyTree(Constants.UninstallKey, false); } catch { }
+            string manager = ManagerPath;
+            try
+            {
+                if (!File.Exists(manager)) return;
+                if (!String.Equals(Path.GetFullPath(manager), Path.GetFullPath(Application.ExecutablePath), StringComparison.OrdinalIgnoreCase))
+                    File.Delete(manager);
+                else MoveFileEx(manager, null, 4);
+            }
+            catch { }
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool MoveFileEx(string existing, string replacement, int flags);
+    }
+
+    internal sealed class OperationRequest
+    {
+        internal bool Install;
+        internal string Root;
+        internal string BepInExZip;
+        internal bool RestoreConfig;
+    }
+
+    internal sealed class OperationResult
+    {
+        internal bool Success;
+        internal string Summary;
+        internal string Details;
+    }
+
+    internal static class InstallerEngine
+    {
+        internal static OperationResult Execute(OperationRequest request)
+        {
+            string payload = null;
+            try
+            {
+                if (Process.GetProcessesByName("Dynamic Dungeons Editor").Length > 0)
+                    return Fail("Закройте Dynamic Dungeons Editor перед изменением установки.", null);
+
+                payload = Payload.Extract();
+                string scripts = Path.Combine(payload, "scripts");
+                if (request.Install)
+                {
+                    string archive;
+                    try { archive = DependencyCache.Ensure(request.BepInExZip); }
+                    catch (Exception ex)
+                    {
+                        return Fail("Не удалось получить проверенный BepInEx 5.4.23.4. Можно выбрать официальный ZIP вручную.", ex.Message);
+                    }
+
+                    ProcessResult result = PowerShellRunner.Run(
+                        Path.Combine(scripts, "Install-UserPreset.ps1"),
+                        request.Root,
+                        Path.Combine(payload, "build"),
+                        archive,
+                        "Apply");
+
+                    if (result.TimedOut) return Fail("Установка превысила допустимое время. Не запускайте редактор; откройте менеджер и проверьте состояние/удаление.", result.Output);
+                    if (result.ExitCode != 0) return Fail(FriendlyFailure(result.Output, true), result.Output);
+
+                    string managerWarning = null;
+                    try { RegistryIntegration.Register(request.Root); }
+                    catch (Exception ex) { managerWarning = " Мод установлен, но запись удаления Windows создать не удалось: " + ex.Message; }
+
+                    return new OperationResult
+                    {
+                        Success = true,
+                        Summary = "DDOptimizer 0.2.0 установлен. Мониторинг и диагностика отключены." + (managerWarning ?? ""),
+                        Details = result.Output
+                    };
+                }
+                else
+                {
+                    StringBuilder details = new StringBuilder();
+                    if (request.RestoreConfig)
+                    {
+                        ProcessResult restore = PowerShellRunner.Run(
+                            Path.Combine(scripts, "Restore-UserPreset.ps1"),
+                            request.Root, null, null, null);
+                        details.AppendLine(restore.Output);
+                        if (restore.TimedOut || restore.ExitCode != 0)
+                            return Fail("Не удалось безопасно восстановить конфигурацию. Удаление остановлено; снимите флажок восстановления только если хотите оставить текущий cfg.", details.ToString());
+                    }
+
+                    ProcessResult uninstall = PowerShellRunner.Run(
+                        Path.Combine(scripts, "Uninstall.ps1"),
+                        request.Root, null, null, null);
+                    details.AppendLine(uninstall.Output);
+                    if (uninstall.TimedOut) return Fail("Удаление превысило допустимое время. Проверьте состояние перед запуском редактора.", details.ToString());
+                    if (uninstall.ExitCode != 0) return Fail(FriendlyFailure(uninstall.Output, false), details.ToString());
+
+                    RegistryIntegration.Unregister();
+                    return new OperationResult
+                    {
+                        Success = true,
+                        Summary = "DDOptimizer удалён. Чужие/изменённые файлы BepInEx не удалялись.",
+                        Details = details.ToString()
+                    };
+                }
+            }
+            catch (Exception ex)
+            {
+                return Fail("Операция не завершена.", ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                Payload.TryDelete(payload);
+            }
+        }
+
+        private static OperationResult Fail(string summary, string details)
+        {
+            return new OperationResult { Success = false, Summary = summary, Details = details ?? "" };
+        }
+
+        private static string FriendlyFailure(string output, bool install)
+        {
+            string text = output ?? "";
+            if (text.IndexOf("Unsupported Steam build or Assembly-CSharp hash", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "Эта версия Dynamic Dungeons Editor не поддерживается.";
+            if (text.IndexOf("Close Dynamic Dungeons Editor", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                text.IndexOf("preset-editor-active", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "Закройте Dynamic Dungeons Editor и повторите операцию.";
+            if (text.IndexOf("Existing loader is incomplete or modified", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "Обнаружена изменённая или неполная установка BepInEx. Файлы не заменены.";
+            if (text.IndexOf("Another DDOptimizer plugin was found", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "Обнаружена другая копия DDOptimizer. Сначала удалите её соответствующим установщиком.";
+            if (text.IndexOf("preset-existing-config-changed", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "Конфигурация DDOptimizer была изменена после предыдущей операции. Автоматическая замена остановлена.";
+            if (text.IndexOf("preset-restore-conflict", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "Конфигурация изменена вручную; безопасное восстановление остановлено.";
+            return install ? "Установка остановлена защитной проверкой. Изменённые или неизвестные файлы не должны заменяться."
+                           : "Удаление остановлено защитной проверкой. Неизвестные/изменённые файлы сохранены.";
+        }
+    }
+
+    internal sealed class MainForm : Form
+    {
+        private readonly ComboBox installations = new ComboBox();
+        private readonly TextBox bepZip = new TextBox();
+        private readonly Label status = new Label();
+        private readonly TextBox log = new TextBox();
+        private readonly Button install = new Button();
+        private readonly Button uninstall = new Button();
+        private readonly Button browse = new Button();
+        private readonly Button browseBep = new Button();
+        private readonly Button refresh = new Button();
+        private readonly CheckBox restoreConfig = new CheckBox();
+        private readonly ProgressBar progress = new ProgressBar();
+        private readonly BackgroundWorker worker = new BackgroundWorker();
+        private readonly bool uninstallRequested;
+
+        internal MainForm(bool uninstallMode)
+        {
+            uninstallRequested = uninstallMode;
+            Text = uninstallMode ? "DDOptimizer 0.2.0 — удаление" : "DDOptimizer 0.2.0 — установка";
+            Font = new Font("Segoe UI", 9F);
+            StartPosition = FormStartPosition.CenterScreen;
+            MinimumSize = new Size(720, 535);
+            Size = new Size(780, 585);
+            MaximizeBox = false;
+
+            TableLayoutPanel root = new TableLayoutPanel();
+            root.Dock = DockStyle.Fill;
+            root.Padding = new Padding(18);
+            root.ColumnCount = 1;
+            root.RowCount = 10;
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            Controls.Add(root);
+
+            Label title = new Label();
+            title.Text = "DDOptimizer 0.2.0";
+            title.Font = new Font(Font.FontFamily, 18F, FontStyle.Bold);
+            title.AutoSize = true;
+            title.Margin = new Padding(0, 0, 0, 4);
+            root.Controls.Add(title);
+
+            Label intro = new Label();
+            intro.Text = "Графический установщик стабильной версии. Поддерживается только проверенная Steam build 26266074. " +
+                "Инструменты разработки и сбора телеметрии не устанавливаются; SessionMonitor и Diagnostics будут выключены.";
+            intro.AutoSize = true;
+            intro.MaximumSize = new Size(720, 0);
+            intro.Margin = new Padding(0, 0, 0, 14);
+            root.Controls.Add(intro);
+
+            TableLayoutPanel gameRow = new TableLayoutPanel();
+            gameRow.Dock = DockStyle.Top;
+            gameRow.AutoSize = true;
+            gameRow.ColumnCount = 4;
+            gameRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            gameRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            gameRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            gameRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            gameRow.Controls.Add(new Label { Text = "Dynamic Dungeons Editor:", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 6, 8, 0) }, 0, 0);
+            installations.DropDownStyle = ComboBoxStyle.DropDownList;
+            installations.Dock = DockStyle.Fill;
+            installations.SelectedIndexChanged += delegate { UpdateStatus(); };
+            gameRow.Controls.Add(installations, 1, 0);
+            browse.Text = "Выбрать папку…";
+            browse.AutoSize = true;
+            browse.Click += BrowseGame;
+            gameRow.Controls.Add(browse, 2, 0);
+            refresh.Text = "Обновить";
+            refresh.AutoSize = true;
+            refresh.Click += delegate { LoadInstallations(); };
+            gameRow.Controls.Add(refresh, 3, 0);
+            root.Controls.Add(gameRow);
+
+            status.AutoSize = true;
+            status.MaximumSize = new Size(720, 0);
+            status.Margin = new Padding(0, 8, 0, 12);
+            root.Controls.Add(status);
+
+            TableLayoutPanel bepRow = new TableLayoutPanel();
+            bepRow.Dock = DockStyle.Top;
+            bepRow.AutoSize = true;
+            bepRow.ColumnCount = 3;
+            bepRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            bepRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            bepRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            bepRow.Controls.Add(new Label { Text = "BepInEx ZIP:", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 6, 8, 0) }, 0, 0);
+            bepZip.Dock = DockStyle.Fill;
+            bepZip.ReadOnly = true;
+            bepZip.Text = "автоматически: официальный BepInEx 5.4.23.4 с проверкой SHA256";
+            bepRow.Controls.Add(bepZip, 1, 0);
+            browseBep.Text = "Локальный ZIP…";
+            browseBep.AutoSize = true;
+            browseBep.Click += BrowseBepInEx;
+            bepRow.Controls.Add(browseBep, 2, 0);
+            root.Controls.Add(bepRow);
+
+            restoreConfig.Text = "При удалении восстановить конфигурацию, сохранённую установщиком";
+            restoreConfig.Checked = true;
+            restoreConfig.AutoSize = true;
+            restoreConfig.Margin = new Padding(0, 12, 0, 10);
+            root.Controls.Add(restoreConfig);
+
+            FlowLayoutPanel buttons = new FlowLayoutPanel();
+            buttons.AutoSize = true;
+            buttons.Dock = DockStyle.Top;
+            buttons.FlowDirection = FlowDirection.LeftToRight;
+            install.Text = "Установить";
+            install.AutoSize = true;
+            install.Padding = new Padding(12, 4, 12, 4);
+            install.Click += delegate { BeginOperation(true); };
+            buttons.Controls.Add(install);
+            uninstall.Text = "Удалить";
+            uninstall.AutoSize = true;
+            uninstall.Padding = new Padding(12, 4, 12, 4);
+            uninstall.Click += delegate { BeginOperation(false); };
+            buttons.Controls.Add(uninstall);
+            Button close = new Button();
+            close.Text = "Закрыть";
+            close.AutoSize = true;
+            close.Padding = new Padding(12, 4, 12, 4);
+            close.Click += delegate { Close(); };
+            buttons.Controls.Add(close);
+            root.Controls.Add(buttons);
+
+            progress.Dock = DockStyle.Top;
+            progress.Style = ProgressBarStyle.Marquee;
+            progress.MarqueeAnimationSpeed = 30;
+            progress.Visible = false;
+            progress.Margin = new Padding(0, 8, 0, 8);
+            root.Controls.Add(progress);
+
+            log.Dock = DockStyle.Fill;
+            log.Multiline = true;
+            log.ScrollBars = ScrollBars.Vertical;
+            log.ReadOnly = true;
+            log.BackColor = SystemColors.Window;
+            log.Font = new Font("Consolas", 8.5F);
+            root.Controls.Add(log);
+
+            Label footer = new Label();
+            footer.Text = "Принятая DDOptimizer.dll: SHA256 00569D1E…D3A36. Установщик не заменяет игровые DLL и не запускает редактор.";
+            footer.AutoSize = true;
+            footer.MaximumSize = new Size(720, 0);
+            footer.Margin = new Padding(0, 10, 0, 0);
+            root.Controls.Add(footer);
+
+            worker.DoWork += WorkerDoWork;
+            worker.RunWorkerCompleted += WorkerCompleted;
+
+            Shown += delegate
+            {
+                LoadInstallations();
+                if (uninstallRequested) uninstall.Focus();
+            };
+        }
+
+        private GameInstallation Selected
+        {
+            get { return installations.SelectedItem as GameInstallation; }
+        }
+
+        private void LoadInstallations()
+        {
+            string previous = Selected == null ? null : Selected.Root;
+            installations.Items.Clear();
+            List<GameInstallation> list = SteamLocator.Find();
+            foreach (GameInstallation item in list) installations.Items.Add(item);
+            if (installations.Items.Count > 0)
+            {
+                int select = 0;
+                for (int i = 0; i < installations.Items.Count; i++)
+                {
+                    GameInstallation item = (GameInstallation)installations.Items[i];
+                    if ((!String.IsNullOrEmpty(previous) && String.Equals(item.Root, previous, StringComparison.OrdinalIgnoreCase)) ||
+                        (uninstallRequested && item.Installed)) { select = i; break; }
+                }
+                installations.SelectedIndex = select;
+            }
+            UpdateStatus();
+        }
+
+        private void BrowseGame(object sender, EventArgs e)
+        {
+            using (FolderBrowserDialog dialog = new FolderBrowserDialog())
+            {
+                dialog.Description = "Выберите папку Dynamic Dungeons Editor";
+                dialog.ShowNewFolderButton = false;
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                GameInstallation item = SteamLocator.ValidateBrowsedRoot(dialog.SelectedPath);
+                if (item == null)
+                {
+                    MessageBox.Show(this, "В выбранной папке не найдена корректная Steam-установка Dynamic Dungeons Editor.", "DDOptimizer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                for (int i = 0; i < installations.Items.Count; i++)
+                {
+                    GameInstallation existing = (GameInstallation)installations.Items[i];
+                    if (String.Equals(existing.Root, item.Root, StringComparison.OrdinalIgnoreCase))
+                    { installations.SelectedIndex = i; return; }
+                }
+                installations.Items.Insert(0, item);
+                installations.SelectedIndex = 0;
+            }
+        }
+
+        private void BrowseBepInEx(object sender, EventArgs e)
+        {
+            using (OpenFileDialog dialog = new OpenFileDialog())
+            {
+                dialog.Title = "Выберите официальный BepInEx_win_x64_5.4.23.4.zip";
+                dialog.Filter = "ZIP (*.zip)|*.zip|Все файлы (*.*)|*.*";
+                if (dialog.ShowDialog(this) == DialogResult.OK) bepZip.Text = dialog.FileName;
+            }
+        }
+
+        private void UpdateStatus()
+        {
+            GameInstallation item = Selected;
+            if (item == null)
+            {
+                status.Text = "Steam-установка Dynamic Dungeons Editor не найдена автоматически. Выберите папку вручную.";
+                status.ForeColor = Color.DarkOrange;
+                install.Enabled = uninstall.Enabled = false;
+                return;
+            }
+            if (!item.Supported)
+            {
+                status.Text = "Установка найдена, но не поддерживается: " + item.Problem + " Мод не будет установлен.";
+                status.ForeColor = Color.DarkRed;
+                install.Enabled = false;
+                uninstall.Enabled = item.Installed;
+                return;
+            }
+            status.Text = item.Installed
+                ? "Поддерживаемая сборка подтверждена. DDOptimizer 0.2.0 уже установлен."
+                : "Поддерживаемая сборка подтверждена. Можно установить DDOptimizer 0.2.0.";
+            status.ForeColor = Color.DarkGreen;
+            install.Enabled = true;
+            uninstall.Enabled = item.Installed || File.Exists(Path.Combine(item.Root, Constants.JournalName));
+        }
+
+        private void BeginOperation(bool installing)
+        {
+            if (worker.IsBusy) return;
+            GameInstallation item = Selected;
+            if (item == null) return;
+            if (installing && !item.Supported)
+            {
+                MessageBox.Show(this, "Эта Steam-сборка не поддерживается.", "DDOptimizer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (!installing)
+            {
+                DialogResult answer = MessageBox.Show(this,
+                    "Удалить DDOptimizer из выбранной установки?\n\nЧужие или изменённые файлы BepInEx будут сохранены.",
+                    "DDOptimizer — удаление", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                if (answer != DialogResult.Yes) return;
+            }
+
+            string selectedBep = bepZip.Text;
+            if (selectedBep.StartsWith("автоматически:", StringComparison.OrdinalIgnoreCase)) selectedBep = null;
+
+            SetBusy(true);
+            log.Clear();
+            log.AppendText(installing ? "Установка запущена…\r\n" : "Удаление запущено…\r\n");
+            OperationRequest request = new OperationRequest
+            {
+                Install = installing,
+                Root = item.Root,
+                BepInExZip = selectedBep,
+                RestoreConfig = restoreConfig.Checked
+            };
+            worker.RunWorkerAsync(request);
+        }
+
+        private void SetBusy(bool busy)
+        {
+            install.Enabled = uninstall.Enabled = browse.Enabled = browseBep.Enabled = refresh.Enabled = installations.Enabled = !busy;
+            restoreConfig.Enabled = !busy;
+            progress.Visible = busy;
+        }
+
+        private void WorkerDoWork(object sender, DoWorkEventArgs e)
+        {
+            e.Result = InstallerEngine.Execute((OperationRequest)e.Argument);
+        }
+
+        private void WorkerCompleted(object sender, RunWorkerCompletedEventArgs e)
+        {
+            SetBusy(false);
+            OperationResult result = e.Error != null
+                ? new OperationResult { Success = false, Summary = "Операция завершилась внутренней ошибкой.", Details = e.Error.ToString() }
+                : (OperationResult)e.Result;
+
+            log.AppendText("\r\n" + result.Summary + "\r\n");
+            if (!String.IsNullOrWhiteSpace(result.Details))
+            {
+                log.AppendText("\r\nТехнические сведения:\r\n");
+                log.AppendText(result.Details.Trim() + "\r\n");
+            }
+            MessageBox.Show(this, result.Summary, "DDOptimizer", MessageBoxButtons.OK,
+                result.Success ? MessageBoxIcon.Information : MessageBoxIcon.Error);
+            LoadInstallations();
+        }
+    }
+
+    internal static class SelfTest
+    {
+        internal static int Run()
+        {
+            string root = null;
+            try
+            {
+                root = Payload.Extract();
+                string[] forbidden = new string[]
+                {
+                    @"scripts\Collect-Logs.ps1",
+                    @"scripts\MonitorPackage.psd1",
+                    @"tools\benchmark",
+                    @"DDScenario.dll"
+                };
+                foreach (string relative in forbidden)
+                    if (File.Exists(Path.Combine(root, relative)) || Directory.Exists(Path.Combine(root, relative))) return 10;
+                if (!File.Exists(Path.Combine(root, @"scripts\Install-UserPreset.ps1"))) return 11;
+                if (!File.Exists(Path.Combine(root, @"scripts\Uninstall.ps1"))) return 12;
+                if (!File.Exists(Path.Combine(root, @"scripts\Restore-UserPreset.ps1"))) return 13;
+                return 0;
+            }
+            catch { return 20; }
+            finally { Payload.TryDelete(root); }
+        }
+    }
+
+    internal static class Program
+    {
+        [STAThread]
+        private static int Main(string[] args)
+        {
+            if (!Environment.Is64BitOperatingSystem) return 30;
+            foreach (string arg in args)
+                if (String.Equals(arg, "/selftest", StringComparison.OrdinalIgnoreCase)) return SelfTest.Run();
+
+            bool uninstall = false;
+            foreach (string arg in args)
+                if (String.Equals(arg, "/uninstall", StringComparison.OrdinalIgnoreCase)) uninstall = true;
+
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Application.Run(new MainForm(uninstall));
+            return 0;
+        }
+    }
+}
