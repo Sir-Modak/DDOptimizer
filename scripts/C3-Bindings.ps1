@@ -54,6 +54,13 @@ function New-DDC3Pins($Installation,[string]$Loader,[string]$Destination) {
             SceneBodySHA256=(Get-DDMethodBodyHash $game $s.RVA $s.Body.CodeSize);SceneBodySize=$s.Body.CodeSize
             BackendBodySHA256=(Get-DDMethodBodyHash $av $w.RVA $w.Body.CodeSize);BackendBodySize=$w.Body.CodeSize
         }
+        # Frozen after first exact-build offline extraction (artifact 16149452337).
+        # Future local changes must not silently become newly trusted pins.
+        if($pins.NativeSHA256 -cne '9F030822D810FB2C771FE5935A5494F310C32789ECA8C55DB80B51B611CF5464' -or
+           $pins.NativeImport -cne 'AVProVideo' -or $pins.NativeEntry -cne 'BeginOpenSource' -or
+           $pins.NativeRelativePath -cne 'Plugins/x86_64/AVProVideo.dll' -or
+           $pins.SceneBodySHA256 -cne '36E28AA7FA625E91F8CDF0C2D958F8617C5F5BD774BAF29E7C54517E1E79D745' -or
+           $pins.BackendBodySHA256 -cne 'FF93EAEF90369AC8B6C3ABCAA8F942E7CB731B3AC4B4A15296320C72D0E9E23F'){throw 'c3-frozen-pin-conflict'}
         $lines=@('internal static class AvProLatencyPins','{')
         foreach($key in $pins.Keys){
             if($pins[$key] -is [int]){$lines+=('    internal const int '+$key+' = '+$pins[$key]+';')}
