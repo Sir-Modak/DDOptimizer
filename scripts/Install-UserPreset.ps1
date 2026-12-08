@@ -12,7 +12,7 @@ $installation=Find-DDInstallation $GameRoot
 Assert-DDPresetClosed $installation.Root
 $build=Get-Content -LiteralPath (Join-Path $BuildDirectory 'build.json') -Raw|ConvertFrom-Json
 $plugin=Join-Path $BuildDirectory 'DDOptimizer.dll'
-if ($build.PluginSHA256 -cne $script:DDPresetPlugin -or (Get-DDHash $plugin) -cne $script:DDPresetPlugin -or $build.GameSHA256 -cne $installation.GameHash -or $build.SteamBuildId -ne $installation.BuildId -or $build.BepInExSHA256 -cne $script:DDDependencies.BepInExHash) { throw 'preset-build-identity' }
+if ($build.PluginSHA256 -cne $script:DDPresetPlugin -or (Get-DDHash $plugin) -cne $script:DDPresetPlugin -or $build.GameSHA256 -cne $installation.GameHash -or ($installation.BuildId -and $build.SteamBuildId -ne $installation.BuildId) -or $build.BepInExSHA256 -cne $script:DDDependencies.BepInExHash) { throw 'preset-build-identity' }
 $path=Get-DDSafePath $installation.Root $script:DDPresetRelative
 $observed=Read-DDPresetBytes $path
 if ($Choice -eq 'Ask') {
