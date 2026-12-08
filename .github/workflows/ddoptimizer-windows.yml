@@ -813,6 +813,11 @@ jobs:
           $runtimeSource=Get-Content -LiteralPath 'src/DDOptimizer.cs' -Raw
           if($runtimeSource -notmatch [regex]::Escape('compatibility != null && compatibility.Supported && !initializationFailed') -or
              $runtimeSource -notmatch [regex]::Escape('report = false;')){throw 'status-unsupported-hook-free-guard'}
+          if($runtimeSource -notmatch [regex]::Escape('Config.Bind("Performance", "MaxFPS", 0') -or
+             $runtimeSource -notmatch [regex]::Escape('Config.Bind("SessionMonitor", "Enabled", false')){throw 'status-inert-defaults-guard'}
+          $parserSource=Get-Content -LiteralPath 'installer/payload/Test-PresetParser.ps1' -Raw
+          if($parserSource -notmatch [regex]::Escape('new object[] { "Performance", "MaxFPS", 0') -or
+             $parserSource -notmatch [regex]::Escape('new object[] { "SessionMonitor", "Enabled", false')){throw 'status-parser-defaults-guard'}
 
       - name: Compile compatibility gate fixture
         shell: powershell
