@@ -26,11 +26,11 @@ internal static class MainMenuGateTests
             var gate = new MainMenuGate(Assembly.GetExecutingAssembly());
             Need(gate.Available, "binding");
 
-            Object.Found = new Object[0];
+            UnityEngine.Object.Found = new UnityEngine.Object[0];
             Need(!gate.IsMainMenu(), "unknown-hidden");
 
             var menu = Controller(true, true);
-            Object.Found = new Object[] { menu };
+            UnityEngine.Object.Found = new UnityEngine.Object[] { menu };
             Need(gate.IsMainMenu(), "menu-visible");
 
             menu.gameObject.activeInHierarchy = false;
@@ -41,10 +41,10 @@ internal static class MainMenuGateTests
             Need(!gate.IsMainMenu(), "editor-hidden");
 
             menu.isActiveAndEnabled = true;
-            Object.Found = new Object[] { menu, Controller(true, true) };
+            UnityEngine.Object.Found = new UnityEngine.Object[] { menu, Controller(true, true) };
             Need(!gate.IsMainMenu(), "ambiguous-hidden");
 
-            Object.Found = new Object[] { menu };
+            UnityEngine.Object.Found = new UnityEngine.Object[] { menu };
             Need(gate.IsMainMenu(), "return-menu-visible");
 
             Need(MainMenuGate.EvaluateCountForTest(1) &&
