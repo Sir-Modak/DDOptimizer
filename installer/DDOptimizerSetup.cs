@@ -1122,6 +1122,7 @@ namespace DDOptimizerSetup
                 if (!File.Exists(Path.Combine(root, @"scripts\Update-UserPreset.ps1"))) return 15;
                 string dependency = Path.Combine(root, @"dependencies\BepInEx_win_x64_5.4.23.4.zip");
                 if (!File.Exists(dependency) || !String.Equals(HashUtil.Sha256(dependency), Constants.BepInExHash, StringComparison.OrdinalIgnoreCase)) return 14;
+                if (!UpdateManifestParser.SelfTest()) return 16;
                 return 0;
             }
             catch { return 20; }
