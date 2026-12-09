@@ -1,0 +1,33 @@
+name: Scrub post-public self-hosted runner logs
+
+on:
+  push:
+    branches:
+      - 'fix/ddoptimizer-0.2.3-manager-upgrade'
+    paths:
+      - '.github/workflows/scrub-runner-logs-0.2.3.yml'
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  scrub:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Delete logs only, preserve runs and artifacts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ids='48199536081 48199610372 48199682773 48199707923 48199802836 48199944130 48200063095 48200698071 48239985131 48240097258 48240522709'
+          for id in $ids; do
+            code=$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE               -H "Authorization: Bearer $GH_TOKEN"               -H 'Accept: application/vnd.github+json'               -H 'X-GitHub-Api-Version: 2022-11-28'               "https://api.github.com/repos/Sir-Modak/DDOptimizer/actions/runs/$id/logs")
+            if [ "$code" != '204' ] && [ "$code" != '404' ]; then
+              echo "LOG_SCRUB_FAIL=$id HTTP=$code"
+              exit 1
+            fi
+          done
+          echo 'POST_PUBLIC_SELF_HOSTED_LOG_SCRUB=PASS'
