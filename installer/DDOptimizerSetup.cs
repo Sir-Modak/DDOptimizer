@@ -16,15 +16,15 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("DDOptimizer Setup")]
 [assembly: AssemblyProduct("DDOptimizer")]
 [assembly: AssemblyCompany("DDOptimizer")]
-[assembly: AssemblyVersion("0.2.4.0")]
-[assembly: AssemblyFileVersion("0.2.4.0")]
+[assembly: AssemblyVersion("0.2.5.0")]
+[assembly: AssemblyFileVersion("0.2.5.0")]
 
 namespace DDOptimizerSetup
 {
     internal static class Constants
     {
-        internal const string Version = "0.2.4";
-        internal const string RuntimeVersion = "0.2.1";
+        internal const string Version = "0.2.5";
+        internal const string RuntimeVersion = "0.2.5";
         internal const string AppId = "1694430";
         internal const string BuildId = "26266074";
         internal const string GameHash = "A3416F140BE5EEF52E235E877E0D95219189B62C1CE3135D4461BD9D8900FE2A";
@@ -149,11 +149,11 @@ namespace DDOptimizerSetup
 
         public override string ToString()
         {
-            string state = Supported ? (VerifiedBaseline ? "verified baseline" : "структурно распознана") : "НЕ РАСПОЗНАНА";
-            if (Installed) state += ", совместимый DDOptimizer runtime 0.2.1 установлен";
-            else if (PreviousInstalled) state += ", совместимая предыдущая версия DDOptimizer установлена";
+            string state = Supported ? "Dynamic Dungeons Editor распознан" : "НЕ РАСПОЗНАНА";
+            if (Installed) state += ", DDOptimizer установлен";
+            else if (PreviousInstalled) state += ", предыдущая версия DDOptimizer установлена";
             if (HasJournal && !EnvironmentHealthy) state += ", УСТАНОВКА ПОВРЕЖДЕНА/КОНФЛИКТ";
-            string identity = String.IsNullOrEmpty(BuildId) ? "manual/portable" : ("Steam build " + BuildId);
+            string identity = String.IsNullOrEmpty(BuildId) ? "выбрано вручную" : "Steam";
             return Root + "  —  " + identity + "  —  " + state;
         }
     }
@@ -619,7 +619,7 @@ namespace DDOptimizerSetup
                     return new OperationResult
                     {
                         Success = true,
-                        Summary = (useExistingInstallUpdatePath ? "DDOptimizer Manager/Setup обновлён до 0.2.4; runtime и конфигурация сохранены." : "DDOptimizer 0.2.4 установлен.") + " Мониторинг и диагностика отключены; status badge показывается только в главном меню." + (managerWarning ?? ""),
+                        Summary = (useExistingInstallUpdatePath ? "DDOptimizer обновлён до 0.2.5; конфигурация сохранена." : "DDOptimizer 0.2.5 установлен.") + " Статус можно проверить в главном меню Dynamic Dungeons Editor." + (managerWarning ?? ""),
                         Details = result.Output
                     };
                 }
@@ -836,7 +836,7 @@ namespace DDOptimizerSetup
             applyUpdateOnShown = autoApplyUpdate;
             cleanupAfterExit = cleanupDirectory;
             updateParentPid = parentPid;
-            Text = uninstallMode ? "DDOptimizer 0.2.4 — удаление" : "DDOptimizer 0.2.4 — установка";
+            Text = uninstallMode ? "DDOptimizer 0.2.5 — удаление" : "DDOptimizer 0.2.5 — установка";
             Font = new Font("Segoe UI", 9F);
             StartPosition = FormStartPosition.CenterScreen;
             MinimumSize = new Size(720, 535);
@@ -862,16 +862,15 @@ namespace DDOptimizerSetup
             Controls.Add(root);
 
             Label title = new Label();
-            title.Text = "DDOptimizer 0.2.4";
+            title.Text = "DDOptimizer 0.2.5";
             title.Font = new Font(Font.FontFamily, 18F, FontStyle.Bold);
             title.AutoSize = true;
             title.Margin = new Padding(0, 0, 0, 4);
             root.Controls.Add(title);
 
             Label intro = new Label();
-            intro.Text = "DDOptimizer 0.2.4 (runtime core 0.2.1 без изменений). Steam-поиск используется только для удобства; можно выбрать любую структурно корректную папку Dynamic Dungeons Editor вручную. " +
-                "BuildID и SHA256 файлов DD служат диагностикой, а совместимость оптимизаций проверяется адресно при запуске. " +
-                "Статусный badge виден только в главном меню; в редакторе и player display он скрыт. Инструменты разработки, SessionMonitor и Diagnostics отключены. Пакет полностью автономный.";
+            intro.Text = "DDOptimizer 0.2.5. Steam-поиск используется только для удобства; при необходимости папку Dynamic Dungeons Editor можно выбрать вручную. " +
+                "Установщик проверяет целостность DDOptimizer и совместимость перед применением изменений. Пакет автономный; проверка обновлений выполняется только по вашему запросу.";
             intro.AutoSize = true;
             intro.MaximumSize = new Size(720, 0);
             intro.Margin = new Padding(0, 0, 0, 14);
@@ -1008,7 +1007,7 @@ namespace DDOptimizerSetup
             root.Controls.Add(log);
 
             Label footer = new Label();
-            footer.Text = "DDOptimizer 0.2.4: целостность runtime core 0.2.1 проверяется установщиком. Badge отображается только в подтверждённом главном меню; в остальных режимах он намеренно скрыт.";
+            footer.Text = "Статус DDOptimizer отображается только в главном меню Dynamic Dungeons Editor.";
             footer.AutoSize = true;
             footer.MaximumSize = new Size(720, 0);
             footer.Margin = new Padding(0, 10, 0, 0);
@@ -1141,14 +1140,11 @@ namespace DDOptimizerSetup
                 return;
             }
 
-            string recognition = item.VerifiedBaseline
-                ? "Известная verified baseline сборка."
-                : "DD структурно распознан; сборка отличается от baseline, адресные guards будут проверены при запуске.";
             status.Text = item.Installed
-                ? recognition + " Совместимый DDOptimizer runtime установлен; Manager/Setup 0.2.4 можно применить без изменения runtime."
+                ? "DDOptimizer 0.2.5 установлен."
                 : item.PreviousInstalled
-                    ? recognition + " Найдена предыдущая версия DDOptimizer. Можно безопасно обновить установку до 0.2.4."
-                    : recognition + " Можно установить DDOptimizer 0.2.4.";
+                    ? "Найдена предыдущая версия DDOptimizer. Можно обновить до 0.2.5."
+                    : "Dynamic Dungeons Editor распознан. Можно установить DDOptimizer 0.2.5.";
             status.ForeColor = item.PreviousInstalled ? Color.DarkOrange : Color.DarkGreen;
             install.Enabled = true;
             uninstall.Enabled = item.HasJournal || File.Exists(Path.Combine(item.Root, Constants.JournalName));
