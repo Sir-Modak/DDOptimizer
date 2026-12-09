@@ -12,27 +12,14 @@ jobs:
     runs-on: [self-hosted, Windows, X64, ddoptimizer]
     timeout-minutes: 5
     steps:
-      - name: Prove expected BepInEx metadata rewrite hash
+      - name: Inspect generated config comment metadata
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
           $root='C:\Program Files (x86)\Steam\steamapps\common\Dynamic Dungeons Editor'
           $before=Join-Path $root 'DDOptimizer-0.2-gui-preset\before.cfg'
-          $bytes=[IO.File]::ReadAllBytes($before)
-          $utf=[Text.UTF8Encoding]::new($false,$true)
-          $bom=$bytes.Length -ge 3 -and $bytes[0] -eq 239 -and $bytes[1] -eq 187 -and $bytes[2] -eq 191
-          $start=if($bom){3}else{0}
-          $text=$utf.GetString($bytes,$start,$bytes.Length-$start)
-          $headers=@([regex]::Matches($text,'(?m)^## Settings file was created by plugin DDOptimizer v[^\r\n]+$')|ForEach-Object{$_.Value})
-          if($headers.Count -ne 1){throw 'metadata-rewrite-header-count'}
-          $old=$headers[0]
-          $new=[regex]::Replace($old,'v[^\r\n]+$','v0.2.5')
-          $changed=$text.Replace($old,$new)
-          $body=$utf.GetBytes($changed)
-          if($bom){$body=[byte[]](@(239,187,191)+$body)}
-          $sha=[Security.Cryptography.SHA256]::Create()
-          try{$hash=[BitConverter]::ToString($sha.ComputeHash($body)).Replace('-','')}finally{$sha.Dispose()}
-          Write-Host ('CONFIG_HEADER_BEFORE='+$old)
-          Write-Host ('CONFIG_HEADER_AFTER='+$new)
-          Write-Host ('CONFIG_HEADER_ONLY_REWRITE_SHA256='+$hash)
-          Write-Host ('CONFIG_OBSERVED_RUNTIME_REWRITE_SHA256=E1951151B56B5992328C60488CD65AB473E1E3C887D111936505A2C58A7CD083')
+          $comments=@([IO.File]::ReadAllLines($before)|Where-Object{$_.TrimStart().StartsWith('#')})
+          Write-Host ('CONFIG_COMMENT_COUNT='+$comments.Count)
+          foreach($line in $comments){
+            if($line -match 'DDOptimizer|plugin|Version|Settings file'){Write-Host ('CONFIG_META_LINE='+$line)}
+          }
