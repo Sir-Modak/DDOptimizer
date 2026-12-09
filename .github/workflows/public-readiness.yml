@@ -37,6 +37,7 @@ jobs:
           $hits=@()
           $files=@(git ls-files)
           foreach($file in $files){
+            if($file -ceq '.github/workflows/public-readiness.yml'){continue}
             try {
               $text=[IO.File]::ReadAllText((Join-Path (Get-Location) $file))
             } catch { continue }
