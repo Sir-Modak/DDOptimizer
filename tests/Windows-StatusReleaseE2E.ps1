@@ -162,6 +162,20 @@ try{
     if((Get-FileHash -LiteralPath $managerOnly.Config -Algorithm SHA256).Hash -cne $managerCfgChanged){throw 'status-local-e2e-manager-only-config-changed'}
     Write-Host 'STATUS_LOCAL_MANAGER_ONLY_PRESERVE_CFG_E2E=PASS'
 
+    # 2c. Uninstall with restore enabled after cfg was modified. The uninstall
+    # must preserve the current cfg, retire the active preset transaction, and
+    # still remove the plugin/install journal.
+    $managerPreset=Join-Path $managerOnly.Root 'DDOptimizer-0.2-gui-preset'
+    if(-not(Test-Path -LiteralPath $managerPreset -PathType Container)){throw 'status-local-e2e-uninstall-modified-preset-missing'}
+    Invoke-StatusSetup $managerOnly '/uninstall-only-e2e' 0 'UNINSTALL_MODIFIED_CFG'
+    if((Get-FileHash -LiteralPath $managerOnly.Config -Algorithm SHA256).Hash -cne $managerCfgChanged){throw 'status-local-e2e-uninstall-modified-config-overwritten'}
+    if(Test-Path -LiteralPath $managerPlugin -PathType Leaf){throw 'status-local-e2e-uninstall-modified-plugin-remains'}
+    if(Test-Path -LiteralPath (Join-Path $managerOnly.Root 'DDOptimizer-0.2-install.json') -PathType Leaf){throw 'status-local-e2e-uninstall-modified-journal-remains'}
+    if(Test-Path -LiteralPath $managerPreset -PathType Container){throw 'status-local-e2e-uninstall-modified-active-preset-remains'}
+    $preserved=@(Get-ChildItem -LiteralPath $managerOnly.Root -Directory -Force -Filter 'DDOptimizer-0.2-preset-preserved-*' -ErrorAction SilentlyContinue)
+    if($preserved.Count -ne 1){throw 'status-local-e2e-uninstall-modified-backup-not-preserved'}
+    Write-Host 'STATUS_LOCAL_UNINSTALL_MODIFIED_CFG_PRESERVE_E2E=PASS'
+
     # 3. Upgrade the exact accepted 0.2.0 runtime from its pinned artifact,
     # never from whatever happens to be installed in the runner's personal DD.
     $oldInstalled=$PreviousRuntime
