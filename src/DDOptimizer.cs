@@ -10,13 +10,13 @@ using BepInEx;
 using HarmonyLib;
 using UnityEngine;
 
-[assembly: AssemblyVersion("0.2.1.0")]
+[assembly: AssemblyVersion("0.2.5.0")]
 
 [BepInPlugin(Id, "DD Optimizer", Version)]
 public sealed class DDOptimizer : BaseUnityPlugin
 {
     internal const string Id = "org.ddoptimizer.core";
-    private const string Version = "0.2.1";
+    private const string Version = "0.2.5";
     private const string GameHash = CompatibilityGate.GameSHA256;
     private static DDOptimizer measurement;
     private Harmony harmony, layoutHarmony, lazyHarmony, importHarmony;
@@ -376,9 +376,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
         {
             SetUserStatus(OptimizerUserState.Active,
                 "DDOptimizer " + Version + " — РАБОТАЕТ (5/5)",
-                compatibility != null && !compatibility.VerifiedBaseline
-                    ? "Неизвестная сборка DD: активны только функции, прошедшие адресные проверки."
-                    : null);
+                null);
         }
         else if (active == requested)
         {
