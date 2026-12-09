@@ -2,8 +2,10 @@
 
 Дата: 09.12.2026  
 Ветка: `fix/ddoptimizer-0.2.2-tls`  
-Статус: ACTIVE  
+Статус: COMPLETED — CURATOR PASS  
 Issue: #5
+
+> Финальная приёмка: `docs/CURATOR_AUDIT_0_2_2_TLS_RU.md`. Validation `48200063095` — PASS; public Manager flow `48200698071` — PASS; Release `v0.2.2` опубликован. Новых действий по этому ТЗ без отдельного поручения не выполнять.
 
 ## Дефект
 
