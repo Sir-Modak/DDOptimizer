@@ -23,7 +23,7 @@ function New-TestBytes([string]$Version,[string]$Enabled='true'){
 function Rewrite-VersionHeader([byte[]]$Bytes,[string]$Version){
     $utf=[Text.UTF8Encoding]::new($false,$true)
     $text=$utf.GetString($Bytes)
-    $pattern='(?m)^## Settings file was created by plugin DD Optimizer v[^\r\n]+$'
+    $pattern='(?m)^## Settings file was created by plugin DD Optimizer v[^\r\n]+(?=\r?$)'
     if(([regex]::Matches($text,$pattern)).Count -ne 1){throw 'preset-runtime-header-fixture-header'}
     $replacement='## Settings file was created by plugin DD Optimizer v'+$Version
     $text=[regex]::Replace($text,$pattern,$replacement)
