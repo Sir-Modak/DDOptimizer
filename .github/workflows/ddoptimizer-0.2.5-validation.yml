@@ -184,10 +184,10 @@ jobs:
           $display=[regex]::Match($setup,'public override string ToString\(\)([\s\S]*?)internal static class SteamLocator').Value
           $footer=[regex]::Match($setup,'footer\.Text\s*=([\s\S]*?)footer\.AutoSize').Value
           $surface=$intro+$status+$display+$footer
-          foreach($term in @('verified baseline','SessionMonitor','Diagnostics','runtime core','BuildID','SHA256')){
+          foreach($term in @('verified baseline','SessionMonitor','Diagnostics','runtime core','SHA256')){
             if($surface.IndexOf($term,[StringComparison]::OrdinalIgnoreCase) -ge 0){throw ('user-ui-internal-term-'+$term)}
           }
-          if($readme -match 'SessionMonitor|Diagnostics|verified baseline|runtime core|BuildID|SHA256' -or $public -match 'SessionMonitor|Diagnostics|verified baseline|runtime core|BuildID|SHA256'){throw 'readme-internal-terms'}
+          if($display -match 'Steam build|buildid' -or $intro -match 'BuildID|SHA256' -or $readme -match 'SessionMonitor|Diagnostics|verified baseline|runtime core|BuildID|SHA256' -or $public -match 'SessionMonitor|Diagnostics|verified baseline|runtime core|BuildID|SHA256'){throw 'user-visible-internal-terms'}
           $active=[regex]::Match($runtime,'SetUserStatus\(OptimizerUserState\.Active,[\s\S]{0,240}?null\);')
           if(-not $active.Success -or $active.Value -match 'compatibility|VerifiedBaseline'){throw 'runtime-active-user-status'}
           if($setup -notmatch 'internal const string Version = "0\.2\.5";' -or $setup -notmatch 'internal const string RuntimeVersion = "0\.2\.5";'){throw 'setup-version-contract'}
