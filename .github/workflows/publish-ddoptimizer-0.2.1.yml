@@ -98,7 +98,7 @@ jobs:
             'Validated: 5/5 optimizations; status badge only in the main menu; Steam/non-Steam compatible installer; install/update/uninstall/rollback; explicit GitHub Releases/direct HTTPS updater with SHA256 verification.',
             '',
             'Runtime SHA256: B042F4A721003E0B42521E1D93576FDAB85B02B1A195C99D2B03457F1ABC4289',
-            'Пакет SHA256: 5EEA917D4F89694FC809CBB1BC98F635352D60034F1729FFCAED9582457BD56A',
+            'Package SHA256: 5EEA917D4F89694FC809CBB1BC98F635352D60034F1729FFCAED9582457BD56A',
             '',
             'The executable is not code-signed; Windows SmartScreen may show the standard warning for a new unsigned EXE.'
           ) -join [Environment]::NewLine
