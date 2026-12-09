@@ -135,9 +135,10 @@ function Get-DDPresetRecord([string]$Root) {
     [pscustomobject]@{Dir=$dir;Record=$record;Before=$before;After=$after;Native=$native}
 }
 function Assert-DDPresetClosed([string]$Root) {
-    Assert-DDEditorClosed $Root
-    $running=@(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue)
-    if (-not $running.Count) { return }
+    # The E2E bypass is intentionally narrow: it is valid only for the exact
+    # fixture root supplied by the harness and only under C:\DDO-E2E-*.
+    # Check it before inspecting unrelated real editor processes so a running
+    # personal DD session cannot interfere with an isolated synthetic fixture.
     $qaRoot=$env:DDOPTIMIZER_E2E_ROOT
     if ($qaRoot) {
         try {
@@ -147,7 +148,8 @@ function Assert-DDPresetClosed([string]$Root) {
             if ($actual -ceq $expected -and $actual.StartsWith($prefix,[StringComparison]::Ordinal)) { return }
         } catch { }
     }
-    throw 'preset-editor-active'
+    Assert-DDEditorClosed $Root
+    if (@(Get-Process -Name $script:DDEditor -ErrorAction SilentlyContinue).Count) { throw 'preset-editor-active' }
 }
 function Set-DDPresetExact([string]$Root,$Txn,[string]$Expected,[byte[]]$Bytes,[bool]$Delete) {
     $path=Get-DDSafePath $Root $script:DDPresetRelative
