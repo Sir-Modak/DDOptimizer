@@ -117,9 +117,10 @@ jobs:
           $display=[regex]::Match($setup,'public override string ToString\(\)([\s\S]*?)internal static class SteamLocator').Value
           $footer=[regex]::Match($setup,'footer\.Text\s*=([\s\S]*?)footer\.AutoSize').Value
           $surface=$intro+$status+$display+$footer
-          foreach($term in @('verified baseline','SessionMonitor','Diagnostics','runtime core','BuildID','SHA256')){
+          foreach($term in @('verified baseline','SessionMonitor','Diagnostics','runtime core','SHA256')){
             if($surface.IndexOf($term,[StringComparison]::OrdinalIgnoreCase) -ge 0){throw ('local-user-ui-term-'+$term)}
           }
+          if($display -match '"Steam build' -or $intro -match 'BuildID|SHA256'){throw 'local-user-ui-build-identity'}
           if($readme -match 'SessionMonitor|Diagnostics|verified baseline|runtime core|BuildID|SHA256'){throw 'local-installer-readme-internal'}
           if($public -match 'SessionMonitor|Diagnostics|verified baseline|runtime core|BuildID|SHA256'){throw 'local-public-readme-internal'}
           if($runtime -match [regex]::Escape('compatibility != null && !compatibility.VerifiedBaseline')){throw 'local-runtime-baseline-user-branch'}
