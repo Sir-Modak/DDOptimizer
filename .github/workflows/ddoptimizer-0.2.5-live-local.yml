@@ -1,0 +1,66 @@
+name: DDOptimizer 0.2.5 local live acceptance
+
+on:
+  push:
+    branches:
+      - 'fix/ddoptimizer-0.2.5-user-facing-status'
+    paths:
+      - '.ddoptimizer-live-0.2.5-trigger'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ddoptimizer-025-live-local
+  cancel-in-progress: true
+
+jobs:
+  live:
+    runs-on: [self-hosted, Windows, X64, ddoptimizer]
+    timeout-minutes: 12
+    env:
+      DD_STATUS_LIVE_AUTH: '1'
+      DDO025_SOURCE_SHA: 043d32800df4fea567917c4e0eb3eb7aeaeac88d
+      DDO025_SETUP_SHA256: FFFEF57A60BF17A19C7C0A703696285323EEAE5F22052336D795B65D7DA9956B
+      DDO_BEP_SHA256: F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7
+
+    steps:
+      - name: Checkout exact revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Verify frozen local candidate
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          git diff --quiet $env:DDO025_SOURCE_SHA $env:GITHUB_SHA -- src installer scripts tests/StatusLiveProbe.cs tests/Windows-025LiveAcceptance.ps1
+          if($LASTEXITCODE -ne 0){throw 'live-candidate-source-drift'}
+          $dir=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'SirModak\DDOptimizer\release-candidates\0.2.5\043d32800df4'
+          $setup=Join-Path $dir 'DDOptimizer-Setup.exe'
+          $bep=Join-Path $dir 'BepInEx_win_x64_5.4.23.4.zip'
+          if((Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash -cne $env:DDO025_SETUP_SHA256){throw 'live-local-setup-hash'}
+          if((Get-FileHash -LiteralPath $bep -Algorithm SHA256).Hash -cne $env:DDO_BEP_SHA256){throw 'live-local-bep-hash'}
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_LIVE_DIR='+$dir) -Encoding UTF8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_LIVE_SETUP='+$setup) -Encoding UTF8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_LIVE_BEP='+$bep) -Encoding UTF8
+          Write-Host 'LOCAL_LIVE_FROZEN_CANDIDATE=PASS'
+
+      - name: Run live DD acceptance and restore public 0.2.4 runtime
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $out=Join-Path $env:DDO025_LIVE_DIR 'live-evidence-final'
+          if(Test-Path -LiteralPath $out){Remove-Item -LiteralPath $out -Recurse -Force}
+          & .\tests\Windows-025LiveAcceptance.ps1 -SetupExe $env:DDO025_LIVE_SETUP -SetupSHA256 $env:DDO025_SETUP_SHA256 -BepInExZip $env:DDO025_LIVE_BEP -OutputDirectory $out
+          $r=Get-Content -LiteralPath (Join-Path $out 'live-acceptance.json') -Raw|ConvertFrom-Json
+          $safe=[ordered]@{
+            Status=$r.Status;Stage=$r.Stage;Reason=$r.Reason;Rollback=$r.Rollback
+            ProofComplete=$r.ProofComplete;Features=$r.Features
+            MenuBefore=$r.MenuBefore;Editor=$r.Editor;PlayerOutput=$r.PlayerOutput;MenuReturn=$r.MenuReturn
+            ExitCode=$r.ExitCode;ConfigUnchanged=$r.ConfigUnchanged;PresetTransactionUnchanged=$r.PresetTransactionUnchanged
+          }
+          Write-Host ('LOCAL_LIVE_FINAL='+($safe|ConvertTo-Json -Compress))
+          if([string]$r.Status -cne 'pass'){throw 'local-live-final-failed'}
