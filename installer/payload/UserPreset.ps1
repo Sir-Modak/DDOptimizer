@@ -34,7 +34,7 @@ function Get-DDPresetRuntimeStableHash([byte[]]$Bytes) {
     $start=if($bom){3}else{0}
     $source=$utf.GetString($Bytes,$start,$Bytes.Length-$start)
     if ($source.Contains([char]0) -or $source -match '\r(?!\n)') { throw 'preset-config-encoding' }
-    $pattern='(?m)^## Settings file was created by plugin DD Optimizer v[^\r\n]+$'
+    $pattern='(?m)^## Settings file was created by plugin DD Optimizer v[^\r\n]+(?=\r?$)'
     $matches=[regex]::Matches($source,$pattern)
     if ($matches.Count -eq 0) { return Get-DDPresetHash $Bytes }
     if ($matches.Count -ne 1) { throw 'preset-config-runtime-header' }
