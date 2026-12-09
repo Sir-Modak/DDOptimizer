@@ -16,7 +16,7 @@ using UnityEngine;
 using UnityEngine.EventSystems;
 using UIMisc;
 
-[BepInPlugin("org.ddoptimizer.statuslive", "DDOptimizer 0.2.1 live acceptance probe", "0.2.1")]
+[BepInPlugin("org.ddoptimizer.statuslive", "DDOptimizer 0.2.5 live acceptance probe", "0.2.5")]
 [BepInDependency("org.ddoptimizer.core", BepInDependency.DependencyFlags.HardDependency)]
 internal sealed class StatusLiveProbe : BaseUnityPlugin
 {
@@ -51,7 +51,7 @@ internal sealed class StatusLiveProbe : BaseUnityPlugin
         if (index < 0 || index + 1 >= args.Length || !Guid.TryParseExact(args[index + 1], "N", out token)) return;
         root = Path.Combine(Path.GetTempPath(), "ddoptimizer-status-live-" + args[index + 1]);
         string permit = Path.Combine(root, "permit");
-        if (!File.Exists(permit) || File.ReadAllText(permit) != "status-live-021") { root = null; return; }
+        if (!File.Exists(permit) || File.ReadAllText(permit) != "status-live-025") { root = null; return; }
 
         try
         {
@@ -165,7 +165,9 @@ internal sealed class StatusLiveProbe : BaseUnityPlugin
         foreach (object frame in Wait("menu-ready", MainMenuReady, 90f)) yield return frame;
         AssertFiveActive();
         foreach (object frame in Wait("menu-badge", () => renderedCalls >= 2 && lastText.IndexOf("(5/5)", StringComparison.Ordinal) >= 0, 30f)) yield return frame;
+        AssertUserBadge();
         Write("features", "1 1 1 1 1");
+        Write("badge-contract", "pass");
         Write("menu-before", PhaseSnapshot());
 
         stage = "editor";
@@ -210,6 +212,7 @@ internal sealed class StatusLiveProbe : BaseUnityPlugin
         foreach (object frame in Wait("main-menu-return", MainMenuReady, 60f)) yield return frame;
         AssertFiveActive();
         foreach (object frame in Wait("menu-return-badge", () => renderedCalls >= 2 && lastText.IndexOf("(5/5)", StringComparison.Ordinal) >= 0, 30f)) yield return frame;
+        AssertUserBadge();
         Write("menu-return", PhaseSnapshot());
         Write("done", "pass");
         stage = "complete";
@@ -288,6 +291,14 @@ internal sealed class StatusLiveProbe : BaseUnityPlugin
             return false;
         }, IntPtr.Zero);
         return found;
+    }
+
+    private void AssertUserBadge()
+    {
+        const string expected = "DDOptimizer 0.2.5 — РАБОТАЕТ (5/5)";
+        if (!String.Equals(lastText, expected, StringComparison.Ordinal) ||
+            lastText.IndexOf('\n') >= 0 || lastText.IndexOf('\r') >= 0)
+            throw new InvalidOperationException("user-badge-contract");
     }
 
     private static bool MainMenuReady()
