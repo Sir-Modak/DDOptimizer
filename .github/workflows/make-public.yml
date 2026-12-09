@@ -1,0 +1,32 @@
+name: DDOptimizer make repository public
+
+on:
+  push:
+    branches:
+      - 'release/ddoptimizer-0.2.1-updater'
+    paths:
+      - '.github/workflows/make-public.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  make_public:
+    runs-on: [self-hosted, Windows, X64, ddoptimizer]
+    timeout-minutes: 5
+    steps:
+      - name: Update repository visibility and public metadata
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $env:GH_TOKEN=$null
+          $env:GITHUB_TOKEN=$null
+          if(-not(Get-Command gh -ErrorAction SilentlyContinue)){throw 'github-cli-not-available'}
+          gh auth status 1>$null 2>$null
+          if($LASTEXITCODE -ne 0){throw 'github-cli-not-authenticated'}
+          gh api --method PATCH repos/Sir-Modak/DDOptimizer -f visibility=public -f description='Performance optimization mod for Dynamic Dungeons Editor. Safe installer, compatibility guards, rollback and user-controlled updates.' -f homepage='https://github.com/Sir-Modak/DDOptimizer/releases/latest' 1>$null
+          if($LASTEXITCODE -ne 0){throw 'repository-public-update-failed'}
+          $topics='{"names":["dynamic-dungeons","bepinex","unity","performance","optimization","windows"]}'
+          $topics | gh api --method PUT repos/Sir-Modak/DDOptimizer/topics --input - 1>$null
+          if($LASTEXITCODE -ne 0){throw 'repository-topics-update-failed'}
+          Write-Host 'REPOSITORY_PUBLIC_METADATA=PASS'
