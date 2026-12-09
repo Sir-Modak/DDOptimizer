@@ -2,8 +2,10 @@
 
 Дата: 09.12.2026  
 Ветка: `fix/ddoptimizer-0.2.4-uninstall-config`  
-Статус: ACTIVE  
+Статус: COMPLETED — CURATOR PASS  
 Issue: #7
+
+> Финальная приёмка: `docs/CURATOR_AUDIT_0_2_4_UNINSTALL_CONFIG_RU.md`. Validation `48244701127` — PASS; public Manager flow `48245107004` — PASS; Release `v0.2.4` опубликован. Новых действий по этому ТЗ без отдельного поручения не выполнять.
 
 ## Дефект
 
