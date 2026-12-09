@@ -2,7 +2,7 @@
 
 Дата: 09.12.2026  
 Ветка: `fix/ddoptimizer-0.2.5-user-facing-status`  
-Статус: ACTIVE  
+Статус: ACTIVE — LOCAL/OFFLINE PASS, LIVE PENDING  
 Issue: #8
 
 ## Дефекты
@@ -85,5 +85,17 @@ Runtime действительно пересобирается, поэтому:
 13. Public Manager flow без GitHub token: latest -> manifest -> ZIP -> SHA256 -> extract Setup.
 14. После принятия удалить старый пользовательский Release v0.2.4; оставить v0.2.5 единственным публичным Release.
 15. README описывает продукт пользовательскими терминами; внутренние test/diagnostic компоненты не рекламируются.
+
+## Текущее evidence
+
+- Product/candidate source: `043d32800df4fea567917c4e0eb3eb7aeaeac88d`.
+- Runtime SHA256: `015B7D1BA8EFBFEF73D90D02BD6A0262DC64DB8829AAEAF53D58CE1F30BFDB22`.
+- Setup SHA256: `FFFEF57A60BF17A19C7C0A703696285323EEAE5F22052336D795B65D7DA9956B`.
+- Local package SHA256: `943DE584EEFAECF8BA5BB4CDD3E8984068C6EA9AACE691DCAE0A7FD89EA3A30B`.
+- Differential RealBinding run `48383484899`: accepted runtime и candidate оба PASS.
+- Local-runner run `48391307029`, без `upload-artifact/download-artifact`: deterministic build, synthetic exact user status, static user-facing audit, updater fixtures/TLS, Setup selftest, installer matrix 15/15, clean install/uninstall и public predecessor `B042...4289` → 0.2.5 upgrade PASS.
+- Candidate сохранён локально: `%LOCALAPPDATA%\SirModak\DDOptimizer\release-candidates\0.2.5\043d32800df4`.
+- Live attempt остановлен на preflight с `Reason=live-editor-active`; `RuntimeUpdated=false`, probe не устанавливался. Это безопасный внешний blocker: личный Dynamic Dungeons Editor был открыт.
+- Подготовлен quota-free local live workflow; запускать его только после закрытия DD. Он использует exact локальный candidate и после теста восстанавливает public 0.2.4 runtime.
 
 До live acceptance Release не публиковать.
