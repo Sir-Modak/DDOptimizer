@@ -4,12 +4,14 @@ param(
     [Parameter(Mandatory=$true)][string]$BepInExZip,
     [Parameter(Mandatory=$true)][string]$ExpectedRuntimeHash,
     [Parameter(Mandatory=$true)][string]$PreviousRuntime,
-    [Parameter(Mandatory=$true)][string]$Legacy021Runtime
+    [Parameter(Mandatory=$true)][string]$Legacy021Runtime,
+    [Parameter(Mandatory=$true)][string]$Accepted021Runtime
 )
 $ErrorActionPreference='Stop'
 $ExpectedRuntimeHash=$ExpectedRuntimeHash.ToUpperInvariant()
 $oldRuntimeHash='00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36'
 $legacy021RuntimeHash='7ACC140845D4C52BA750E5ADFAA8A1590445780D175A4086D29CE5219A75B811'
+$accepted021RuntimeHash='B042F4A721003E0B42521E1D93576FDAB85B02B1A195C99D2B03457F1ABC4289'
 $bepHash='F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7'
 $gameHash='A3416F140BE5EEF52E235E877E0D95219189B62C1CE3135D4461BD9D8900FE2A'
 if((Get-FileHash -LiteralPath $BepInExZip -Algorithm SHA256).Hash -cne $bepHash){throw 'status-local-e2e-bep-hash'}
@@ -18,6 +20,8 @@ if(-not(Test-Path -LiteralPath $PreviousRuntime -PathType Leaf) -or
    (Get-FileHash -LiteralPath $PreviousRuntime -Algorithm SHA256).Hash -cne $oldRuntimeHash){throw 'status-local-e2e-accepted-0.2.0-artifact'}
 if(-not(Test-Path -LiteralPath $Legacy021Runtime -PathType Leaf) -or
    (Get-FileHash -LiteralPath $Legacy021Runtime -Algorithm SHA256).Hash -cne $legacy021RuntimeHash){throw 'status-local-e2e-original-0.2.1-artifact'}
+if(-not(Test-Path -LiteralPath $Accepted021Runtime -PathType Leaf) -or
+   (Get-FileHash -LiteralPath $Accepted021Runtime -Algorithm SHA256).Hash -cne $accepted021RuntimeHash){throw 'status-local-e2e-accepted-0.2.1-artifact'}
 
 . (Join-Path $PSScriptRoot '..\scripts\Deployment.ps1')
 $source=Find-DDInstallation ''
@@ -237,6 +241,32 @@ try{
     $legacyRecovery=@(Get-ChildItem -LiteralPath $legacy.Root -Directory -Force -Filter 'DDOptimizer-0.2-upgrade-recovery-*' -ErrorAction SilentlyContinue)
     if($legacyRecovery.Count){throw 'status-local-e2e-legacy021-recovery-residual'}
     Write-Host 'STATUS_LOCAL_UPGRADE_021_PREDECESSOR_E2E=PASS'
+
+    # 4b. Upgrade the currently accepted 0.2.1 runtime used by public Setup 0.2.4.
+    # This is the real public predecessor for 0.2.5 and must preserve cfg/transaction.
+    $accepted=New-StatusFixture 'upgrade-accepted-021' $false
+    $acceptedOriginal=(Get-FileHash -LiteralPath $accepted.Config -Algorithm SHA256).Hash
+    . (Join-Path $PSScriptRoot '..\installer\payload\UserPreset.ps1')
+    $script:DDPresetPlugin=$accepted021RuntimeHash
+    $acceptedWork=New-DDWorkDirectory
+    try{
+        $acceptedLoader=Expand-DDLoader $acceptedWork $BepInExZip
+        Invoke-DDInstall $accepted.Root $Accepted021Runtime $acceptedLoader $accepted021RuntimeHash
+        [void](Invoke-DDPresetApply $accepted.Root (Join-Path $acceptedLoader 'BepInEx\core') $accepted.Managed $false)
+    }finally{Remove-Item -LiteralPath $acceptedWork -Recurse -Force}
+    $acceptedPlugin=Join-Path $accepted.Root 'BepInEx\plugins\DDOptimizer.dll'
+    $acceptedTxn=Join-Path $accepted.Root 'DDOptimizer-0.2-gui-preset\transaction.json'
+    if((Get-FileHash -LiteralPath $acceptedPlugin -Algorithm SHA256).Hash -cne $accepted021RuntimeHash){throw 'status-local-e2e-accepted021-install'}
+    $acceptedConfigured=(Get-FileHash -LiteralPath $accepted.Config -Algorithm SHA256).Hash
+    $acceptedTxnBefore=(Get-FileHash -LiteralPath $acceptedTxn -Algorithm SHA256).Hash
+
+    Invoke-StatusSetup $accepted '/install-only-e2e' 0 'UPGRADE_ACCEPTED_021'
+    if((Get-FileHash -LiteralPath $acceptedPlugin -Algorithm SHA256).Hash -cne $ExpectedRuntimeHash){throw 'status-local-e2e-accepted021-new-runtime'}
+    if((Get-FileHash -LiteralPath $accepted.Config -Algorithm SHA256).Hash -cne $acceptedConfigured){throw 'status-local-e2e-accepted021-config-changed'}
+    if((Get-FileHash -LiteralPath $acceptedTxn -Algorithm SHA256).Hash -cne $acceptedTxnBefore){throw 'status-local-e2e-accepted021-transaction-changed'}
+    Invoke-StatusSetup $accepted '/uninstall-only-e2e' 0 'UPGRADE_ACCEPTED_021_REMOVE'
+    Assert-CleanProductRemoval $accepted $acceptedOriginal
+    Write-Host 'STATUS_LOCAL_UPGRADE_ACCEPTED_021_E2E=PASS'
 
     # 5. A refused runtime upgrade must leave the exact predecessor usable.
     # Hold the predecessor DLL without FileShare.Delete so the transactional remover
