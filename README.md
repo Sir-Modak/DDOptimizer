@@ -73,7 +73,11 @@ DDOptimizer:
 
 ## Для разработчиков
 
-Исходники принятого runtime core 0.2.1 зафиксированы тегом:
+Исходники опубликованного installer/manager hotfix 0.2.2 зафиксированы тегом:
+
+https://github.com/Sir-Modak/DDOptimizer/tree/v0.2.2
+
+Принятый runtime core, который в 0.2.2 не изменялся:
 
 https://github.com/Sir-Modak/DDOptimizer/tree/v0.2.1
 
