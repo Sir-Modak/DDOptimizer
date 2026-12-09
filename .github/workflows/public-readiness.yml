@@ -1,0 +1,53 @@
+name: DDOptimizer public readiness scan
+
+on:
+  push:
+    branches:
+      - 'release/ddoptimizer-0.2.1-updater'
+    paths:
+      - '.github/workflows/public-readiness.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: [self-hosted, Windows, X64, ddoptimizer]
+    timeout-minutes: 5
+    steps:
+      - name: Checkout exact revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scan tracked text for public blockers
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $rules=[ordered]@{
+            'github-token'='gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}'
+            'openai-key'='sk-[A-Za-z0-9_-]{20,}'
+            'aws-key'='AKIA[0-9A-Z]{16}'
+            'private-key'='-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----'
+            'local-user-path'='C:\\Users\\garmo(?:\\|\b)'
+            'local-machine'='DESKTOP-CR6BKMP'
+          }
+          $hits=@()
+          $files=@(git ls-files)
+          foreach($file in $files){
+            try {
+              $text=[IO.File]::ReadAllText((Join-Path (Get-Location) $file))
+            } catch { continue }
+            foreach($name in $rules.Keys){
+              if([regex]::IsMatch($text,$rules[$name])){
+                $hits += [pscustomobject]@{Rule=$name;File=$file}
+              }
+            }
+          }
+          if($hits.Count){
+            $hits|Sort-Object Rule,File -Unique|ForEach-Object{Write-Host ('PUBLIC_BLOCKER='+$_.Rule+';FILE='+$_.File)}
+            throw 'public-readiness-blocked'
+          }
+          Write-Host ('PUBLIC_READINESS_SCAN=PASS;FILES='+$files.Count)
