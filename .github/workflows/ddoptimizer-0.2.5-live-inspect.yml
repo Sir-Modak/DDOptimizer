@@ -1,4 +1,4 @@
-name: DDOptimizer 0.2.5 inspect final local live receipt
+name: DDOptimizer 0.2.5 inspect preset metadata rewrite
 on:
   push:
     branches:
@@ -12,25 +12,27 @@ jobs:
     runs-on: [self-hosted, Windows, X64, ddoptimizer]
     timeout-minutes: 5
     steps:
-      - name: Inspect preset transaction versus current config
+      - name: Prove expected BepInEx metadata rewrite hash
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
           $root='C:\Program Files (x86)\Steam\steamapps\common\Dynamic Dungeons Editor'
-          $cfg=Join-Path $root 'BepInEx\config\org.ddoptimizer.core.cfg'
-          $txn=Join-Path $root 'DDOptimizer-0.2-gui-preset\transaction.json'
-          $dir=Split-Path -Parent $txn
-          $t=Get-Content -LiteralPath $txn -Raw|ConvertFrom-Json
-          function Get-LocalHash([string]$p){if(Test-Path -LiteralPath $p -PathType Leaf){(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash}else{'absent'}}
-          $o=[ordered]@{
-            CurrentConfigSHA256=Get-LocalHash $cfg
-            TxnBeforeHash=[string]$t.BeforeHash
-            TxnAfterHash=[string]$t.AfterHash
-            TxnNativeHash=[string]$t.NativeHash
-            BeforeFileSHA256=Get-LocalHash (Join-Path $dir 'before.cfg')
-            AfterFileSHA256=Get-LocalHash (Join-Path $dir 'after.cfg')
-            NativeFileSHA256=Get-LocalHash (Join-Path $dir 'native.cfg')
-            PendingSHA256=Get-LocalHash (Join-Path $dir 'pending.cfg')
-            DisplacedSHA256=Get-LocalHash (Join-Path $dir 'displaced.cfg')
-          }
-          Write-Host ('PRESET_CONFIG_STATE='+($o|ConvertTo-Json -Compress))
+          $before=Join-Path $root 'DDOptimizer-0.2-gui-preset\before.cfg'
+          $bytes=[IO.File]::ReadAllBytes($before)
+          $utf=[Text.UTF8Encoding]::new($false,$true)
+          $bom=$bytes.Length -ge 3 -and $bytes[0] -eq 239 -and $bytes[1] -eq 187 -and $bytes[2] -eq 191
+          $start=if($bom){3}else{0}
+          $text=$utf.GetString($bytes,$start,$bytes.Length-$start)
+          $headers=@([regex]::Matches($text,'(?m)^## Settings file was created by plugin DDOptimizer v[^\r\n]+$')|ForEach-Object{$_.Value})
+          if($headers.Count -ne 1){throw 'metadata-rewrite-header-count'}
+          $old=$headers[0]
+          $new=[regex]::Replace($old,'v[^\r\n]+$','v0.2.5')
+          $changed=$text.Replace($old,$new)
+          $body=$utf.GetBytes($changed)
+          if($bom){$body=[byte[]](@(239,187,191)+$body)}
+          $sha=[Security.Cryptography.SHA256]::Create()
+          try{$hash=[BitConverter]::ToString($sha.ComputeHash($body)).Replace('-','')}finally{$sha.Dispose()}
+          Write-Host ('CONFIG_HEADER_BEFORE='+$old)
+          Write-Host ('CONFIG_HEADER_AFTER='+$new)
+          Write-Host ('CONFIG_HEADER_ONLY_REWRITE_SHA256='+$hash)
+          Write-Host ('CONFIG_OBSERVED_RUNTIME_REWRITE_SHA256=E1951151B56B5992328C60488CD65AB473E1E3C887D111936505A2C58A7CD083')
