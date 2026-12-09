@@ -1,0 +1,40 @@
+name: Remove superseded broken public releases
+
+on:
+  push:
+    branches:
+      - 'fix/ddoptimizer-0.2.4-uninstall-config'
+    paths:
+      - '.github/workflows/remove-broken-releases.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Delete v0.2.1-v0.2.3 releases but preserve tags
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for tag in v0.2.1 v0.2.2 v0.2.3; do
+            if gh release view "$tag" --repo Sir-Modak/DDOptimizer >/dev/null 2>&1; then
+              gh release delete "$tag" --repo Sir-Modak/DDOptimizer --yes
+              echo "REMOVED_RELEASE=$tag"
+            else
+              echo "RELEASE_ALREADY_ABSENT=$tag"
+            fi
+          done
+
+          latest=$(gh api repos/Sir-Modak/DDOptimizer/releases/latest --jq '.tag_name')
+          test "$latest" = 'v0.2.4'
+
+          remaining=$(gh api repos/Sir-Modak/DDOptimizer/releases --jq '.[].tag_name')
+          bad=$(printf '%s\n' "$remaining" | grep -E '^v0\.2\.[123]$' || true)
+          test -z "$bad"
+
+          echo 'BROKEN_RELEASE_CLEANUP=PASS'
