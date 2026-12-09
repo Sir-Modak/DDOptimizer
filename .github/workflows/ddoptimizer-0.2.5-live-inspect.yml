@@ -12,34 +12,25 @@ jobs:
     runs-on: [self-hosted, Windows, X64, ddoptimizer]
     timeout-minutes: 5
     steps:
-      - name: Checkout scripts
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-          fetch-depth: 1
-      - name: Read rollback postcheck state
+      - name: Inspect preset transaction versus current config
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
-          . .\scripts\Deployment.ps1
-          $receiptPath=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'SirModak\DDOptimizer\release-candidates\0.2.5\043d32800df4\live-evidence-final\live-acceptance.json'
-          $r=Get-Content -LiteralPath $receiptPath -Raw|ConvertFrom-Json
           $root='C:\Program Files (x86)\Steam\steamapps\common\Dynamic Dungeons Editor'
-          $plugin=Get-DDSafePath $root $script:DDPlugin
-          $journal=Get-DDSafePath $root $script:DDJournal
-          $cfg=Get-DDSafePath $root 'BepInEx/config/org.ddoptimizer.core.cfg'
-          $preset=Get-DDSafePath $root 'DDOptimizer-0.2-gui-preset/transaction.json'
-          $j=Read-DDJournal $root
+          $cfg=Join-Path $root 'BepInEx\config\org.ddoptimizer.core.cfg'
+          $txn=Join-Path $root 'DDOptimizer-0.2-gui-preset\transaction.json'
+          $dir=Split-Path -Parent $txn
+          $t=Get-Content -LiteralPath $txn -Raw|ConvertFrom-Json
+          function H([string]$p){if(Test-Path -LiteralPath $p -PathType Leaf){(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash}else{'absent'}}
           $o=[ordered]@{
-            OriginalOwnsLoader=$r.OriginalOwnsLoader
-            CurrentOwnsLoader=[bool]$j.OwnsLoader
-            CurrentLoaderState=Get-DDLoaderState $root
-            CurrentPluginSHA256=Get-DDHash $plugin
-            CurrentJournalPluginSHA256=[string]$j.PluginSHA256
-            CurrentConfigSHA256=Get-DDHash $cfg
-            PresetBeforeSHA256=[string]$r.PresetTransactionBeforeSHA256
-            CurrentPresetSHA256=if(Test-Path -LiteralPath $preset -PathType Leaf){Get-DDHash $preset}else{'absent'}
-            OtherExtensions=Test-DDOtherExtensions $root
+            CurrentConfigSHA256=H $cfg
+            TxnBeforeHash=[string]$t.BeforeHash
+            TxnAfterHash=[string]$t.AfterHash
+            TxnNativeHash=[string]$t.NativeHash
+            BeforeFileSHA256=H (Join-Path $dir 'before.cfg')
+            AfterFileSHA256=H (Join-Path $dir 'after.cfg')
+            NativeFileSHA256=H (Join-Path $dir 'native.cfg')
+            PendingSHA256=H (Join-Path $dir 'pending.cfg')
+            DisplacedSHA256=H (Join-Path $dir 'displaced.cfg')
           }
-          Write-Host ('ROLLBACK_POSTCHECK_STATE='+($o|ConvertTo-Json -Compress))
+          Write-Host ('PRESET_CONFIG_STATE='+($o|ConvertTo-Json -Compress))
