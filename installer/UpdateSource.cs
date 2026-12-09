@@ -350,7 +350,7 @@ namespace DDOptimizerSetup
                 request.AllowAutoRedirect = false;
                 request.Timeout = TimeoutMilliseconds;
                 request.ReadWriteTimeout = TimeoutMilliseconds;
-                request.UserAgent = "DDOptimizer-Manager/0.2.2";
+                request.UserAgent = "DDOptimizer-Manager/0.2.3";
                 request.Accept = "application/vnd.github+json, application/json, application/octet-stream;q=0.8";
                 request.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
 
