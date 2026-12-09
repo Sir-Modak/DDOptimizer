@@ -90,27 +90,18 @@ jobs:
             if($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 404){} else {throw}
           }
 
-          $notes=@'
-DDOptimizer 0.2.1
-
-Первый принятый пользовательский релиз DDOptimizer.
-
-Что подтверждено:
-- 5/5 оптимизаций активны в Dynamic Dungeons Editor;
-- status badge отображается только в главном меню;
-- установщик поддерживает структурно совместимые Steam/non-Steam копии DD без глобальной привязки к конкретному BuildID/hash игровых DLL;
-- безопасные install/update/uninstall/rollback;
-- менеджер обновлений: явная проверка GitHub Releases или direct HTTPS, SHA256-проверка пакета перед установкой;
-- обычный DDOptimizer runtime не обращается в сеть.
-
-Runtime SHA256:
-B042F4A721003E0B42521E1D93576FDAB85B02B1A195C99D2B03457F1ABC4289
-
-Пакет SHA256:
-5EEA917D4F89694FC809CBB1BC98F635352D60034F1729FFCAED9582457BD56A
-
-Важно: цифровой подписи издателя нет, поэтому Windows SmartScreen может показать стандартное предупреждение для нового EXE.
-'@
+          $notes=@(
+            'DDOptimizer 0.2.1',
+            '',
+            'Первый принятый пользовательский релиз DDOptimizer.',
+            '',
+            'Подтверждено: 5/5 оптимизаций; status badge только в главном меню; совместимый Steam/non-Steam installer; install/update/uninstall/rollback; явный updater через GitHub Releases/direct HTTPS с SHA256-проверкой.',
+            '',
+            'Runtime SHA256: B042F4A721003E0B42521E1D93576FDAB85B02B1A195C99D2B03457F1ABC4289',
+            'Пакет SHA256: 5EEA917D4F89694FC809CBB1BC98F635352D60034F1729FFCAED9582457BD56A',
+            '',
+            'Цифровой подписи издателя нет; Windows SmartScreen может показать стандартное предупреждение для нового EXE.'
+          ) -join [Environment]::NewLine
 
           $body=@{
             tag_name=$env:TAG
