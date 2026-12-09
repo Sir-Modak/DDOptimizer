@@ -10,7 +10,7 @@
 
 Updater реализован без изменения принятого runtime DDOptimizer. Релиз `v0.2.1` создан в GitHub Releases из точного проверенного installer package candidate.
 
-Это не меняет visibility репозитория и не делает приватный Release доступным внешним пользователям без доступа к репозиторию.
+После первоначальной приёмки владелец отдельно разрешил публичность. Репозиторий переведён в `public`, а внешний GitHub Releases channel отдельно проверен без авторизации.
 
 ## Зафиксированная продуктовая точка
 
@@ -89,17 +89,28 @@ Assets:
 
 Одноразовый publish-workflow после успешной публикации удалён из рабочей ветки, чтобы исключить случайную повторную попытку создать тот же release.
 
-## Ограничение канала
+## Публичный канал распространения
 
-Репозиторий `Sir-Modak/DDOptimizer` на момент проверки приватный.
+После отдельного решения владельца репозиторий `Sir-Modak/DDOptimizer` переведён в public.
 
-Поэтому:
-- Release существует и корректно доступен внутри GitHub с правами на репозиторий;
-- anonymous/public update path для обычных внешних пользователей пока не работает;
-- сам updater-код к публичному GitHub Releases готов;
-- чтобы внешний пользователь мог получать обновления через GitHub Releases без токена, нужен отдельный выбор владельца: сделать этот репозиторий публичным либо использовать другой публичный release/direct HTTPS канал.
+Публичные метаданные репозитория:
+- описание: performance optimization mod for Dynamic Dungeons Editor;
+- homepage: latest GitHub Release;
+- topics: `dynamic-dungeons`, `bepinex`, `unity`, `performance`, `optimization`, `windows`.
 
-Это ограничение инфраструктуры распространения, а не дефект updater-кода.
+Публичный updater path проверен **без GitHub-авторизации** на GitHub-hosted runner:
+
+- workflow run `48197468997`;
+- `PUBLIC_RELEASE_CHANNEL=PASS`;
+- получен `/releases/latest`;
+- найден ровно один `ddoptimizer-update.json`;
+- manifest version = `0.2.1`;
+- пакет скачан по manifest `packageUrl`;
+- SHA256 скачанного ZIP совпал с `5EEA917D4F89694FC809CBB1BC98F635352D60034F1729FFCAED9582457BD56A`.
+
+При переводе private -> public GitHub делает Actions history/logs видимыми. Поэтому старые workflow logs, содержавшие технические данные self-hosted runner, были удалены через GitHub API с сохранением самих workflow runs и artifacts. Run `48197468997` зафиксировал `HISTORICAL_LOG_CLEANUP=PASS` для 304 завершённых runs.
+
+Одноразовые workflows для readiness/publication/public-channel cleanup после выполнения удалены из рабочей ветки.
 
 ## Кураторское решение
 
