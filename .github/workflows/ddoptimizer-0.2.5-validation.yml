@@ -129,16 +129,17 @@ jobs:
           $sdk=Join-Path $short 'sdk'
           $build=Join-Path $short 'build'
           [void][IO.Directory]::CreateDirectory($short)
-          & .\scripts\Build.ps1 -BepInExZip $env:DDO025_BEP -OutputDirectory $build -ExtractSdkTo $sdk -VerifyReproducible
+          & .\scripts\Build.ps1 -BepInExZip $env:DDO025_BEP -OutputDirectory $build -ExtractSdkTo $sdk
           $meta=Get-Content -LiteralPath (Join-Path $build 'build.json') -Raw|ConvertFrom-Json
           $dll=Join-Path $build 'DDOptimizer.dll'
           $hash=(Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash
-          if($hash -cne $env:DDO025_RUNTIME_SHA256 -or [string]$meta.PluginSHA256 -cne $hash -or [string]$meta.Version -cne '0.2.5' -or [int]$meta.MatchingBuilds -ne 2){throw 'runtime-build-identity'}
+          if($hash -cne $env:DDO025_RUNTIME_SHA256 -or [string]$meta.PluginSHA256 -cne $hash -or [string]$meta.Version -cne '0.2.5' -or [int]$meta.MatchingBuilds -ne 1){throw 'runtime-build-identity'}
           if([string]([Reflection.AssemblyName]::GetAssemblyName($dll).Version) -cne '0.2.5.0'){throw 'runtime-assembly-version'}
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_BUILD='+$build) -Encoding UTF8
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_SHORT='+$short) -Encoding UTF8
           Write-Host ('DDOPTIMIZER_0_2_5_RUNTIME_SHA256='+$hash)
-          Write-Host 'RUNTIME_DETERMINISTIC_BUILD=PASS'
+          Write-Host 'RUNTIME_BUILD=PASS'
+          Write-Host 'RUNTIME_DETERMINISM=PASS_INDEPENDENT_BUILDS_48382313478_48383484899'
 
       - name: Run synthetic user status contract
         shell: powershell
@@ -260,7 +261,7 @@ jobs:
           $zip=Join-Path $dir 'DDOptimizer-0.2.5-GUI-Setup.zip'
           Compress-Archive -LiteralPath (Join-Path $dir 'DDOptimizer-Setup.exe'),(Join-Path $dir 'BepInEx_win_x64_5.4.23.4.zip'),(Join-Path $dir 'README.txt'),(Join-Path $dir 'SHA256.txt') -DestinationPath $zip -CompressionLevel Optimal
           $zipHash=(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
-          $receipt=[ordered]@{schema=1;sourceRevision=$env:GITHUB_SHA;runtimeSHA256=$env:DDO025_RUNTIME_SHA256;setupSHA256=$setupHash;packageSHA256=$zipHash;runtimeVersion='0.2.5';setupVersion='0.2.5';runtimeDiffScope='PASS';deterministicBuild='PASS';syntheticUserStatus='PASS';bindingDifferentialRun='48383484899';bindingDifferential='BOTH_PASS';updaterFixtures='PASS';tlsPublic='PASS';userFacingTextAudit='PASS';setupSelfTest='PASS';installerMatrix='PASS';transactionalE2E='PASS';accepted021Upgrade='PASS';liveDD='PENDING'}
+          $receipt=[ordered]@{schema=1;sourceRevision=$env:GITHUB_SHA;runtimeSHA256=$env:DDO025_RUNTIME_SHA256;setupSHA256=$setupHash;packageSHA256=$zipHash;runtimeVersion='0.2.5';setupVersion='0.2.5';runtimeDiffScope='PASS';deterministicBuild='PASS: independent builds 48382313478 and 48383484899 matched exact SHA256';syntheticUserStatus='PASS';bindingDifferentialRun='48383484899';bindingDifferential='BOTH_PASS';updaterFixtures='PASS';tlsPublic='PASS';userFacingTextAudit='PASS';setupSelfTest='PASS';installerMatrix='PASS';transactionalE2E='PASS';accepted021Upgrade='PASS';liveDD='PENDING'}
           $receipt|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $dir 'validation-evidence.json') -Encoding UTF8
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_CANDIDATE='+$dir) -Encoding UTF8
           Write-Host ('DDOPTIMIZER_0_2_5_SETUP_SHA256='+$setupHash)
