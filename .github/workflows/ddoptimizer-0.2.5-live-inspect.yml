@@ -12,31 +12,34 @@ jobs:
     runs-on: [self-hosted, Windows, X64, ddoptimizer]
     timeout-minutes: 5
     steps:
-      - name: Read local final live receipt and current install state
+      - name: Checkout scripts
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Read rollback postcheck state
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
+          . .\scripts\Deployment.ps1
           $receiptPath=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'SirModak\DDOptimizer\release-candidates\0.2.5\043d32800df4\live-evidence-final\live-acceptance.json'
-          if(-not(Test-Path -LiteralPath $receiptPath -PathType Leaf)){throw 'final-live-receipt-missing'}
           $r=Get-Content -LiteralPath $receiptPath -Raw|ConvertFrom-Json
           $root='C:\Program Files (x86)\Steam\steamapps\common\Dynamic Dungeons Editor'
-          $plugin=Join-Path $root 'BepInEx\plugins\DDOptimizer.dll'
-          $journal=Join-Path $root 'DDOptimizer-0.2-install.json'
-          $pluginHash=if(Test-Path -LiteralPath $plugin -PathType Leaf){(Get-FileHash -LiteralPath $plugin -Algorithm SHA256).Hash}else{'absent'}
-          $j=if(Test-Path -LiteralPath $journal -PathType Leaf){Get-Content -LiteralPath $journal -Raw|ConvertFrom-Json}else{$null}
+          $plugin=Get-DDSafePath $root $script:DDPlugin
+          $journal=Get-DDSafePath $root $script:DDJournal
+          $cfg=Get-DDSafePath $root 'BepInEx/config/org.ddoptimizer.core.cfg'
+          $preset=Get-DDSafePath $root 'DDOptimizer-0.2-gui-preset/transaction.json'
+          $j=Read-DDJournal $root
           $o=[ordered]@{
-            Status=$r.Status;Stage=$r.Stage;Reason=$r.Reason;Rollback=$r.Rollback;RollbackReason=$r.RollbackReason;CleanupReason=$r.CleanupReason
             OriginalOwnsLoader=$r.OriginalOwnsLoader
-            BaselineLoaderState=if($r.Baseline){[string]$r.Baseline.LoaderState}else{$null}
-            BaselineOwnsLoader=if($r.Baseline){[bool]$r.Baseline.OwnsLoader}else{$null}
-            SetupExitCode=$r.SetupExitCode;RuntimeUpdated=$r.RuntimeUpdated;ProbeInstalled=$r.ProbeInstalled;ProbeRemoved=$r.ProbeRemoved
-            ConfigUnchanged=$r.ConfigUnchanged;PresetTransactionUnchanged=$r.PresetTransactionUnchanged
-            Requested=$r.Requested;OwnedProcess=$r.OwnedProcess;Exited=$r.Exited;ExitCode=$r.ExitCode
-            Features=$r.Features;MenuBefore=$r.MenuBefore;Editor=$r.Editor;PlayerOutput=$r.PlayerOutput;MenuReturn=$r.MenuReturn
-            ProofComplete=$r.ProofComplete
-            CurrentPluginSHA256=$pluginHash
-            CurrentJournalPluginSHA256=if($j){[string]$j.PluginSHA256}else{'absent'}
-            CurrentJournalOwnsLoader=if($j){[bool]$j.OwnsLoader}else{$null}
-            CurrentJournalStage=if($j){[string]$j.Stage}else{'absent'}
+            CurrentOwnsLoader=[bool]$j.OwnsLoader
+            CurrentLoaderState=Get-DDLoaderState $root
+            CurrentPluginSHA256=Get-DDHash $plugin
+            CurrentJournalPluginSHA256=[string]$j.PluginSHA256
+            CurrentConfigSHA256=Get-DDHash $cfg
+            PresetBeforeSHA256=[string]$r.PresetTransactionBeforeSHA256
+            CurrentPresetSHA256=if(Test-Path -LiteralPath $preset -PathType Leaf){Get-DDHash $preset}else{'absent'}
+            OtherExtensions=Test-DDOtherExtensions $root
           }
-          Write-Host ('FINAL_LIVE_STATE='+($o|ConvertTo-Json -Compress))
+          Write-Host ('ROLLBACK_POSTCHECK_STATE='+($o|ConvertTo-Json -Compress))
