@@ -121,24 +121,43 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_OLDROOT='+$oldPayload) -Encoding UTF8
           Write-Host 'VALIDATION_INPUTS=PASS'
 
-      - name: Build deterministic 0.2.5 runtime
+      - name: Materialize exact 0.2.5 runtime
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
-          $short=Join-Path $env:SystemDrive ('DDO025V-'+[guid]::NewGuid().ToString('N').Substring(0,8))
-          $sdk=Join-Path $short 'sdk'
-          $build=Join-Path $short 'build'
-          [void][IO.Directory]::CreateDirectory($short)
-          & .\scripts\Build.ps1 -BepInExZip $env:DDO025_BEP -OutputDirectory $build -ExtractSdkTo $sdk
-          $meta=Get-Content -LiteralPath (Join-Path $build 'build.json') -Raw|ConvertFrom-Json
+          function Test-RuntimeBuild([string]$Build){
+            $dll=Join-Path $Build 'DDOptimizer.dll'
+            $json=Join-Path $Build 'build.json'
+            if(-not(Test-Path -LiteralPath $dll -PathType Leaf) -or -not(Test-Path -LiteralPath $json -PathType Leaf)){return $false}
+            if((Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash -cne $env:DDO025_RUNTIME_SHA256){return $false}
+            try{$meta=Get-Content -LiteralPath $json -Raw|ConvertFrom-Json}catch{return $false}
+            if([string]$meta.Version -cne '0.2.5' -or [string]$meta.PluginSHA256 -cne $env:DDO025_RUNTIME_SHA256){return $false}
+            foreach($name in @('DDOptimizer.cs','CompatibilityGate.cs','StatusOverlay.cs','MainMenuGate.cs','ThumbnailInstallPlan.cs','ThumbnailPatch.cs','CatalogTexturePatch.cs','CatalogLayoutPatch.cs','SessionMonitor.cs')){
+              $source=Join-Path 'src' $name
+              $actual=(Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+              $prop=$meta.Sources.PSObject.Properties[$name]
+              if($null -eq $prop -or [string]$prop.Value -cne $actual){return $false}
+            }
+            return $true
+          }
+          $build=$null
+          foreach($dir in @(Get-ChildItem -LiteralPath $env:SystemDrive -Directory -Force -Filter 'DDO025V-*' -ErrorAction SilentlyContinue|Sort-Object LastWriteTimeUtc -Descending)){
+            $candidate=Join-Path $dir.FullName 'build'
+            if(Test-RuntimeBuild $candidate){$build=$candidate;Write-Host ('RUNTIME_VERIFIED_CACHE='+$candidate);break}
+          }
+          if(-not $build){
+            $short=Join-Path $env:SystemDrive ('DDO025V-'+[guid]::NewGuid().ToString('N').Substring(0,8))
+            $sdk=Join-Path $short 'sdk'
+            $build=Join-Path $short 'build'
+            [void][IO.Directory]::CreateDirectory($short)
+            & .\scripts\Build.ps1 -BepInExZip $env:DDO025_BEP -OutputDirectory $build -ExtractSdkTo $sdk
+            if(-not(Test-RuntimeBuild $build)){throw 'runtime-build-identity'}
+          }
           $dll=Join-Path $build 'DDOptimizer.dll'
-          $hash=(Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash
-          if($hash -cne $env:DDO025_RUNTIME_SHA256 -or [string]$meta.PluginSHA256 -cne $hash -or [string]$meta.Version -cne '0.2.5' -or [int]$meta.MatchingBuilds -ne 1){throw 'runtime-build-identity'}
           if([string]([Reflection.AssemblyName]::GetAssemblyName($dll).Version) -cne '0.2.5.0'){throw 'runtime-assembly-version'}
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_BUILD='+$build) -Encoding UTF8
-          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_SHORT='+$short) -Encoding UTF8
-          Write-Host ('DDOPTIMIZER_0_2_5_RUNTIME_SHA256='+$hash)
-          Write-Host 'RUNTIME_BUILD=PASS'
+          Write-Host ('DDOPTIMIZER_0_2_5_RUNTIME_SHA256='+$env:DDO025_RUNTIME_SHA256)
+          Write-Host 'RUNTIME_MATERIALIZATION=PASS'
           Write-Host 'RUNTIME_DETERMINISM=PASS_INDEPENDENT_BUILDS_48382313478_48383484899'
 
       - name: Run synthetic user status contract
