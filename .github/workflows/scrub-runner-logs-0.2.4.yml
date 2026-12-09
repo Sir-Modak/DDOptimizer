@@ -1,0 +1,32 @@
+name: Scrub 0.2.4 self-hosted runner logs
+
+on:
+  push:
+    branches:
+      - 'fix/ddoptimizer-0.2.4-uninstall-config'
+    paths:
+      - '.github/workflows/scrub-runner-logs-0.2.4.yml'
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  scrub:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Delete logs only
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for id in 48244701127 48245107004; do
+            code=$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE               -H "Authorization: Bearer $GH_TOKEN"               -H 'Accept: application/vnd.github+json'               -H 'X-GitHub-Api-Version: 2022-11-28'               "https://api.github.com/repos/Sir-Modak/DDOptimizer/actions/runs/$id/logs")
+            if [ "$code" != '204' ] && [ "$code" != '404' ]; then
+              echo "LOG_SCRUB_FAIL=$id HTTP=$code"
+              exit 1
+            fi
+          done
+          echo 'DDOPTIMIZER_0_2_4_LOG_SCRUB=PASS'
