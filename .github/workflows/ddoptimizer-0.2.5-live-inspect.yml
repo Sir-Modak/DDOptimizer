@@ -1,0 +1,30 @@
+name: DDOptimizer 0.2.5 inspect final local live receipt
+on:
+  push:
+    branches:
+      - 'fix/ddoptimizer-0.2.5-user-facing-status'
+    paths:
+      - '.ddoptimizer-live-inspect-trigger'
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: [self-hosted, Windows, X64, ddoptimizer]
+    timeout-minutes: 5
+    steps:
+      - name: Read local final live receipt
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $p=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'SirModak\DDOptimizer\release-candidates\0.2.5\043d32800df4\live-evidence-final\live-acceptance.json'
+          if(-not(Test-Path -LiteralPath $p -PathType Leaf)){throw 'final-live-receipt-missing'}
+          $r=Get-Content -LiteralPath $p -Raw|ConvertFrom-Json
+          $o=[ordered]@{
+            Status=$r.Status;Stage=$r.Stage;Reason=$r.Reason;Rollback=$r.Rollback;CleanupReason=$r.CleanupReason
+            SetupExitCode=$r.SetupExitCode;RuntimeUpdated=$r.RuntimeUpdated;ProbeInstalled=$r.ProbeInstalled;ProbeRemoved=$r.ProbeRemoved
+            ConfigUnchanged=$r.ConfigUnchanged;PresetTransactionUnchanged=$r.PresetTransactionUnchanged
+            Requested=$r.Requested;OwnedProcess=$r.OwnedProcess;Exited=$r.Exited;ExitCode=$r.ExitCode
+            Features=$r.Features;MenuBefore=$r.MenuBefore;Editor=$r.Editor;PlayerOutput=$r.PlayerOutput;MenuReturn=$r.MenuReturn
+            ProofComplete=$r.ProofComplete
+          }
+          Write-Host ('FINAL_LIVE_RECEIPT='+($o|ConvertTo-Json -Compress))
