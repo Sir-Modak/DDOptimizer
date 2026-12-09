@@ -16,14 +16,14 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("DDOptimizer Setup")]
 [assembly: AssemblyProduct("DDOptimizer")]
 [assembly: AssemblyCompany("DDOptimizer")]
-[assembly: AssemblyVersion("0.2.2.0")]
-[assembly: AssemblyFileVersion("0.2.2.0")]
+[assembly: AssemblyVersion("0.2.3.0")]
+[assembly: AssemblyFileVersion("0.2.3.0")]
 
 namespace DDOptimizerSetup
 {
     internal static class Constants
     {
-        internal const string Version = "0.2.2";
+        internal const string Version = "0.2.3";
         internal const string RuntimeVersion = "0.2.1";
         internal const string AppId = "1694430";
         internal const string BuildId = "26266074";
@@ -486,7 +486,7 @@ namespace DDOptimizerSetup
 
             using (RegistryKey key = Registry.CurrentUser.CreateSubKey(keyPath))
             {
-                key.SetValue("DisplayName", "DDOptimizer 0.2.2");
+                key.SetValue("DisplayName", "DDOptimizer 0.2.3");
                 key.SetValue("DisplayVersion", Constants.Version);
                 key.SetValue("Publisher", "DDOptimizer");
                 key.SetValue("InstallLocation", gameRoot);
@@ -587,18 +587,26 @@ namespace DDOptimizerSetup
                         return Fail("Встроенный BepInEx 5.4.23.4 повреждён или отсутствует.", null);
 
                     string installedPlugin = Path.Combine(request.Root, Constants.PluginRelative);
-                    bool upgradeFromKnownPredecessor = File.Exists(installedPlugin) &&
-                        Constants.IsPreviousPluginHash(HashUtil.Sha256(installedPlugin)) &&
-                        File.Exists(Path.Combine(request.Root, Constants.JournalName));
+                    bool hasInstallJournal = File.Exists(Path.Combine(request.Root, Constants.JournalName));
+                    string installedHash = File.Exists(installedPlugin) ? HashUtil.Sha256(installedPlugin) : null;
+                    bool sameRuntimeInstalled = hasInstallJournal &&
+                        String.Equals(installedHash, Constants.PluginHash, StringComparison.OrdinalIgnoreCase);
+                    bool upgradeFromKnownPredecessor = hasInstallJournal &&
+                        Constants.IsPreviousPluginHash(installedHash);
+                    bool useExistingInstallUpdatePath = sameRuntimeInstalled || upgradeFromKnownPredecessor;
 
+                    // A Setup/Manager-only update must not re-apply or byte-compare the cfg.
+                    // Update-UserPreset validates the installation journal/runtime/loader and,
+                    // when the target runtime is already installed, returns without touching
+                    // the preset transaction or user configuration.
                     ProcessResult result = PowerShellRunner.Run(
-                        Path.Combine(scripts, upgradeFromKnownPredecessor ? "Update-UserPreset.ps1" : "Install-UserPreset.ps1"),
+                        Path.Combine(scripts, useExistingInstallUpdatePath ? "Update-UserPreset.ps1" : "Install-UserPreset.ps1"),
                         request.Root,
                         Path.Combine(payload, "build"),
                         archive,
                         "Apply");
 
-                    if (result.TimedOut) return Fail((upgradeFromKnownPredecessor ? "Обновление" : "Установка") + " превысило допустимое время. Не запускайте редактор; откройте менеджер и проверьте состояние.", result.Output);
+                    if (result.TimedOut) return Fail((useExistingInstallUpdatePath ? "Обновление" : "Установка") + " превысило допустимое время. Не запускайте редактор; откройте менеджер и проверьте состояние.", result.Output);
                     if (result.ExitCode != 0) return Fail(FriendlyFailure(result.Output, true), result.Output);
 
                     string managerWarning = null;
@@ -611,7 +619,7 @@ namespace DDOptimizerSetup
                     return new OperationResult
                     {
                         Success = true,
-                        Summary = (upgradeFromKnownPredecessor ? "DDOptimizer обновлён до 0.2.2." : "DDOptimizer 0.2.2 установлен.") + " Мониторинг и диагностика отключены; status badge показывается только в главном меню." + (managerWarning ?? ""),
+                        Summary = (useExistingInstallUpdatePath ? "DDOptimizer Manager/Setup обновлён до 0.2.3; runtime и конфигурация сохранены." : "DDOptimizer 0.2.3 установлен.") + " Мониторинг и диагностика отключены; status badge показывается только в главном меню." + (managerWarning ?? ""),
                         Details = result.Output
                     };
                 }
@@ -823,7 +831,7 @@ namespace DDOptimizerSetup
             applyUpdateOnShown = autoApplyUpdate;
             cleanupAfterExit = cleanupDirectory;
             updateParentPid = parentPid;
-            Text = uninstallMode ? "DDOptimizer 0.2.2 — удаление" : "DDOptimizer 0.2.2 — установка";
+            Text = uninstallMode ? "DDOptimizer 0.2.3 — удаление" : "DDOptimizer 0.2.3 — установка";
             Font = new Font("Segoe UI", 9F);
             StartPosition = FormStartPosition.CenterScreen;
             MinimumSize = new Size(720, 535);
@@ -849,14 +857,14 @@ namespace DDOptimizerSetup
             Controls.Add(root);
 
             Label title = new Label();
-            title.Text = "DDOptimizer 0.2.2";
+            title.Text = "DDOptimizer 0.2.3";
             title.Font = new Font(Font.FontFamily, 18F, FontStyle.Bold);
             title.AutoSize = true;
             title.Margin = new Padding(0, 0, 0, 4);
             root.Controls.Add(title);
 
             Label intro = new Label();
-            intro.Text = "DDOptimizer 0.2.2 (runtime core 0.2.1 без изменений). Steam-поиск используется только для удобства; можно выбрать любую структурно корректную папку Dynamic Dungeons Editor вручную. " +
+            intro.Text = "DDOptimizer 0.2.3 (runtime core 0.2.1 без изменений). Steam-поиск используется только для удобства; можно выбрать любую структурно корректную папку Dynamic Dungeons Editor вручную. " +
                 "BuildID и SHA256 файлов DD служат диагностикой, а совместимость оптимизаций проверяется адресно при запуске. " +
                 "Статусный badge виден только в главном меню; в редакторе и player display он скрыт. Инструменты разработки, SessionMonitor и Diagnostics отключены. Пакет полностью автономный.";
             intro.AutoSize = true;
@@ -995,7 +1003,7 @@ namespace DDOptimizerSetup
             root.Controls.Add(log);
 
             Label footer = new Label();
-            footer.Text = "DDOptimizer 0.2.2: целостность runtime core 0.2.1 проверяется установщиком. Badge отображается только в подтверждённом главном меню; в остальных режимах он намеренно скрыт.";
+            footer.Text = "DDOptimizer 0.2.3: целостность runtime core 0.2.1 проверяется установщиком. Badge отображается только в подтверждённом главном меню; в остальных режимах он намеренно скрыт.";
             footer.AutoSize = true;
             footer.MaximumSize = new Size(720, 0);
             footer.Margin = new Padding(0, 10, 0, 0);
@@ -1132,10 +1140,10 @@ namespace DDOptimizerSetup
                 ? "Известная verified baseline сборка."
                 : "DD структурно распознан; сборка отличается от baseline, адресные guards будут проверены при запуске.";
             status.Text = item.Installed
-                ? recognition + " Совместимый DDOptimizer runtime установлен; Manager/Setup 0.2.2 можно применить без изменения runtime."
+                ? recognition + " Совместимый DDOptimizer runtime установлен; Manager/Setup 0.2.3 можно применить без изменения runtime."
                 : item.PreviousInstalled
-                    ? recognition + " Найдена предыдущая версия DDOptimizer. Можно безопасно обновить установку до 0.2.2."
-                    : recognition + " Можно установить DDOptimizer 0.2.2.";
+                    ? recognition + " Найдена предыдущая версия DDOptimizer. Можно безопасно обновить установку до 0.2.3."
+                    : recognition + " Можно установить DDOptimizer 0.2.3.";
             status.ForeColor = item.PreviousInstalled ? Color.DarkOrange : Color.DarkGreen;
             install.Enabled = true;
             uninstall.Enabled = item.HasJournal || File.Exists(Path.Combine(item.Root, Constants.JournalName));
