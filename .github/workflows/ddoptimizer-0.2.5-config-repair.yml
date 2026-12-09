@@ -1,0 +1,54 @@
+name: DDOptimizer 0.2.5 local config rollback repair
+on:
+  push:
+    branches:
+      - 'fix/ddoptimizer-0.2.5-user-facing-status'
+    paths:
+      - '.ddoptimizer-config-repair-trigger'
+permissions:
+  contents: read
+jobs:
+  repair:
+    runs-on: [self-hosted, Windows, X64, ddoptimizer]
+    timeout-minutes: 5
+    steps:
+      - name: Verify semantic equality and restore exact pre-live config
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $root='C:\Program Files (x86)\Steam\steamapps\common\Dynamic Dungeons Editor'
+          if(@(Get-Process -Name 'Dynamic Dungeons Editor' -ErrorAction SilentlyContinue).Count){throw 'config-repair-editor-active'}
+          $cfg=Join-Path $root 'BepInEx\config\org.ddoptimizer.core.cfg'
+          $dir=Join-Path $root 'DDOptimizer-0.2-gui-preset'
+          $txn=Join-Path $dir 'transaction.json'
+          $before=Join-Path $dir 'before.cfg'
+          $t=Get-Content -LiteralPath $txn -Raw|ConvertFrom-Json
+          $expectedCurrent='E1951151B56B5992328C60488CD65AB473E1E3C887D111936505A2C58A7CD083'
+          $currentHash=(Get-FileHash -LiteralPath $cfg -Algorithm SHA256).Hash
+          $beforeHash=(Get-FileHash -LiteralPath $before -Algorithm SHA256).Hash
+          if($currentHash -cne $expectedCurrent){throw 'config-repair-current-changed-since-inspection'}
+          if($beforeHash -cne [string]$t.BeforeHash){throw 'config-repair-backup-hash'}
+
+          function Get-SemanticConfig([string]$path){
+            $section=''
+            $items=New-Object 'System.Collections.Generic.List[string]'
+            foreach($line in [IO.File]::ReadAllLines($path)){
+              $s=$line.Trim()
+              if(-not $s -or $s.StartsWith('#') -or $s.StartsWith(';')){continue}
+              if($s.StartsWith('[') -and $s.EndsWith(']')){$section=$s;continue}
+              $items.Add($section+[char]0+$s)
+            }
+            @($items|Sort-Object)
+          }
+          $a=@(Get-SemanticConfig $before)
+          $b=@(Get-SemanticConfig $cfg)
+          if($a.Count -ne $b.Count){throw 'config-repair-semantic-count'}
+          for($i=0;$i -lt $a.Count;$i++){if($a[$i] -cne $b[$i]){throw 'config-repair-semantic-diff'}}
+
+          $temp=$cfg+'.ddoptimizer-rollback-'+[guid]::NewGuid().ToString('N')
+          [IO.File]::Copy($before,$temp,$false)
+          if((Get-FileHash -LiteralPath $temp -Algorithm SHA256).Hash -cne $beforeHash){throw 'config-repair-temp-hash'}
+          [IO.File]::Replace($temp,$cfg,$null)
+          if((Get-FileHash -LiteralPath $cfg -Algorithm SHA256).Hash -cne $beforeHash){throw 'config-repair-final-hash'}
+          Write-Host ('CONFIG_RUNTIME_REWRITE_SEMANTICALLY_EQUAL=PASS')
+          Write-Host ('CONFIG_EXACT_ROLLBACK_SHA256='+$beforeHash)
