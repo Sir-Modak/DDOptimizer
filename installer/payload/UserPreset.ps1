@@ -216,3 +216,17 @@ function Restore-DDPreset([string]$Root) {
     [IO.Directory]::Move($txn.Dir,$done)
     $true
 }
+
+function Preserve-DDPresetCurrent([string]$Root) {
+    Assert-DDPresetClosed $Root
+    $txn=Get-DDPresetRecord $Root
+    if (-not $txn) { return $false }
+    # Validate that the current cfg is still an ordinary bounded file (or absent),
+    # but do not require it to match any historical byte snapshot. This path is
+    # used only when the user/BepInEx changed cfg after installation.
+    $path=Get-DDSafePath $Root $script:DDPresetRelative
+    [void](Read-DDPresetBytes $path)
+    $done=Get-DDSafePath $Root ('DDOptimizer-0.2-preset-preserved-'+[guid]::NewGuid().ToString('N'))
+    [IO.Directory]::Move($txn.Dir,$done)
+    $true
+}
