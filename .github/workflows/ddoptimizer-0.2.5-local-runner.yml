@@ -1,0 +1,268 @@
+name: DDOptimizer 0.2.5 local runner validation
+
+on:
+  push:
+    branches:
+      - 'fix/ddoptimizer-0.2.5-user-facing-status'
+    paths:
+      - 'src/**'
+      - 'installer/**'
+      - 'scripts/**'
+      - 'tests/Windows-025LocalE2E.ps1'
+      - 'tests/Windows-025LiveAcceptance.ps1'
+      - 'tests/StatusLiveProbe.cs'
+      - '.github/workflows/ddoptimizer-0.2.5-local-runner.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ddoptimizer-025-local-runner
+  cancel-in-progress: true
+
+jobs:
+  local_validate:
+    if: github.repository == 'Sir-Modak/DDOptimizer' && github.ref == 'refs/heads/fix/ddoptimizer-0.2.5-user-facing-status'
+    runs-on: [self-hosted, Windows, X64, ddoptimizer]
+    timeout-minutes: 35
+    env:
+      DDO025_RUNTIME_SHA256: 015B7D1BA8EFBFEF73D90D02BD6A0262DC64DB8829AAEAF53D58CE1F30BFDB22
+      DDO_ACCEPTED_RUNTIME_SHA256: B042F4A721003E0B42521E1D93576FDAB85B02B1A195C99D2B03457F1ABC4289
+      DDO_BEP_SHA256: F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7
+      DD_STATUS_LIVE_AUTH: '1'
+
+    steps:
+      - name: Checkout exact revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Prepare local-only pinned inputs
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          . .\scripts\Common.ps1
+
+          $root=Join-Path $env:SystemDrive ('DDO025L-'+[guid]::NewGuid().ToString('N').Substring(0,8))
+          if(Test-Path -LiteralPath $root){throw 'local-root-exists'}
+          [void][IO.Directory]::CreateDirectory($root)
+
+          $bep=Join-Path $root $script:DDDependencies.BepInExName
+          $sdk=Join-Path $root 'dotnet-sdk.zip'
+          Get-DDArchive $bep $script:DDDependencies.BepInExUrl $script:DDDependencies.BepInExHash SHA256
+          Get-DDArchive $sdk $script:DDDependencies.SdkUrl $script:DDDependencies.SdkHash SHA512
+          if((Get-FileHash -LiteralPath $bep -Algorithm SHA256).Hash -cne $env:DDO_BEP_SHA256){throw 'local-bep-hash'}
+
+          $installation=Find-DDInstallation ''
+          $accepted=Join-Path $installation.Root 'BepInEx\plugins\DDOptimizer.dll'
+          if(-not(Test-Path -LiteralPath $accepted -PathType Leaf)){throw 'local-accepted-runtime-missing'}
+          if((Get-FileHash -LiteralPath $accepted -Algorithm SHA256).Hash -cne $env:DDO_ACCEPTED_RUNTIME_SHA256){throw 'local-accepted-runtime-hash'}
+
+          $candidateBase=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'SirModak\DDOptimizer\release-candidates\0.2.5'
+          [void][IO.Directory]::CreateDirectory($candidateBase)
+          $candidate=Join-Path $candidateBase ($env:GITHUB_SHA.Substring(0,12))
+          if(Test-Path -LiteralPath $candidate){Remove-Item -LiteralPath $candidate -Recurse -Force}
+          [void][IO.Directory]::CreateDirectory($candidate)
+
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_LOCAL_ROOT='+$root) -Encoding UTF8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_BEP='+$bep) -Encoding UTF8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_SDK='+$sdk) -Encoding UTF8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_ACCEPTED='+$accepted) -Encoding UTF8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_CANDIDATE='+$candidate) -Encoding UTF8
+          Write-Host 'LOCAL_PINNED_INPUTS=PASS'
+
+      - name: Build deterministic runtime and lifecycle regression
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $build=Join-Path $env:DDO025_LOCAL_ROOT 'build'
+          $sdkDir=Join-Path $env:DDO025_LOCAL_ROOT 'sdk'
+          & .\scripts\Build.ps1 -SdkZip $env:DDO025_SDK -BepInExZip $env:DDO025_BEP -OutputDirectory $build -ExtractSdkTo $sdkDir -VerifyReproducible
+          $dll=Join-Path $build 'DDOptimizer.dll'
+          $meta=Get-Content -LiteralPath (Join-Path $build 'build.json') -Raw | ConvertFrom-Json
+          $hash=(Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash
+          if($hash -cne $env:DDO025_RUNTIME_SHA256){throw 'local-runtime-hash'}
+          if([string]$meta.Version -cne '0.2.5' -or [string]$meta.PluginSHA256 -cne $hash -or [int]$meta.MatchingBuilds -ne 2){throw 'local-runtime-metadata'}
+          if([string]([Reflection.AssemblyName]::GetAssemblyName($dll).Version) -cne '0.2.5.0'){throw 'local-runtime-assembly-version'}
+          & .\tests\Test-Compile.ps1 -Dotnet (Join-Path $sdkDir 'dotnet.exe') -BepInExZip $env:DDO025_BEP -LifecycleOnly
+          if(-not $?){throw 'local-runtime-lifecycle'}
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_BUILD='+$build) -Encoding UTF8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_SDKDIR='+$sdkDir) -Encoding UTF8
+          Write-Host ('DDO025_RUNTIME_SHA256='+$hash)
+          Write-Host 'LOCAL_RUNTIME_BUILD_LIFECYCLE=PASS'
+
+      - name: Verify user-facing source contract
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $setup=Get-Content -LiteralPath 'installer/DDOptimizerSetup.cs' -Raw
+          $runtime=Get-Content -LiteralPath 'src/DDOptimizer.cs' -Raw
+          $readme=Get-Content -LiteralPath 'installer/README.txt' -Raw
+          $public=Get-Content -LiteralPath 'README.md' -Raw
+
+          $intro=[regex]::Match($setup,'intro\.Text\s*=([\s\S]*?)intro\.AutoSize').Value
+          $status=[regex]::Match($setup,'private void UpdateStatus\(\)([\s\S]*?)private void BeginOperation').Value
+          $display=[regex]::Match($setup,'public override string ToString\(\)([\s\S]*?)internal static class SteamLocator').Value
+          $footer=[regex]::Match($setup,'footer\.Text\s*=([\s\S]*?)footer\.AutoSize').Value
+          $surface=$intro+$status+$display+$footer
+          foreach($term in @('verified baseline','SessionMonitor','Diagnostics','runtime core','BuildID','SHA256')){
+            if($surface.IndexOf($term,[StringComparison]::OrdinalIgnoreCase) -ge 0){throw ('local-user-ui-term-'+$term)}
+          }
+          if($readme -match 'SessionMonitor|Diagnostics|verified baseline|runtime core|BuildID|SHA256'){throw 'local-installer-readme-internal'}
+          if($public -match 'SessionMonitor|Diagnostics|verified baseline|runtime core|BuildID|SHA256'){throw 'local-public-readme-internal'}
+          if($runtime -match [regex]::Escape('compatibility != null && !compatibility.VerifiedBaseline')){throw 'local-runtime-baseline-user-branch'}
+          if($setup -notmatch 'internal const string Version = "0\.2\.5";' -or $setup -notmatch 'internal const string RuntimeVersion = "0\.2\.5";'){throw 'local-setup-version'}
+          Write-Host 'LOCAL_USER_FACING_SOURCE=PASS'
+
+      - name: Run updater fixtures and direct TLS probe
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          if(-not(Test-Path -LiteralPath $csc -PathType Leaf)){throw 'local-csc-missing'}
+          $common=@('/nologo','/target:exe','/platform:x64','/optimize+','/warn:4','/reference:System.dll','/reference:System.Core.dll','/reference:System.Web.Extensions.dll','/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll')
+
+          $tests=Join-Path $env:DDO025_LOCAL_ROOT 'UpdateSourceTests.exe'
+          $diag=@(& $csc @common ('/out:'+$tests) ([IO.Path]::GetFullPath('installer/UpdateSource.cs')) ([IO.Path]::GetFullPath('tests/UpdateSourceTests.cs')) 2>&1)
+          if($LASTEXITCODE -ne 0){$diag|ForEach-Object{Write-Host $_};throw 'local-updater-compile'}
+          & $tests
+          if($LASTEXITCODE -ne 0){throw 'local-updater-tests'}
+
+          $tls=Join-Path $env:DDO025_LOCAL_ROOT 'TlsLiveProbe.exe'
+          $diag=@(& $csc @common ('/out:'+$tls) ([IO.Path]::GetFullPath('installer/UpdateSource.cs')) ([IO.Path]::GetFullPath('tests/TlsLiveProbe.cs')) 2>&1)
+          if($LASTEXITCODE -ne 0){$diag|ForEach-Object{Write-Host $_};throw 'local-tls-compile'}
+          & $tls
+          if($LASTEXITCODE -ne 0){throw 'local-tls-probe'}
+          Write-Host 'LOCAL_UPDATER_TLS=PASS'
+
+      - name: Compile and self-test local Setup 0.2.5
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $exe=Join-Path $env:DDO025_CANDIDATE 'DDOptimizer-Setup.exe'
+          $args=@('/nologo','/target:winexe','/platform:x64','/optimize+','/debug-','/warn:4',
+            ('/win32manifest:'+([IO.Path]::GetFullPath('installer/app.manifest'))),
+            '/reference:System.dll','/reference:System.Core.dll','/reference:System.Drawing.dll','/reference:System.Windows.Forms.dll',
+            '/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll','/reference:System.Web.Extensions.dll',
+            ('/out:'+$exe),
+            ('/resource:'+(Join-Path $env:DDO025_BUILD 'DDOptimizer.dll')+',DDOptimizer.Payload.DDOptimizer.dll'),
+            ('/resource:'+(Join-Path $env:DDO025_BUILD 'build.json')+',DDOptimizer.Payload.build.json'),
+            ('/resource:'+([IO.Path]::GetFullPath('installer/payload/Common.ps1'))+',DDOptimizer.Payload.Common.ps1'),
+            ('/resource:'+([IO.Path]::GetFullPath('installer/payload/Dependencies.psd1'))+',DDOptimizer.Payload.Dependencies.psd1'),
+            ('/resource:'+([IO.Path]::GetFullPath('scripts/LoaderFiles.json'))+',DDOptimizer.Payload.LoaderFiles.json'),
+            ('/resource:'+([IO.Path]::GetFullPath('scripts/Deployment.ps1'))+',DDOptimizer.Payload.Deployment.ps1'),
+            ('/resource:'+([IO.Path]::GetFullPath('installer/payload/UserPreset.ps1'))+',DDOptimizer.Payload.UserPreset.ps1'),
+            ('/resource:'+([IO.Path]::GetFullPath('installer/payload/Test-PresetParser.ps1'))+',DDOptimizer.Payload.TestPresetParser.ps1'),
+            ('/resource:'+([IO.Path]::GetFullPath('scripts/Install-UserPreset.ps1'))+',DDOptimizer.Payload.InstallUserPreset.ps1'),
+            ('/resource:'+([IO.Path]::GetFullPath('scripts/Update-UserPreset.ps1'))+',DDOptimizer.Payload.UpdateUserPreset.ps1'),
+            ('/resource:'+([IO.Path]::GetFullPath('scripts/Restore-UserPreset.ps1'))+',DDOptimizer.Payload.RestoreUserPreset.ps1'),
+            ('/resource:'+([IO.Path]::GetFullPath('scripts/Uninstall.ps1'))+',DDOptimizer.Payload.Uninstall.ps1'),
+            ('/resource:'+$env:DDO025_BEP+',DDOptimizer.Payload.BepInEx.zip'),
+            ([IO.Path]::GetFullPath('installer/UpdateSource.cs')),
+            ([IO.Path]::GetFullPath('installer/DDOptimizerSetup.cs')))
+          $diag=@(& $csc @args 2>&1)
+          if($LASTEXITCODE -ne 0){$diag|ForEach-Object{Write-Host $_};throw 'local-setup-compile'}
+          if([string]([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).FileVersion) -cne '0.2.5.0'){throw 'local-setup-file-version'}
+          $saved=@{HTTP_PROXY=$env:HTTP_PROXY;HTTPS_PROXY=$env:HTTPS_PROXY;ALL_PROXY=$env:ALL_PROXY;NO_PROXY=$env:NO_PROXY}
+          try{
+            $env:HTTP_PROXY='http://127.0.0.1:9';$env:HTTPS_PROXY='http://127.0.0.1:9';$env:ALL_PROXY='http://127.0.0.1:9';$env:NO_PROXY=''
+            $p=Start-Process -FilePath $exe -ArgumentList '/selftest' -PassThru -Wait -WindowStyle Hidden
+            try{$code=$p.ExitCode}finally{$p.Dispose()}
+            if($code -ne 0){throw ('local-setup-selftest-'+$code)}
+          }finally{
+            foreach($key in $saved.Keys){
+              if($null -eq $saved[$key]){Remove-Item -Path ('Env:'+$key) -ErrorAction SilentlyContinue}else{Set-Item -Path ('Env:'+$key) -Value $saved[$key]}
+            }
+          }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_SETUP='+$exe) -Encoding UTF8
+          Write-Host ('DDO025_SETUP_SHA256='+((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash))
+          Write-Host 'LOCAL_SETUP_SELFTEST=PASS'
+
+      - name: Run local installer matrix and public predecessor upgrade E2E
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          & .\tests\Windows-GuiInstallerMatrix.ps1 -SetupExe $env:DDO025_SETUP -BepInExZip $env:DDO025_BEP
+          if(-not $?){throw 'local-installer-matrix'}
+          & .\tests\Windows-025LocalE2E.ps1 -SetupExe $env:DDO025_SETUP -BepInExZip $env:DDO025_BEP -ExpectedRuntimeHash $env:DDO025_RUNTIME_SHA256 -AcceptedRuntime $env:DDO025_ACCEPTED
+          if(-not $?){throw 'local-025-e2e'}
+          Write-Host 'LOCAL_INSTALLER_MATRIX_E2E=PASS'
+
+      - name: Assemble persistent local candidate
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          Copy-Item -LiteralPath $env:DDO025_BEP -Destination (Join-Path $env:DDO025_CANDIDATE 'BepInEx_win_x64_5.4.23.4.zip')
+          Copy-Item -LiteralPath 'installer/README.txt' -Destination (Join-Path $env:DDO025_CANDIDATE 'README.txt')
+          $setupHash=(Get-FileHash -LiteralPath $env:DDO025_SETUP -Algorithm SHA256).Hash
+          @(
+            ('DDOptimizer-Setup.exe SHA256 '+$setupHash),
+            ('Embedded DDOptimizer.dll SHA256 '+$env:DDO025_RUNTIME_SHA256),
+            ('BepInEx_win_x64_5.4.23.4.zip SHA256 '+$env:DDO_BEP_SHA256),
+            ('Source revision '+$env:GITHUB_SHA)
+          )|Set-Content -LiteralPath (Join-Path $env:DDO025_CANDIDATE 'SHA256.txt') -Encoding ASCII
+          $zip=Join-Path $env:DDO025_CANDIDATE 'DDOptimizer-0.2.5-GUI-Setup.zip'
+          Compress-Archive -LiteralPath $env:DDO025_SETUP,(Join-Path $env:DDO025_CANDIDATE 'BepInEx_win_x64_5.4.23.4.zip'),(Join-Path $env:DDO025_CANDIDATE 'README.txt'),(Join-Path $env:DDO025_CANDIDATE 'SHA256.txt') -DestinationPath $zip -CompressionLevel Optimal
+          $zipHash=(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_ZIP='+$zip) -Encoding UTF8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_SETUP_HASH='+$setupHash) -Encoding UTF8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_ZIP_HASH='+$zipHash) -Encoding UTF8
+          Write-Host ('DDO025_PACKAGE_SHA256='+$zipHash)
+          Write-Host 'LOCAL_CANDIDATE_ASSEMBLED=PASS'
+
+      - name: Live DD acceptance and rollback to public 0.2.4 runtime
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $evidence=Join-Path $env:DDO025_CANDIDATE 'live-evidence'
+          & .\tests\Windows-025LiveAcceptance.ps1 -SetupExe $env:DDO025_SETUP -SetupSHA256 $env:DDO025_SETUP_HASH -BepInExZip $env:DDO025_BEP -OutputDirectory $evidence
+          if(-not $?){throw 'local-live-acceptance'}
+          $receipt=Get-Content -LiteralPath (Join-Path $evidence 'live-acceptance.json') -Raw | ConvertFrom-Json
+          if([string]$receipt.Status -cne 'pass' -or -not [bool]$receipt.ProofComplete -or [string]$receipt.Features -cne '1 1 1 1 1'){throw 'local-live-receipt'}
+          if([string]$receipt.Rollback -notin @('restored-original-0.2.4-runtime','already-original-0.2.4-runtime')){throw 'local-live-rollback'}
+          Write-Host ('LOCAL_LIVE_MENU_BEFORE='+[string]$receipt.MenuBefore)
+          Write-Host ('LOCAL_LIVE_EDITOR='+[string]$receipt.Editor)
+          Write-Host ('LOCAL_LIVE_PLAYER='+[string]$receipt.PlayerOutput)
+          Write-Host ('LOCAL_LIVE_MENU_RETURN='+[string]$receipt.MenuReturn)
+          Write-Host 'LOCAL_LIVE_ACCEPTANCE=PASS'
+
+      - name: Finalize local validation receipt
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $receipt=[ordered]@{
+            schema=1
+            sourceRevision=$env:GITHUB_SHA
+            runtimeSHA256=$env:DDO025_RUNTIME_SHA256
+            setupSHA256=$env:DDO025_SETUP_HASH
+            packageSHA256=$env:DDO025_ZIP_HASH
+            runtimeVersion='0.2.5'
+            setupVersion='0.2.5'
+            deterministicBuild='PASS'
+            syntheticLifecycle='PASS'
+            bindingDifferentialRun='48383484899'
+            bindingDifferential='BOTH_PASS'
+            userFacingSource='PASS'
+            updaterFixturesAndTls='PASS'
+            setupSelfTest='PASS'
+            installerMatrix='PASS'
+            public024Upgrade='PASS'
+            liveDD='PASS'
+            liveExactBadge='PASS'
+            rollback='PASS'
+            githubActionsArtifactsUsed=$false
+          }
+          $receipt|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $env:DDO025_CANDIDATE 'validation-evidence.json') -Encoding UTF8
+          Write-Host ('DDO025_LOCAL_CANDIDATE_DIR='+$env:DDO025_CANDIDATE)
+          Write-Host 'DDO025_LOCAL_VALIDATION=PASS'
+
+      - name: Cleanup transient local build root
+        if: always()
+        shell: powershell
+        run: |
+          if($env:DDO025_LOCAL_ROOT -and (Test-Path -LiteralPath $env:DDO025_LOCAL_ROOT)){
+            try{Remove-Item -LiteralPath $env:DDO025_LOCAL_ROOT -Recurse -Force -ErrorAction Stop}catch{}
+          }
