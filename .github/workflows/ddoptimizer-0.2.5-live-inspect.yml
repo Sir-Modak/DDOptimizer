@@ -26,6 +26,9 @@ jobs:
           $j=if(Test-Path -LiteralPath $journal -PathType Leaf){Get-Content -LiteralPath $journal -Raw|ConvertFrom-Json}else{$null}
           $o=[ordered]@{
             Status=$r.Status;Stage=$r.Stage;Reason=$r.Reason;Rollback=$r.Rollback;RollbackReason=$r.RollbackReason;CleanupReason=$r.CleanupReason
+            OriginalOwnsLoader=$r.OriginalOwnsLoader
+            BaselineLoaderState=if($r.Baseline){[string]$r.Baseline.LoaderState}else{$null}
+            BaselineOwnsLoader=if($r.Baseline){[bool]$r.Baseline.OwnsLoader}else{$null}
             SetupExitCode=$r.SetupExitCode;RuntimeUpdated=$r.RuntimeUpdated;ProbeInstalled=$r.ProbeInstalled;ProbeRemoved=$r.ProbeRemoved
             ConfigUnchanged=$r.ConfigUnchanged;PresetTransactionUnchanged=$r.PresetTransactionUnchanged
             Requested=$r.Requested;OwnedProcess=$r.OwnedProcess;Exited=$r.Exited;ExitCode=$r.ExitCode
