@@ -149,6 +149,19 @@ try{
     if((Get-Content -LiteralPath $updated.Manifest -Raw) -notmatch '"buildid"\s+"99999999"'){throw 'status-local-e2e-updated-manifest-changed'}
     Write-Host 'STATUS_LOCAL_POST_UPDATE_E2E=PASS'
 
+    # 2b. A Setup/Manager-only reinstall over the exact target runtime must not
+    # re-apply or byte-compare the cfg. Preserve an arbitrary user/BepInEx rewrite.
+    $managerOnly=New-StatusFixture 'manager-only-same-runtime' $false
+    Invoke-StatusSetup $managerOnly '/install-only-e2e' 0 'MANAGER_ONLY_INITIAL'
+    $managerPlugin=Join-Path $managerOnly.Root 'BepInEx\plugins\DDOptimizer.dll'
+    if((Get-FileHash -LiteralPath $managerPlugin -Algorithm SHA256).Hash -cne $ExpectedRuntimeHash){throw 'status-local-e2e-manager-only-runtime-initial'}
+    Add-Content -LiteralPath $managerOnly.Config -Value ([Environment]::NewLine+'# user-or-bepinex-rewrite-preserve')
+    $managerCfgChanged=(Get-FileHash -LiteralPath $managerOnly.Config -Algorithm SHA256).Hash
+    Invoke-StatusSetup $managerOnly '/install-only-e2e' 0 'MANAGER_ONLY_REINSTALL'
+    if((Get-FileHash -LiteralPath $managerPlugin -Algorithm SHA256).Hash -cne $ExpectedRuntimeHash){throw 'status-local-e2e-manager-only-runtime-changed'}
+    if((Get-FileHash -LiteralPath $managerOnly.Config -Algorithm SHA256).Hash -cne $managerCfgChanged){throw 'status-local-e2e-manager-only-config-changed'}
+    Write-Host 'STATUS_LOCAL_MANAGER_ONLY_PRESERVE_CFG_E2E=PASS'
+
     # 3. Upgrade the exact accepted 0.2.0 runtime from its pinned artifact,
     # never from whatever happens to be installed in the runner's personal DD.
     $oldInstalled=$PreviousRuntime
