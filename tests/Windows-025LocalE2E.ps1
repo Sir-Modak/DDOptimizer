@@ -39,6 +39,17 @@ function New-025Fixture([string]$Name){
     [pscustomobject]@{Root=$root;Managed=$managed;Config=$cfg}
 }
 
+function Invoke-025PresetApply($Fixture,[string]$Core){
+    $saved=$env:DDOPTIMIZER_E2E_ROOT
+    try{
+        $env:DDOPTIMIZER_E2E_ROOT=$Fixture.Root
+        [void](Invoke-DDPresetApply $Fixture.Root $Core $Fixture.Managed $false)
+    }finally{
+        if($null -eq $saved){Remove-Item Env:DDOPTIMIZER_E2E_ROOT -ErrorAction SilentlyContinue}
+        else{$env:DDOPTIMIZER_E2E_ROOT=$saved}
+    }
+}
+
 function Invoke-025Setup($Fixture,[string]$Mode,[int]$Expected,[string]$Label){
     $log=Join-Path $env:TEMP ('ddo025-'+[guid]::NewGuid().ToString('N')+'.txt')
     $saved=@{
@@ -97,7 +108,7 @@ try{
     try{
         $loader=Expand-DDLoader $work $BepInExZip
         Invoke-DDInstall $upgrade.Root $AcceptedRuntime $loader $acceptedHash
-        [void](Invoke-DDPresetApply $upgrade.Root (Join-Path $loader 'BepInEx\core') $upgrade.Managed $false)
+        Invoke-025PresetApply $upgrade (Join-Path $loader 'BepInEx\core')
     }finally{
         Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
     }
