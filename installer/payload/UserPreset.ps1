@@ -1,10 +1,10 @@
-# GUI installer preset: DDOptimizer 0.2.1, monitoring disabled, visible status enabled.
-$script:DDPresetPlugin='B042F4A721003E0B42521E1D93576FDAB85B02B1A195C99D2B03457F1ABC4289'
+# GUI installer preset: DDOptimizer 0.2.5.
+$script:DDPresetPlugin='015B7D1BA8EFBFEF73D90D02BD6A0262DC64DB8829AAEAF53D58CE1F30BFDB22'
 $script:DDPresetRelative='BepInEx/config/org.ddoptimizer.core.cfg'
 $script:DDPresetJournal='DDOptimizer-0.2-gui-preset'
 $script:DDPresetMonitor=$false
 $script:DDPresetPreviousPlugin='00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36'
-$script:DDPresetPreviousPlugins=@($script:DDPresetPreviousPlugin,'7ACC140845D4C52BA750E5ADFAA8A1590445780D175A4086D29CE5219A75B811')
+$script:DDPresetPreviousPlugins=@('B042F4A721003E0B42521E1D93576FDAB85B02B1A195C99D2B03457F1ABC4289',$script:DDPresetPreviousPlugin,'7ACC140845D4C52BA750E5ADFAA8A1590445780D175A4086D29CE5219A75B811')
 function Get-DDPresetValues([bool]$Diagnostic) {
     $values=[ordered]@{
         General=[ordered]@{Enabled='true'}
