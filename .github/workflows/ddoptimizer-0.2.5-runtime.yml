@@ -41,9 +41,9 @@ jobs:
           $asm=[Reflection.AssemblyName]::GetAssemblyName($dll)
           if([string]$asm.Version -cne '0.2.5.0'){throw 'runtime-assembly-version'}
           $source=Get-Content -LiteralPath 'src/DDOptimizer.cs' -Raw
-          if($source -match 'Неизвестная сборка DD'){throw 'runtime-user-facing-unknown-build-remains'}
-          if($source -notmatch [regex]::Escape('"DDOptimizer " + Version + " — РАБОТАЕТ (5/5)",') -or
-             $source -notmatch [regex]::Escape('"DDOptimizer " + Version + " — РАБОТАЕТ (5/5)",'+[Environment]::NewLine+'                null')){throw 'runtime-active-status-contract'}
+          if($source -match [regex]::Escape('compatibility != null && !compatibility.VerifiedBaseline')){throw 'runtime-user-facing-baseline-branch-remains'}
+          $active=[regex]::Match($source,'SetUserStatus\(OptimizerUserState\.Active,[\s\S]{0,240}?null\);')
+          if(-not $active.Success -or $active.Value -match 'compatibility'){throw 'runtime-active-status-contract'}
           Write-Host ('DDOPTIMIZER_0_2_5_RUNTIME_SHA256='+$hash)
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_PACKAGE='+$package) -Encoding UTF8
 
