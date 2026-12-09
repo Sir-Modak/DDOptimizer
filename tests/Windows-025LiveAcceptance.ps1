@@ -9,6 +9,7 @@ param(
 $ErrorActionPreference='Stop'
 # Live execution is authorized only by a fresh push; Actions reruns remain fail-closed.
 . (Join-Path $PSScriptRoot '../scripts/Deployment.ps1')
+. (Join-Path $PSScriptRoot '../installer/payload/UserPreset.ps1')
 . (Join-Path $PSScriptRoot '../tools/benchmark/LaunchEvidence.ps1')
 
 $oldHash='B042F4A721003E0B42521E1D93576FDAB85B02B1A195C99D2B03457F1ABC4289'
@@ -19,13 +20,13 @@ $receipt=[ordered]@{
     Schema=1;Status='blocked';Stage='preflight';Reason=$null;Authorized=$false
     FromSHA256=$oldHash;ToSHA256=$newHash;RuntimeUpdated=$false;Rollback='not-required'
     SetupSHA256=$null;SetupExitCode=$null;OriginalOwnsLoader=$null;SteamInitiallyRunning=$null;LaunchMode=$null
-    ProbeSHA256=$null;ProbeInstalled=$false;ProbeRemoved=$false;ConfigUnchanged=$false
+    ProbeSHA256=$null;ProbeInstalled=$false;ProbeRemoved=$false;ConfigUnchanged=$false;ConfigRuntimeHeaderRewrite=$false
     PresetTransactionBeforeSHA256=$null;PresetTransactionUnchanged=$false;ProofComplete=$false
     Requested=$false;OwnedProcess=$false;Exited=$false;ExitCode=$null
     Features=$null;MenuBefore=$null;Editor=$null;PlayerOutput=$null;MenuReturn=$null
     Baseline=$null
 }
-$installation=$null;$root=$null;$cfg=$null;$cfgHash=$null;$plugin=$null;$journal=$null
+$installation=$null;$root=$null;$cfg=$null;$cfgHash=$null;$cfgBytes=$null;$plugin=$null;$journal=$null
 $oldBackup=$null;$work=$null;$loader=$null;$probe=$null;$probeHash=$null;$probeInstalled=$false
 $originalOwnsLoader=$null;$presetTxnPath=$null;$presetTxnHash=$null;$upgradeAttempted=$false;$upgraded=$false
 $arm=$null;$launchDir=$null;$observation=$null;$launch=$null;$ownedPid=0;$ownedCommand=$false
@@ -222,6 +223,7 @@ try{
     if(-not(Test-Path -LiteralPath (Get-DDSafePath $root ($record.Stage+'/ready')) -PathType Leaf) -or @(Get-ChildItem -LiteralPath $stage -Force).Count -ne 1 -or (Test-Path -LiteralPath (Get-DDSafePath $root 'DDOptimizer-0.2.lock'))){throw 'live-install-recovery'}
     Assert-Preset $cfg
     $cfgHash=Get-DDHash $cfg
+    $cfgBytes=[IO.File]::ReadAllBytes($cfg)
     $presetTxnPath=Get-DDSafePath $root 'DDOptimizer-0.2-gui-preset/transaction.json'
     $presetTxnHash=Get-OptionalHash $presetTxnPath
     $receipt.PresetTransactionBeforeSHA256=$presetTxnHash
@@ -357,6 +359,15 @@ try{
 
     $receipt.Stage='cleanup'
     Remove-Probe
+    $currentCfg=Read-DDPresetBytes $cfg
+    if($currentCfg.Hash -cne $cfgHash){
+        if(-not (Test-DDPresetRuntimeEquivalent $currentCfg.Bytes $cfgBytes)){throw 'live-config-changed'}
+        $presetTxn=Get-DDPresetRecord $root
+        if(-not $presetTxn){throw 'live-config-transaction-missing'}
+        Set-DDPresetExact $root $presetTxn $currentCfg.Hash $cfgBytes $false
+        if((Get-DDHash $cfg) -cne $cfgHash){throw 'live-config-restore'}
+        $receipt.ConfigRuntimeHeaderRewrite=$true
+    }
     $finalCandidate=Read-DDJournal $root
     if($finalCandidate.PluginSHA256 -cne $newHash -or (Get-DDHash $plugin) -cne $newHash -or (Get-DDLoaderState $root) -ne 'Pinned' -or
        [bool]$finalCandidate.OwnsLoader -ne [bool]$originalOwnsLoader -or (Get-DDHash $cfg) -cne $cfgHash -or
