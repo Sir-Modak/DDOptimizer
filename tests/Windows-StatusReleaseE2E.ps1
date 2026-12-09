@@ -99,6 +99,17 @@ function New-StatusFixture([string]$Name,[bool]$Steam=$false){
         Manifest=if($Steam){Join-Path $base 'steamapps\appmanifest_1694430.acf'}else{$null}
     }
 }
+function Invoke-FixturePresetApply($Fixture,[string]$Core){
+    $saved=$env:DDOPTIMIZER_E2E_ROOT
+    try{
+        $env:DDOPTIMIZER_E2E_ROOT=$Fixture.Root
+        [void](Invoke-DDPresetApply $Fixture.Root $Core $Fixture.Managed $false)
+    }finally{
+        if($null -eq $saved){Remove-Item Env:DDOPTIMIZER_E2E_ROOT -ErrorAction SilentlyContinue}
+        else{$env:DDOPTIMIZER_E2E_ROOT=$saved}
+    }
+}
+
 function Invoke-StatusSetup($Fixture,[string]$Mode,[int]$Expected,[string]$Label){
     $log=Join-Path $env:TEMP ('ddo-status-'+[guid]::NewGuid().ToString('N')+'.txt')
     try{
@@ -196,7 +207,7 @@ try{
         try{
             $loader=Expand-DDLoader $work $BepInExZip
             Invoke-DDInstall $upgrade.Root $oldInstalled $loader $oldRuntimeHash
-            [void](Invoke-DDPresetApply $upgrade.Root (Join-Path $loader 'BepInEx\core') $upgrade.Managed $false)
+            Invoke-FixturePresetApply $upgrade (Join-Path $loader 'BepInEx\core')
         }finally{Remove-Item -LiteralPath $work -Recurse -Force}
     }finally{Remove-Item -LiteralPath $oldPresetDir -Recurse -Force -ErrorAction SilentlyContinue}
     if((Get-FileHash -LiteralPath (Join-Path $upgrade.Root 'BepInEx\plugins\DDOptimizer.dll') -Algorithm SHA256).Hash -cne $oldRuntimeHash){throw 'status-local-e2e-old-install'}
@@ -219,7 +230,7 @@ try{
     try{
         $legacyLoader=Expand-DDLoader $legacyWork $BepInExZip
         Invoke-DDInstall $legacy.Root $Legacy021Runtime $legacyLoader $legacy021RuntimeHash
-        [void](Invoke-DDPresetApply $legacy.Root (Join-Path $legacyLoader 'BepInEx\core') $legacy.Managed $false)
+        Invoke-FixturePresetApply $legacy (Join-Path $legacyLoader 'BepInEx\core')
     }finally{Remove-Item -LiteralPath $legacyWork -Recurse -Force}
     $legacyPlugin=Join-Path $legacy.Root 'BepInEx\plugins\DDOptimizer.dll'
     $legacyTxn=Join-Path $legacy.Root 'DDOptimizer-0.2-gui-preset\transaction.json'
@@ -252,7 +263,7 @@ try{
     try{
         $acceptedLoader=Expand-DDLoader $acceptedWork $BepInExZip
         Invoke-DDInstall $accepted.Root $Accepted021Runtime $acceptedLoader $accepted021RuntimeHash
-        [void](Invoke-DDPresetApply $accepted.Root (Join-Path $acceptedLoader 'BepInEx\core') $accepted.Managed $false)
+        Invoke-FixturePresetApply $accepted (Join-Path $acceptedLoader 'BepInEx\core')
     }finally{Remove-Item -LiteralPath $acceptedWork -Recurse -Force}
     $acceptedPlugin=Join-Path $accepted.Root 'BepInEx\plugins\DDOptimizer.dll'
     $acceptedTxn=Join-Path $accepted.Root 'DDOptimizer-0.2-gui-preset\transaction.json'
@@ -284,7 +295,7 @@ try{
         try{
             $failedLoader=Expand-DDLoader $failedWork $BepInExZip
             Invoke-DDInstall $failed.Root $PreviousRuntime $failedLoader $oldRuntimeHash
-            [void](Invoke-DDPresetApply $failed.Root (Join-Path $failedLoader 'BepInEx\core') $failed.Managed $false)
+            Invoke-FixturePresetApply $failed (Join-Path $failedLoader 'BepInEx\core')
         }finally{Remove-Item -LiteralPath $failedWork -Recurse -Force}
     }finally{Remove-Item -LiteralPath $failedPresetDir -Recurse -Force -ErrorAction SilentlyContinue}
 
