@@ -16,14 +16,14 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("DDOptimizer Setup")]
 [assembly: AssemblyProduct("DDOptimizer")]
 [assembly: AssemblyCompany("DDOptimizer")]
-[assembly: AssemblyVersion("0.2.3.0")]
-[assembly: AssemblyFileVersion("0.2.3.0")]
+[assembly: AssemblyVersion("0.2.4.0")]
+[assembly: AssemblyFileVersion("0.2.4.0")]
 
 namespace DDOptimizerSetup
 {
     internal static class Constants
     {
-        internal const string Version = "0.2.3";
+        internal const string Version = "0.2.4";
         internal const string RuntimeVersion = "0.2.1";
         internal const string AppId = "1694430";
         internal const string BuildId = "26266074";
@@ -486,7 +486,7 @@ namespace DDOptimizerSetup
 
             using (RegistryKey key = Registry.CurrentUser.CreateSubKey(keyPath))
             {
-                key.SetValue("DisplayName", "DDOptimizer 0.2.3");
+                key.SetValue("DisplayName", "DDOptimizer 0.2.4");
                 key.SetValue("DisplayVersion", Constants.Version);
                 key.SetValue("Publisher", "DDOptimizer");
                 key.SetValue("InstallLocation", gameRoot);
@@ -619,21 +619,24 @@ namespace DDOptimizerSetup
                     return new OperationResult
                     {
                         Success = true,
-                        Summary = (useExistingInstallUpdatePath ? "DDOptimizer Manager/Setup обновлён до 0.2.3; runtime и конфигурация сохранены." : "DDOptimizer 0.2.3 установлен.") + " Мониторинг и диагностика отключены; status badge показывается только в главном меню." + (managerWarning ?? ""),
+                        Summary = (useExistingInstallUpdatePath ? "DDOptimizer Manager/Setup обновлён до 0.2.4; runtime и конфигурация сохранены." : "DDOptimizer 0.2.3 установлен.") + " Мониторинг и диагностика отключены; status badge показывается только в главном меню." + (managerWarning ?? ""),
                         Details = result.Output
                     };
                 }
                 else
                 {
                     StringBuilder details = new StringBuilder();
+                    bool configPreservedOnConflict = false;
                     if (request.RestoreConfig)
                     {
                         ProcessResult restore = PowerShellRunner.Run(
                             Path.Combine(scripts, "Restore-UserPreset.ps1"),
-                            request.Root, null, null, null);
+                            request.Root, null, null, "PreserveOnConflict");
                         details.AppendLine(restore.Output);
                         if (restore.TimedOut || restore.ExitCode != 0)
-                            return Fail("Не удалось безопасно восстановить конфигурацию. Удаление остановлено; снимите флажок восстановления только если хотите оставить текущий cfg.", details.ToString());
+                            return Fail("Не удалось безопасно обработать сохранённую конфигурацию. Удаление остановлено, чтобы не потерять данные.", details.ToString());
+                        configPreservedOnConflict =
+                            restore.Output.IndexOf("DDOPTIMIZER_CONFIG_PRESERVED_ON_CONFLICT", StringComparison.Ordinal) >= 0;
                     }
 
                     ProcessResult uninstall = PowerShellRunner.Run(
@@ -647,7 +650,9 @@ namespace DDOptimizerSetup
                     return new OperationResult
                     {
                         Success = true,
-                        Summary = "DDOptimizer удалён. Чужие/изменённые файлы BepInEx не удалялись.",
+                        Summary = configPreservedOnConflict
+                            ? "DDOptimizer удалён. Текущий изменённый cfg сохранён без перезаписи; резервная копия установщика сохранена. Чужие/изменённые файлы BepInEx не удалялись."
+                            : "DDOptimizer удалён. Чужие/изменённые файлы BepInEx не удалялись.",
                         Details = details.ToString()
                     };
                 }
@@ -831,7 +836,7 @@ namespace DDOptimizerSetup
             applyUpdateOnShown = autoApplyUpdate;
             cleanupAfterExit = cleanupDirectory;
             updateParentPid = parentPid;
-            Text = uninstallMode ? "DDOptimizer 0.2.3 — удаление" : "DDOptimizer 0.2.3 — установка";
+            Text = uninstallMode ? "DDOptimizer 0.2.4 — удаление" : "DDOptimizer 0.2.4 — установка";
             Font = new Font("Segoe UI", 9F);
             StartPosition = FormStartPosition.CenterScreen;
             MinimumSize = new Size(720, 535);
@@ -857,14 +862,14 @@ namespace DDOptimizerSetup
             Controls.Add(root);
 
             Label title = new Label();
-            title.Text = "DDOptimizer 0.2.3";
+            title.Text = "DDOptimizer 0.2.4";
             title.Font = new Font(Font.FontFamily, 18F, FontStyle.Bold);
             title.AutoSize = true;
             title.Margin = new Padding(0, 0, 0, 4);
             root.Controls.Add(title);
 
             Label intro = new Label();
-            intro.Text = "DDOptimizer 0.2.3 (runtime core 0.2.1 без изменений). Steam-поиск используется только для удобства; можно выбрать любую структурно корректную папку Dynamic Dungeons Editor вручную. " +
+            intro.Text = "DDOptimizer 0.2.4 (runtime core 0.2.1 без изменений). Steam-поиск используется только для удобства; можно выбрать любую структурно корректную папку Dynamic Dungeons Editor вручную. " +
                 "BuildID и SHA256 файлов DD служат диагностикой, а совместимость оптимизаций проверяется адресно при запуске. " +
                 "Статусный badge виден только в главном меню; в редакторе и player display он скрыт. Инструменты разработки, SessionMonitor и Diagnostics отключены. Пакет полностью автономный.";
             intro.AutoSize = true;
@@ -1003,7 +1008,7 @@ namespace DDOptimizerSetup
             root.Controls.Add(log);
 
             Label footer = new Label();
-            footer.Text = "DDOptimizer 0.2.3: целостность runtime core 0.2.1 проверяется установщиком. Badge отображается только в подтверждённом главном меню; в остальных режимах он намеренно скрыт.";
+            footer.Text = "DDOptimizer 0.2.4: целостность runtime core 0.2.1 проверяется установщиком. Badge отображается только в подтверждённом главном меню; в остальных режимах он намеренно скрыт.";
             footer.AutoSize = true;
             footer.MaximumSize = new Size(720, 0);
             footer.Margin = new Padding(0, 10, 0, 0);
@@ -1140,10 +1145,10 @@ namespace DDOptimizerSetup
                 ? "Известная verified baseline сборка."
                 : "DD структурно распознан; сборка отличается от baseline, адресные guards будут проверены при запуске.";
             status.Text = item.Installed
-                ? recognition + " Совместимый DDOptimizer runtime установлен; Manager/Setup 0.2.3 можно применить без изменения runtime."
+                ? recognition + " Совместимый DDOptimizer runtime установлен; Manager/Setup 0.2.4 можно применить без изменения runtime."
                 : item.PreviousInstalled
-                    ? recognition + " Найдена предыдущая версия DDOptimizer. Можно безопасно обновить установку до 0.2.3."
-                    : recognition + " Можно установить DDOptimizer 0.2.3.";
+                    ? recognition + " Найдена предыдущая версия DDOptimizer. Можно безопасно обновить установку до 0.2.4."
+                    : recognition + " Можно установить DDOptimizer 0.2.4.";
             status.ForeColor = item.PreviousInstalled ? Color.DarkOrange : Color.DarkGreen;
             install.Enabled = true;
             uninstall.Enabled = item.HasJournal || File.Exists(Path.Combine(item.Root, Constants.JournalName));
