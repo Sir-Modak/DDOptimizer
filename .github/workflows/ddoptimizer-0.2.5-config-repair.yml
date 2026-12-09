@@ -46,9 +46,21 @@ jobs:
           for($i=0;$i -lt $a.Count;$i++){if($a[$i] -cne $b[$i]){throw 'config-repair-semantic-diff'}}
 
           $temp=$cfg+'.ddoptimizer-rollback-'+[guid]::NewGuid().ToString('N')
+          $backup=$cfg+'.ddoptimizer-rollback-backup-'+[guid]::NewGuid().ToString('N')
           [IO.File]::Copy($before,$temp,$false)
           if((Get-FileHash -LiteralPath $temp -Algorithm SHA256).Hash -cne $beforeHash){throw 'config-repair-temp-hash'}
-          [IO.File]::Replace($temp,$cfg,$null)
-          if((Get-FileHash -LiteralPath $cfg -Algorithm SHA256).Hash -cne $beforeHash){throw 'config-repair-final-hash'}
+          try{
+            [IO.File]::Replace($temp,$cfg,$backup,$false)
+            if((Get-FileHash -LiteralPath $cfg -Algorithm SHA256).Hash -cne $beforeHash){throw 'config-repair-final-hash'}
+            Remove-Item -LiteralPath $backup -Force -ErrorAction Stop
+          }catch{
+            if(Test-Path -LiteralPath $backup -PathType Leaf){
+              try{[IO.File]::Copy($backup,$cfg,$true)}catch{}
+            }
+            throw
+          }finally{
+            Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
+          }
           Write-Host ('CONFIG_RUNTIME_REWRITE_SEMANTICALLY_EQUAL=PASS')
           Write-Host ('CONFIG_EXACT_ROLLBACK_SHA256='+$beforeHash)
