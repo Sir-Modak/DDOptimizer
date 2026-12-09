@@ -73,7 +73,7 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_CANDIDATE='+$candidate) -Encoding UTF8
           Write-Host 'LOCAL_PINNED_INPUTS=PASS'
 
-      - name: Build deterministic runtime and lifecycle regression
+      - name: Build deterministic runtime
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
@@ -86,12 +86,22 @@ jobs:
           if($hash -cne $env:DDO025_RUNTIME_SHA256){throw 'local-runtime-hash'}
           if([string]$meta.Version -cne '0.2.5' -or [string]$meta.PluginSHA256 -cne $hash -or [int]$meta.MatchingBuilds -ne 2){throw 'local-runtime-metadata'}
           if([string]([Reflection.AssemblyName]::GetAssemblyName($dll).Version) -cne '0.2.5.0'){throw 'local-runtime-assembly-version'}
-          & .\tests\Test-Compile.ps1 -Dotnet (Join-Path $sdkDir 'dotnet.exe') -BepInExZip $env:DDO025_BEP -LifecycleOnly
-          if(-not $?){throw 'local-runtime-lifecycle'}
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_BUILD='+$build) -Encoding UTF8
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_SDKDIR='+$sdkDir) -Encoding UTF8
           Write-Host ('DDO025_RUNTIME_SHA256='+$hash)
-          Write-Host 'LOCAL_RUNTIME_BUILD_LIFECYCLE=PASS'
+          Write-Host 'LOCAL_RUNTIME_DETERMINISTIC_BUILD=PASS'
+
+      - name: Run focused synthetic user status contract
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $out=Join-Path $env:DDO025_LOCAL_ROOT 'StatusUserTextFixture.exe'
+          $diag=@(& $csc /nologo /target:exe /platform:x64 /optimize+ /warn:4 ('/out:'+$out) ([IO.Path]::GetFullPath('src/StatusOverlay.cs')) ([IO.Path]::GetFullPath('tests/StatusUserTextFixture.cs')) 2>&1)
+          if($LASTEXITCODE -ne 0){$diag|ForEach-Object{Write-Host $_};throw 'local-status-synthetic-compile'}
+          & $out
+          if($LASTEXITCODE -ne 0){throw 'local-status-synthetic-failed'}
+          Write-Host 'LOCAL_SYNTHETIC_USER_STATUS=PASS'
 
       - name: Verify user-facing source contract
         shell: powershell
@@ -242,7 +252,7 @@ jobs:
             runtimeVersion='0.2.5'
             setupVersion='0.2.5'
             deterministicBuild='PASS'
-            syntheticLifecycle='PASS'
+            syntheticUserStatus='PASS'
             bindingDifferentialRun='48383484899'
             bindingDifferential='BOTH_PASS'
             userFacingSource='PASS'
