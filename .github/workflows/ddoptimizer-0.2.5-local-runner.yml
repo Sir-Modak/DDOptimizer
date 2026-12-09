@@ -40,57 +40,62 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - name: Prepare local-only pinned inputs
+      - name: Prepare exact local pinned inputs and reuse frozen runtime
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
           . .\scripts\Common.ps1
+          $runtimeSource='043d32800df4fea567917c4e0eb3eb7aeaeac88d'
+          git diff --quiet $runtimeSource $env:GITHUB_SHA -- src scripts/Build.ps1
+          if($LASTEXITCODE -ne 0){throw 'local-runtime-source-drift'}
 
           $root=Join-Path $env:SystemDrive ('DDO025L-'+[guid]::NewGuid().ToString('N').Substring(0,8))
           if(Test-Path -LiteralPath $root){throw 'local-root-exists'}
           [void][IO.Directory]::CreateDirectory($root)
 
-          $bep=Join-Path $root $script:DDDependencies.BepInExName
-          $sdk=Join-Path $root 'dotnet-sdk.zip'
-          Get-DDArchive $bep $script:DDDependencies.BepInExUrl $script:DDDependencies.BepInExHash SHA256
-          Get-DDArchive $sdk $script:DDDependencies.SdkUrl $script:DDDependencies.SdkHash SHA512
-          if((Get-FileHash -LiteralPath $bep -Algorithm SHA256).Hash -cne $env:DDO_BEP_SHA256){throw 'local-bep-hash'}
+          $candidateBase=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'SirModak\DDOptimizer\release-candidates\0.2.5'
+          $frozen=Join-Path $candidateBase '043d32800df4'
+          $frozenSetup=Join-Path $frozen 'DDOptimizer-Setup.exe'
+          $bep=Join-Path $frozen 'BepInEx_win_x64_5.4.23.4.zip'
+          if((Get-FileHash -LiteralPath $frozenSetup -Algorithm SHA256).Hash -cne 'FFFEF57A60BF17A19C7C0A703696285323EEAE5F22052336D795B65D7DA9956B'){throw 'local-frozen-setup-hash'}
+          if((Get-FileHash -LiteralPath $bep -Algorithm SHA256).Hash -cne $env:DDO_BEP_SHA256){throw 'local-frozen-bep-hash'}
+
+          $build=Join-Path $root 'build'
+          [void][IO.Directory]::CreateDirectory($build)
+          $asm=[Reflection.Assembly]::LoadFile($frozenSetup)
+          foreach($item in @(
+            @{Resource='DDOptimizer.Payload.DDOptimizer.dll';Path=(Join-Path $build 'DDOptimizer.dll')},
+            @{Resource='DDOptimizer.Payload.build.json';Path=(Join-Path $build 'build.json')}
+          )){
+            $stream=$asm.GetManifestResourceStream($item.Resource)
+            if(-not $stream){throw ('local-frozen-resource-'+$item.Resource)}
+            try{
+              $file=[IO.File]::Open($item.Path,[IO.FileMode]::Create,[IO.FileAccess]::Write,[IO.FileShare]::None)
+              try{$stream.CopyTo($file);$file.Flush($true)}finally{$file.Dispose()}
+            }finally{$stream.Dispose()}
+          }
+          $dll=Join-Path $build 'DDOptimizer.dll'
+          $meta=Get-Content -LiteralPath (Join-Path $build 'build.json') -Raw|ConvertFrom-Json
+          $hash=(Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash
+          if($hash -cne $env:DDO025_RUNTIME_SHA256 -or [string]$meta.PluginSHA256 -cne $hash -or [string]$meta.Version -cne '0.2.5'){throw 'local-frozen-runtime-identity'}
+          if([string]([Reflection.AssemblyName]::GetAssemblyName($dll).Version) -cne '0.2.5.0'){throw 'local-frozen-runtime-version'}
 
           $installation=Find-DDInstallation ''
           $accepted=Join-Path $installation.Root 'BepInEx\plugins\DDOptimizer.dll'
           if(-not(Test-Path -LiteralPath $accepted -PathType Leaf)){throw 'local-accepted-runtime-missing'}
           if((Get-FileHash -LiteralPath $accepted -Algorithm SHA256).Hash -cne $env:DDO_ACCEPTED_RUNTIME_SHA256){throw 'local-accepted-runtime-hash'}
 
-          $candidateBase=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'SirModak\DDOptimizer\release-candidates\0.2.5'
-          [void][IO.Directory]::CreateDirectory($candidateBase)
           $candidate=Join-Path $candidateBase ($env:GITHUB_SHA.Substring(0,12))
           if(Test-Path -LiteralPath $candidate){Remove-Item -LiteralPath $candidate -Recurse -Force}
           [void][IO.Directory]::CreateDirectory($candidate)
 
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_LOCAL_ROOT='+$root) -Encoding UTF8
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_BEP='+$bep) -Encoding UTF8
-          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_SDK='+$sdk) -Encoding UTF8
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_ACCEPTED='+$accepted) -Encoding UTF8
-          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_CANDIDATE='+$candidate) -Encoding UTF8
-          Write-Host 'LOCAL_PINNED_INPUTS=PASS'
-
-      - name: Build deterministic runtime
-        shell: powershell
-        run: |
-          $ErrorActionPreference='Stop'
-          $build=Join-Path $env:DDO025_LOCAL_ROOT 'build'
-          $sdkDir=Join-Path $env:DDO025_LOCAL_ROOT 'sdk'
-          & .\scripts\Build.ps1 -SdkZip $env:DDO025_SDK -BepInExZip $env:DDO025_BEP -OutputDirectory $build -ExtractSdkTo $sdkDir -VerifyReproducible
-          $dll=Join-Path $build 'DDOptimizer.dll'
-          $meta=Get-Content -LiteralPath (Join-Path $build 'build.json') -Raw | ConvertFrom-Json
-          $hash=(Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash
-          if($hash -cne $env:DDO025_RUNTIME_SHA256){throw 'local-runtime-hash'}
-          if([string]$meta.Version -cne '0.2.5' -or [string]$meta.PluginSHA256 -cne $hash -or [int]$meta.MatchingBuilds -ne 2){throw 'local-runtime-metadata'}
-          if([string]([Reflection.AssemblyName]::GetAssemblyName($dll).Version) -cne '0.2.5.0'){throw 'local-runtime-assembly-version'}
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_BUILD='+$build) -Encoding UTF8
-          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_SDKDIR='+$sdkDir) -Encoding UTF8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_CANDIDATE='+$candidate) -Encoding UTF8
           Write-Host ('DDO025_RUNTIME_SHA256='+$hash)
-          Write-Host 'LOCAL_RUNTIME_DETERMINISTIC_BUILD=PASS'
+          Write-Host 'LOCAL_FROZEN_RUNTIME_REUSE=PASS'
 
       - name: Run focused synthetic user status contract
         shell: powershell
@@ -256,7 +261,7 @@ jobs:
             packageSHA256=$env:DDO025_ZIP_HASH
             runtimeVersion='0.2.5'
             setupVersion='0.2.5'
-            deterministicBuild='PASS'
+            deterministicBuild='INHERITED_PASS_043d32800df4'
             syntheticUserStatus='PASS'
             bindingDifferentialRun='48383484899'
             bindingDifferential='BOTH_PASS'
