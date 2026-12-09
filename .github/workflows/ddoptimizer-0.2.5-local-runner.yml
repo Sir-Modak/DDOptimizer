@@ -9,6 +9,7 @@ on:
       - 'installer/**'
       - 'scripts/**'
       - 'tests/Windows-025LocalE2E.ps1'
+      - 'tests/Windows-025PresetRuntimeHeader.ps1'
       - 'tests/Windows-025LiveAcceptance.ps1'
       - 'tests/StatusLiveProbe.cs'
       - '.github/workflows/ddoptimizer-0.2.5-local-runner.yml'
@@ -192,10 +193,13 @@ jobs:
           Write-Host ('DDO025_SETUP_SHA256='+((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash))
           Write-Host 'LOCAL_SETUP_SELFTEST=PASS'
 
-      - name: Run local installer matrix and public predecessor upgrade E2E
+      - name: Run preset header regression, installer matrix and predecessor upgrade E2E
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
+          & .\tests\Windows-025PresetRuntimeHeader.ps1
+          if(-not $?){throw 'local-preset-runtime-header'}
+          Write-Host 'LOCAL_PRESET_RUNTIME_HEADER=PASS'
           & .\tests\Windows-GuiInstallerMatrix.ps1 -SetupExe $env:DDO025_SETUP -BepInExZip $env:DDO025_BEP
           if(-not $?){throw 'local-installer-matrix'}
           & .\tests\Windows-025LocalE2E.ps1 -SetupExe $env:DDO025_SETUP -BepInExZip $env:DDO025_BEP -ExpectedRuntimeHash $env:DDO025_RUNTIME_SHA256 -AcceptedRuntime $env:DDO025_ACCEPTED
