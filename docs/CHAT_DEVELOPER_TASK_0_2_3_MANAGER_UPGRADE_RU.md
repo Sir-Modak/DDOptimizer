@@ -2,8 +2,10 @@
 
 Дата: 09.12.2026  
 Ветка: `fix/ddoptimizer-0.2.3-manager-upgrade`  
-Статус: ACTIVE  
+Статус: COMPLETED — CURATOR PASS  
 Issue: #6
+
+> Финальная приёмка: `docs/CURATOR_AUDIT_0_2_3_MANAGER_UPGRADE_RU.md`. Validation `48240097258` — PASS; public Manager flow `48240522709` — PASS; Release `v0.2.3` опубликован. Новых действий по этому ТЗ без отдельного поручения не выполнять.
 
 ## Дефект
 
