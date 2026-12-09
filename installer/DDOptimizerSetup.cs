@@ -619,7 +619,7 @@ namespace DDOptimizerSetup
                     return new OperationResult
                     {
                         Success = true,
-                        Summary = (useExistingInstallUpdatePath ? "DDOptimizer Manager/Setup обновлён до 0.2.4; runtime и конфигурация сохранены." : "DDOptimizer 0.2.3 установлен.") + " Мониторинг и диагностика отключены; status badge показывается только в главном меню." + (managerWarning ?? ""),
+                        Summary = (useExistingInstallUpdatePath ? "DDOptimizer Manager/Setup обновлён до 0.2.4; runtime и конфигурация сохранены." : "DDOptimizer 0.2.4 установлен.") + " Мониторинг и диагностика отключены; status badge показывается только в главном меню." + (managerWarning ?? ""),
                         Details = result.Output
                     };
                 }
