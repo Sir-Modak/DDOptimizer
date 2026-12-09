@@ -27,7 +27,8 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           . ./scripts/Common.ps1
-          $run=Join-Path $env:RUNNER_TEMP ('ddo025-binding-'+[guid]::NewGuid().ToString('N'))
+          $run=Join-Path $env:SystemDrive ('DDO025B-'+[guid]::NewGuid().ToString('N').Substring(0,8))
+          if(Test-Path -LiteralPath $run){throw 'binding-short-root-exists'}
           [void][IO.Directory]::CreateDirectory($run)
           $sdkZip=Join-Path $run 'sdk.zip'
           $beZip=Join-Path $run $script:DDDependencies.BepInExName
