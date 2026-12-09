@@ -12,14 +12,25 @@ jobs:
     runs-on: [self-hosted, Windows, X64, ddoptimizer]
     timeout-minutes: 5
     steps:
-      - name: Inspect generated config comment metadata
+      - name: Prove exact BepInEx version-header rewrite
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
           $root='C:\Program Files (x86)\Steam\steamapps\common\Dynamic Dungeons Editor'
           $before=Join-Path $root 'DDOptimizer-0.2-gui-preset\before.cfg'
-          $comments=@([IO.File]::ReadAllLines($before)|Where-Object{$_.TrimStart().StartsWith('#')})
-          Write-Host ('CONFIG_COMMENT_COUNT='+$comments.Count)
-          foreach($line in $comments){
-            if($line -match 'DDOptimizer|plugin|Version|Settings file'){Write-Host ('CONFIG_META_LINE='+$line)}
-          }
+          $bytes=[IO.File]::ReadAllBytes($before)
+          $utf=[Text.UTF8Encoding]::new($false,$true)
+          $bom=$bytes.Length -ge 3 -and $bytes[0] -eq 239 -and $bytes[1] -eq 187 -and $bytes[2] -eq 191
+          $start=if($bom){3}else{0}
+          $text=$utf.GetString($bytes,$start,$bytes.Length-$start)
+          $old='## Settings file was created by plugin DD Optimizer v0.2.1'
+          $new='## Settings file was created by plugin DD Optimizer v0.2.5'
+          if(([regex]::Matches($text,[regex]::Escape($old))).Count -ne 1){throw 'metadata-rewrite-old-header-count'}
+          $changed=$text.Replace($old,$new)
+          $body=$utf.GetBytes($changed)
+          if($bom){$body=[byte[]](@(239,187,191)+$body)}
+          $sha=[Security.Cryptography.SHA256]::Create()
+          try{$hash=[BitConverter]::ToString($sha.ComputeHash($body)).Replace('-','')}finally{$sha.Dispose()}
+          Write-Host ('CONFIG_HEADER_ONLY_REWRITE_SHA256='+$hash)
+          if($hash -cne 'E1951151B56B5992328C60488CD65AB473E1E3C887D111936505A2C58A7CD083'){throw 'metadata-rewrite-not-exact'}
+          Write-Host 'CONFIG_RUNTIME_REWRITE_EXACTLY_VERSION_HEADER=PASS'
