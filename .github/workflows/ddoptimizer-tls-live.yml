@@ -31,7 +31,9 @@ jobs:
           $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
           if(-not(Test-Path -LiteralPath $csc -PathType Leaf)){throw 'csc-missing'}
           $out=Join-Path $env:RUNNER_TEMP 'DDOptimizer-TlsLiveProbe.exe'
-          & $csc /nologo /target:exe /platform:x64 /optimize+ /warn:4 /reference:System.dll /reference:System.Core.dll /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll /out:$out installer/UpdateSource.cs tests/TlsLiveProbe.cs
+          $source=[IO.Path]::GetFullPath('installer\UpdateSource.cs')
+          $probe=[IO.Path]::GetFullPath('tests\TlsLiveProbe.cs')
+          & $csc /nologo /target:exe /platform:x64 /optimize+ /warn:4 /reference:System.dll /reference:System.Core.dll /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll ('/out:'+$out) $source $probe
           if($LASTEXITCODE -ne 0){throw 'tls-probe-compile'}
           & $out
           if($LASTEXITCODE -ne 0){throw 'tls-probe-failed'}
