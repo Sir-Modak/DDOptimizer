@@ -1,0 +1,37 @@
+name: DDOptimizer TLS live probe
+
+on:
+  push:
+    branches:
+      - 'fix/ddoptimizer-0.2.2-tls'
+    paths:
+      - 'installer/UpdateSource.cs'
+      - 'tests/TlsLiveProbe.cs'
+      - '.github/workflows/ddoptimizer-tls-live.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  tls_live_probe:
+    runs-on: [self-hosted, Windows, X64, ddoptimizer]
+    timeout-minutes: 5
+    steps:
+      - name: Checkout exact revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Compile exact updater transport and call public GitHub Release API
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          if(-not(Test-Path -LiteralPath $csc -PathType Leaf)){throw 'csc-missing'}
+          $out=Join-Path $env:RUNNER_TEMP 'DDOptimizer-TlsLiveProbe.exe'
+          & $csc /nologo /target:exe /platform:x64 /optimize+ /warn:4 /reference:System.dll /reference:System.Core.dll /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll /out:$out installer/UpdateSource.cs tests/TlsLiveProbe.cs
+          if($LASTEXITCODE -ne 0){throw 'tls-probe-compile'}
+          & $out
+          if($LASTEXITCODE -ne 0){throw 'tls-probe-failed'}
