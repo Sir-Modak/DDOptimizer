@@ -28,12 +28,14 @@ namespace DDOptimizerSetup
         internal const string AppId = "1694430";
         internal const string BuildId = "26266074";
         internal const string GameHash = "A3416F140BE5EEF52E235E877E0D95219189B62C1CE3135D4461BD9D8900FE2A";
-        internal const string PluginHash = "B042F4A721003E0B42521E1D93576FDAB85B02B1A195C99D2B03457F1ABC4289";
+        internal const string PluginHash = "015B7D1BA8EFBFEF73D90D02BD6A0262DC64DB8829AAEAF53D58CE1F30BFDB22";
+        internal const string Accepted021PluginHash = "B042F4A721003E0B42521E1D93576FDAB85B02B1A195C99D2B03457F1ABC4289";
         internal const string PreviousPluginHash = "00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36";
         internal const string Legacy021PluginHash = "7ACC140845D4C52BA750E5ADFAA8A1590445780D175A4086D29CE5219A75B811";
         internal static bool IsPreviousPluginHash(string hash)
         {
-            return String.Equals(hash, PreviousPluginHash, StringComparison.OrdinalIgnoreCase) ||
+            return String.Equals(hash, Accepted021PluginHash, StringComparison.OrdinalIgnoreCase) ||
+                   String.Equals(hash, PreviousPluginHash, StringComparison.OrdinalIgnoreCase) ||
                    String.Equals(hash, Legacy021PluginHash, StringComparison.OrdinalIgnoreCase);
         }
         internal const string BepInExName = "BepInEx_win_x64_5.4.23.4.zip";
