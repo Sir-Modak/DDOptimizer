@@ -85,7 +85,7 @@ try {
     [IO.Directory]::CreateDirectory([IO.Path]::GetFullPath($OutputDirectory)) | Out-Null
     Copy-Item -LiteralPath $output -Destination (Join-Path $OutputDirectory 'DDOptimizer.dll') -Force
     [ordered]@{
-        Version = '0.2.1'; SteamBuildId = $installation.BuildId; GameSHA256 = $installation.GameHash
+        Version = '0.2.5'; SteamBuildId = $installation.BuildId; GameSHA256 = $installation.GameHash
         BepInExSHA256 = $script:DDDependencies.BepInExHash; SdkVersion = $script:DDDependencies.SdkVersion
         SdkSHA512 = $script:DDDependencies.SdkHash; References = $referenceHashes; Sources = $sourceHashes
         PluginSHA256 = $buildHashes[0]; MatchingBuilds = $numberOfBuilds
