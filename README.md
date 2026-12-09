@@ -6,7 +6,7 @@
 
 ## Актуальная версия
 
-**DDOptimizer 0.2.1**
+**DDOptimizer 0.2.2**
 
 Скачать готовый установщик:  
 https://github.com/Sir-Modak/DDOptimizer/releases/latest
@@ -16,7 +16,7 @@ https://github.com/Sir-Modak/DDOptimizer/releases/latest
 
 ## Что делает DDOptimizer
 
-Версия 0.2.1 включает пять адресных оптимизаций работы миниатюр, декодеров, размещения ресурсов и каталога Dynamic Dungeons Editor.
+Runtime core 0.2.1 в составе 0.2.2 включает пять адресных оптимизаций работы миниатюр, декодеров, размещения ресурсов и каталога Dynamic Dungeons Editor.
 
 Совместимость проверяется по фактическим точкам, которые использует каждая оптимизация. Отличающийся Steam BuildID или SHA256 игровых/Unity DLL сам по себе не блокирует установку и запуск.
 
@@ -25,13 +25,15 @@ https://github.com/Sir-Modak/DDOptimizer/releases/latest
 ## Установка
 
 1. Закройте Dynamic Dungeons Editor.
-2. Скачайте `DDOptimizer-0.2.1-GUI-Setup.zip` из раздела **Releases**.
+2. Скачайте `DDOptimizer-0.2.2-GUI-Setup.zip` из раздела **Releases**.
 3. Распакуйте ZIP.
 4. Запустите `DDOptimizer-Setup.exe`.
 5. Установщик попробует найти Steam-копию DD автоматически. При необходимости выберите папку Dynamic Dungeons Editor вручную.
 6. Нажмите **«Установить»**.
 
 BepInEx 5.4.23.4 и необходимые файлы входят в пакет. Для самой установки интернет не требуется.
+
+> **Важно для пользователей 0.2.1:** первый публичный Manager 0.2.1 имеет TLS-дефект и на части Windows выдаёт `SecureChannelFailure`. Поэтому обновление **0.2.1 → 0.2.2 нужно один раз установить вручную** из Releases. Сам runtime и пять оптимизаций в 0.2.2 не менялись; исправлен только Setup/Manager и его HTTPS-канал.
 
 ## Обновления
 
@@ -63,7 +65,7 @@ DDOptimizer:
 
 В редакторе, player output и других режимах badge скрыт.
 
-## Известные ограничения 0.2.1
+## Известные ограничения runtime core 0.2.1
 
 - повторное открытие кампании в том же процессе DD может дать missing asset/placeholder; проверенный обход — перезапустить редактор;
 - новые внешние import/reimport/duplicate/drag-сценарии для PNG/WebM, alpha ROI/playback и WebP не заявлены как полностью сертифицированные;
@@ -71,7 +73,11 @@ DDOptimizer:
 
 ## Для разработчиков
 
-Исходники принятой версии 0.2.1 зафиксированы тегом:
+Исходники опубликованного installer/manager hotfix 0.2.2 зафиксированы тегом:
+
+https://github.com/Sir-Modak/DDOptimizer/tree/v0.2.2
+
+Принятый runtime core, который в 0.2.2 не изменялся:
 
 https://github.com/Sir-Modak/DDOptimizer/tree/v0.2.1
 
