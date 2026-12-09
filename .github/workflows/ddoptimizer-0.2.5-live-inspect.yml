@@ -12,19 +12,28 @@ jobs:
     runs-on: [self-hosted, Windows, X64, ddoptimizer]
     timeout-minutes: 5
     steps:
-      - name: Read local final live receipt
+      - name: Read local final live receipt and current install state
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
-          $p=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'SirModak\DDOptimizer\release-candidates\0.2.5\043d32800df4\live-evidence-final\live-acceptance.json'
-          if(-not(Test-Path -LiteralPath $p -PathType Leaf)){throw 'final-live-receipt-missing'}
-          $r=Get-Content -LiteralPath $p -Raw|ConvertFrom-Json
+          $receiptPath=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'SirModak\DDOptimizer\release-candidates\0.2.5\043d32800df4\live-evidence-final\live-acceptance.json'
+          if(-not(Test-Path -LiteralPath $receiptPath -PathType Leaf)){throw 'final-live-receipt-missing'}
+          $r=Get-Content -LiteralPath $receiptPath -Raw|ConvertFrom-Json
+          $root='C:\Program Files (x86)\Steam\steamapps\common\Dynamic Dungeons Editor'
+          $plugin=Join-Path $root 'BepInEx\plugins\DDOptimizer.dll'
+          $journal=Join-Path $root 'DDOptimizer-0.2-install.json'
+          $pluginHash=if(Test-Path -LiteralPath $plugin -PathType Leaf){(Get-FileHash -LiteralPath $plugin -Algorithm SHA256).Hash}else{'absent'}
+          $j=if(Test-Path -LiteralPath $journal -PathType Leaf){Get-Content -LiteralPath $journal -Raw|ConvertFrom-Json}else{$null}
           $o=[ordered]@{
-            Status=$r.Status;Stage=$r.Stage;Reason=$r.Reason;Rollback=$r.Rollback;CleanupReason=$r.CleanupReason
+            Status=$r.Status;Stage=$r.Stage;Reason=$r.Reason;Rollback=$r.Rollback;RollbackReason=$r.RollbackReason;CleanupReason=$r.CleanupReason
             SetupExitCode=$r.SetupExitCode;RuntimeUpdated=$r.RuntimeUpdated;ProbeInstalled=$r.ProbeInstalled;ProbeRemoved=$r.ProbeRemoved
             ConfigUnchanged=$r.ConfigUnchanged;PresetTransactionUnchanged=$r.PresetTransactionUnchanged
             Requested=$r.Requested;OwnedProcess=$r.OwnedProcess;Exited=$r.Exited;ExitCode=$r.ExitCode
             Features=$r.Features;MenuBefore=$r.MenuBefore;Editor=$r.Editor;PlayerOutput=$r.PlayerOutput;MenuReturn=$r.MenuReturn
             ProofComplete=$r.ProofComplete
+            CurrentPluginSHA256=$pluginHash
+            CurrentJournalPluginSHA256=if($j){[string]$j.PluginSHA256}else{'absent'}
+            CurrentJournalOwnsLoader=if($j){[bool]$j.OwnsLoader}else{$null}
+            CurrentJournalStage=if($j){[string]$j.Stage}else{'absent'}
           }
-          Write-Host ('FINAL_LIVE_RECEIPT='+($o|ConvertTo-Json -Compress))
+          Write-Host ('FINAL_LIVE_STATE='+($o|ConvertTo-Json -Compress))
