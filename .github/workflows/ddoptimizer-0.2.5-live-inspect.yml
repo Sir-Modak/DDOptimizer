@@ -21,16 +21,16 @@ jobs:
           $txn=Join-Path $root 'DDOptimizer-0.2-gui-preset\transaction.json'
           $dir=Split-Path -Parent $txn
           $t=Get-Content -LiteralPath $txn -Raw|ConvertFrom-Json
-          function H([string]$p){if(Test-Path -LiteralPath $p -PathType Leaf){(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash}else{'absent'}}
+          function Get-LocalHash([string]$p){if(Test-Path -LiteralPath $p -PathType Leaf){(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash}else{'absent'}}
           $o=[ordered]@{
-            CurrentConfigSHA256=H $cfg
+            CurrentConfigSHA256=Get-LocalHash $cfg
             TxnBeforeHash=[string]$t.BeforeHash
             TxnAfterHash=[string]$t.AfterHash
             TxnNativeHash=[string]$t.NativeHash
-            BeforeFileSHA256=H (Join-Path $dir 'before.cfg')
-            AfterFileSHA256=H (Join-Path $dir 'after.cfg')
-            NativeFileSHA256=H (Join-Path $dir 'native.cfg')
-            PendingSHA256=H (Join-Path $dir 'pending.cfg')
-            DisplacedSHA256=H (Join-Path $dir 'displaced.cfg')
+            BeforeFileSHA256=Get-LocalHash (Join-Path $dir 'before.cfg')
+            AfterFileSHA256=Get-LocalHash (Join-Path $dir 'after.cfg')
+            NativeFileSHA256=Get-LocalHash (Join-Path $dir 'native.cfg')
+            PendingSHA256=Get-LocalHash (Join-Path $dir 'pending.cfg')
+            DisplacedSHA256=Get-LocalHash (Join-Path $dir 'displaced.cfg')
           }
           Write-Host ('PRESET_CONFIG_STATE='+($o|ConvertTo-Json -Compress))
