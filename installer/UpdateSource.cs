@@ -337,6 +337,11 @@ namespace DDOptimizerSetup
 
         private static HttpWebResponse OpenHttps(Uri initial)
         {
+            // GitHub requires TLS 1.2+. .NET Framework may otherwise inherit an old
+            // process default (for example TLS 1.0), which fails as SecureChannelFailure.
+            // This process is only the installer/manager; the DDOptimizer runtime is unaffected.
+            ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; // TLS 1.2
+
             Uri current = UpdateManifestParser.RequireHttpsUri(initial == null ? null : initial.AbsoluteUri, "request URL");
             for (int redirect = 0; redirect <= 5; redirect++)
             {
