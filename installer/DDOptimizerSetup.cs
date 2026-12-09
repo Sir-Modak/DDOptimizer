@@ -108,13 +108,13 @@ namespace DDOptimizerSetup
                 }
                 string plugin = Path.Combine(root, @"build\DDOptimizer.dll");
                 if (!String.Equals(HashUtil.Sha256(plugin), Constants.PluginHash, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("Встроенная DDOptimizer.dll не совпадает с принятым runtime core 0.2.1.");
+                    throw new InvalidDataException("Встроенный файл DDOptimizer повреждён или не соответствует пакету.");
                 string bepInEx = Path.Combine(root, @"dependencies\BepInEx_win_x64_5.4.23.4.zip");
                 if (!String.Equals(HashUtil.Sha256(bepInEx), Constants.BepInExHash, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("Встроенный BepInEx 5.4.23.4 не прошёл проверку SHA256.");
+                    throw new InvalidDataException("Встроенный компонент BepInEx повреждён или не соответствует пакету.");
                 string preset = File.ReadAllText(Path.Combine(root, @"scripts\UserPreset.ps1"), Encoding.UTF8);
                 if (preset.IndexOf("SessionMonitor=[ordered]@{Enabled='false'}", StringComparison.Ordinal) < 0)
-                    throw new InvalidDataException("Встроенный пользовательский preset не отключает мониторинг.");
+                    throw new InvalidDataException("Встроенная конфигурация DDOptimizer повреждена или не соответствует пакету.");
                 if (preset.IndexOf("$script:DDPresetJournal='DDOptimizer-0.2-gui-preset'", StringComparison.Ordinal) < 0)
                     throw new InvalidDataException("Встроенный preset использует неверный журнал конфигурации.");
                 return root;
@@ -486,7 +486,7 @@ namespace DDOptimizerSetup
 
             using (RegistryKey key = Registry.CurrentUser.CreateSubKey(keyPath))
             {
-                key.SetValue("DisplayName", "DDOptimizer 0.2.4");
+                key.SetValue("DisplayName", "DDOptimizer 0.2.5");
                 key.SetValue("DisplayVersion", Constants.Version);
                 key.SetValue("Publisher", "DDOptimizer");
                 key.SetValue("InstallLocation", gameRoot);
@@ -1212,7 +1212,7 @@ namespace DDOptimizerSetup
                 return;
             }
             DialogResult answer = MessageBox.Show(this,
-                "Скачать DDOptimizer " + checkedUpdate.Manifest.Version + ", проверить SHA256 и передать установку новому Setup?\n\nDynamic Dungeons Editor должен быть закрыт.",
+                "Скачать DDOptimizer " + checkedUpdate.Manifest.Version + ", проверить целостность пакета и установить обновление?\n\nDynamic Dungeons Editor должен быть закрыт.",
                 "DDOptimizer — обновление", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
             if (answer != DialogResult.Yes) return;
 
