@@ -130,6 +130,10 @@ Release package digest совпадает с проверенным candidate:
 
 GitHub token в пользовательском transport не используется.
 
+## Публичные Actions-логи
+
+После приёмки удалены только логи post-public self-hosted Windows runs, чтобы не оставлять наружу локальные пути/данные runner. Workflow runs и artifacts сохранены. Cleanup run `48240749568` — success.
+
 ## Решение
 
 **DDOptimizer 0.2.3 — CURATOR PASS.**
