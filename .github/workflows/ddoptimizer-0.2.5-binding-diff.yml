@@ -48,6 +48,7 @@ jobs:
           $dotnet=Join-Path $sdk 'dotnet.exe'
           . ./tools/source-collector/research/Compile.ps1
           $loaderDir=Join-Path $run 'loader'
+          [void][IO.Directory]::CreateDirectory($loaderDir)
           $loader=Expand-DDLoader $loaderDir $beZip
           $harness=Build-DDResearchAnalyzer $dotnet $loader (Join-Path $run 'probe') @((Resolve-Path './tests/RealBinding.cs').Path) 'RealBinding'
           $unity=Join-Path $installation.Root "$script:DDManaged/UnityEngine.CoreModule.dll"
