@@ -7,7 +7,9 @@
 Статус: COMPLETED — CURATOR PASS  
 Связанное issue: #4
 
-> Финальная приёмка: `docs/CURATOR_AUDIT_0_2_1_UPDATER_RU.md`. Updater source `831f28bf7375f60778122206dabecbbd3b4e2e05`; validation `48168703967`; Release `v0.2.1` publication `48196046599` — PASS. Runtime не изменён. Новых действий по этому ТЗ без отдельного поручения не выполнять.\n\n## 1. Цель
+> Финальная приёмка: `docs/CURATOR_AUDIT_0_2_1_UPDATER_RU.md`. Updater source `831f28bf7375f60778122206dabecbbd3b4e2e05`; validation `48168703967`; Release `v0.2.1` publication `48196046599` — PASS. Runtime не изменён. Новых действий по этому ТЗ без отдельного поручения не выполнять.
+
+## 1. Цель
 
 До первой внешней раздачи DDOptimizer довести уже существующую update foundation до нормального пользовательского сценария:
 
