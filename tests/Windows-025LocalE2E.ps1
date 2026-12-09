@@ -21,7 +21,7 @@ $managedSource=Split-Path -Parent $source.Assembly
 $roots=@()
 
 function New-025Fixture([string]$Name){
-    $base=Join-Path $env:SystemDrive ('DDO025E2E-'+[guid]::NewGuid().ToString('N').Substring(0,8))
+    $base=Join-Path $env:SystemDrive ('DDO-E2E-'+[guid]::NewGuid().ToString('N').Substring(0,8))
     $root=Join-Path $base ($Name+'\Dynamic Dungeons Editor')
     $managed=Join-Path $root 'Dynamic Dungeons Editor_Data\Managed'
     [void][IO.Directory]::CreateDirectory($managed)
