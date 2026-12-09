@@ -350,7 +350,7 @@ namespace DDOptimizerSetup
                 request.AllowAutoRedirect = false;
                 request.Timeout = TimeoutMilliseconds;
                 request.ReadWriteTimeout = TimeoutMilliseconds;
-                request.UserAgent = "DDOptimizer-Manager/0.2.4";
+                request.UserAgent = "DDOptimizer-Manager/0.2.5";
                 request.Accept = "application/vnd.github+json, application/json, application/octet-stream;q=0.8";
                 request.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
 
@@ -489,7 +489,7 @@ namespace DDOptimizerSetup
             {
                 transport.Download(manifest.PackageUri, package);
                 if (!UpdateManifestParser.VerifyPackageFile(package, manifest))
-                    throw new InvalidDataException("Скачанный пакет не прошёл проверку SHA256.");
+                    throw new InvalidDataException("Скачанный пакет не прошёл проверку целостности.");
                 return package;
             }
             catch
@@ -556,7 +556,7 @@ namespace DDOptimizerSetup
             {
                 transport.Download(check.Manifest.PackageUri, package);
                 if (!UpdateManifestParser.VerifyPackageFile(package, check.Manifest))
-                    throw new InvalidDataException("Скачанный пакет не прошёл проверку SHA256.");
+                    throw new InvalidDataException("Скачанный пакет не прошёл проверку целостности.");
                 string setup = UpdatePackage.ExtractVerifiedPackage(package, temp);
                 return new PreparedUpdate
                 {
