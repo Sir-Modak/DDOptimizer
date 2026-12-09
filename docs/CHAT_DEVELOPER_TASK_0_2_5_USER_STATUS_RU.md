@@ -2,7 +2,7 @@
 
 Дата: 09.12.2026  
 Ветка: `fix/ddoptimizer-0.2.5-user-facing-status`  
-Статус: ACTIVE — LOCAL/OFFLINE PASS, LIVE PENDING  
+Статус: VALIDATED PASS — RELEASE PENDING  
 Issue: #8
 
 ## Дефекты
@@ -88,14 +88,17 @@ Runtime действительно пересобирается, поэтому:
 
 ## Текущее evidence
 
-- Product/candidate source: `043d32800df4fea567917c4e0eb3eb7aeaeac88d`.
+- Final local-runner run: `48400525039` — **success**.
 - Runtime SHA256: `015B7D1BA8EFBFEF73D90D02BD6A0262DC64DB8829AAEAF53D58CE1F30BFDB22`.
-- Setup SHA256: `FFFEF57A60BF17A19C7C0A703696285323EEAE5F22052336D795B65D7DA9956B`.
-- Local package SHA256: `943DE584EEFAECF8BA5BB4CDD3E8984068C6EA9AACE691DCAE0A7FD89EA3A30B`.
-- Differential RealBinding run `48383484899`: accepted runtime и candidate оба PASS.
-- Local-runner run `48391307029`, без `upload-artifact/download-artifact`: deterministic build, synthetic exact user status, static user-facing audit, updater fixtures/TLS, Setup selftest, installer matrix 15/15, clean install/uninstall и public predecessor `B042...4289` → 0.2.5 upgrade PASS.
-- Candidate сохранён локально: `%LOCALAPPDATA%\SirModak\DDOptimizer\release-candidates\0.2.5\043d32800df4`.
-- Live attempt остановлен на preflight с `Reason=live-editor-active`; `RuntimeUpdated=false`, probe не устанавливался. Это безопасный внешний blocker: личный Dynamic Dungeons Editor был открыт.
-- Подготовлен quota-free local live workflow; запускать его только после закрытия DD. Он использует exact локальный candidate и после теста восстанавливает public 0.2.4 runtime.
+- Setup SHA256: `7F7E992FE5ACF2F5F591138BC969BBAD6C1688B6251AC470CE5CD2CD2C483918`.
+- Local package SHA256: `1BEC0B5E9EE0E7D96F4131320C35943E296E4F3482CF81B9AD76E3818355E922`.
+- Candidate: `%LOCALAPPDATA%\SirModak\DDOptimizer\release-candidates\0.2.5\911c3175299c`.
+- PASS: synthetic exact user status, user-facing source audit, updater fixtures/TLS, Setup selftest.
+- PASS: preset runtime-version header apply/restore; реальное изменение настройки по-прежнему отвергается.
+- PASS: installer matrix 15/15.
+- PASS: clean install/uninstall и public predecessor `B042...4289` → 0.2.5 upgrade.
+- PASS: live DD — features `1 1 1 1 1`; exact badge `DDOptimizer 0.2.5 — РАБОТАЕТ (5/5)`; badge скрыт в editor/player output и возвращается в main menu; normal exit.
+- PASS: rollback после live к public 0.2.4 runtime и исходной конфигурации.
+- GitHub Actions artifacts не использовались; сборка/проверки выполнялись на локальном Windows runner.
 
-До live acceptance Release не публиковать.
+Релиз `v0.2.5` ещё не опубликован. Публикация и удаление `v0.2.4` остаются отдельным решением владельца.
