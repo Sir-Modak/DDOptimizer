@@ -1,0 +1,302 @@
+name: DDOptimizer 0.2.3 manager-only upgrade validation
+
+on:
+  push:
+    branches:
+      - 'fix/ddoptimizer-0.2.3-manager-upgrade'
+    paths:
+      - 'installer/**'
+      - 'tests/UpdateSourceTests.cs'
+      - 'tests/Windows-StatusReleaseE2E.ps1'
+      - 'tests/TlsLiveProbe.cs'
+      - '.github/workflows/ddoptimizer-0.2.3-manager.yml'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ddoptimizer-023-manager-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  updater_acceptance:
+    if: github.repository == 'Sir-Modak/DDOptimizer' && github.ref == 'refs/heads/fix/ddoptimizer-0.2.3-manager-upgrade'
+    runs-on: [self-hosted, Windows, X64, ddoptimizer]
+    timeout-minutes: 20
+    env:
+      DDO_FROZEN_RUNTIME_HASH: B042F4A721003E0B42521E1D93576FDAB85B02B1A195C99D2B03457F1ABC4289
+      DDO_BEP_HASH: F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7
+
+    steps:
+      - name: Checkout exact updater revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify branch scope and frozen product sources
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:GITHUB_REPOSITORY -cne 'Sir-Modak/DDOptimizer' -or
+             $env:GITHUB_REF -cne 'refs/heads/fix/ddoptimizer-0.2.3-manager-upgrade'){throw 'updater-scope'}
+          $base='e651cd79cd5a2e0ef977f49c4df68a9c36a6832c'
+          git cat-file -e ($base+'^{commit}')
+          if($LASTEXITCODE -ne 0){throw 'updater-frozen-source-base'}
+          $forbidden=@(git diff --name-only $base $env:GITHUB_SHA -- src scripts installer/payload build)
+          if($LASTEXITCODE -ne 0){throw 'updater-frozen-diff'}
+          if($forbidden.Count){$forbidden|ForEach-Object{Write-Host ('FORBIDDEN_DRIFT='+$_)};throw 'updater-frozen-product-drift'}
+          Write-Host 'UPDATER_FROZEN_PRODUCT_SOURCES=PASS'
+
+      - name: Download exact frozen 0.2.1 runtime
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: DDOptimizer-0.2.1-status-runtime
+          path: ${{ runner.temp }}\DDOptimizer-Updater-Frozen-Runtime
+          github-token: ${{ github.token }}
+          repository: Sir-Modak/DDOptimizer
+          run-id: 48122746191
+
+      - name: Download exact accepted 0.2.1 installer artifact for pinned BepInEx
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: DDOptimizer-0.2.1-GUI-Setup
+          path: ${{ runner.temp }}\DDOptimizer-Updater-Frozen-GUI
+          github-token: ${{ github.token }}
+          repository: Sir-Modak/DDOptimizer
+          run-id: 48122746191
+
+      - name: Download accepted 0.2.0 rollback source
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: DDOptimizer-0.2.0-release-candidate
+          path: ${{ runner.temp }}\DDOptimizer-Updater-020
+          github-token: ${{ github.token }}
+          repository: Sir-Modak/DDOptimizer
+          run-id: 47949165132
+
+      - name: Download original 0.2.1 predecessor runtime
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: DDOptimizer-0.2.1-status-runtime
+          path: ${{ runner.temp }}\DDOptimizer-Updater-Legacy021
+          github-token: ${{ github.token }}
+          repository: Sir-Modak/DDOptimizer
+          run-id: 48093261749
+
+      - name: Verify frozen artifacts and materialize E2E inputs
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $runtime=Join-Path $env:RUNNER_TEMP 'DDOptimizer-Updater-Frozen-Runtime'
+          $dll=Join-Path $runtime 'DDOptimizer.dll'
+          $build=Join-Path $runtime 'build.json'
+          if((Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash -cne $env:DDO_FROZEN_RUNTIME_HASH){throw 'updater-frozen-runtime-hash'}
+          $meta=Get-Content -LiteralPath $build -Raw|ConvertFrom-Json
+          if([string]$meta.Version -cne '0.2.1' -or [string]$meta.PluginSHA256 -cne $env:DDO_FROZEN_RUNTIME_HASH){throw 'updater-frozen-runtime-metadata'}
+
+          $gui=Join-Path $env:RUNNER_TEMP 'DDOptimizer-Updater-Frozen-GUI'
+          $bep=@(Get-ChildItem -LiteralPath $gui -Recurse -File -Filter 'BepInEx_win_x64_5.4.23.4.zip')
+          if($bep.Count -ne 1 -or (Get-FileHash -LiteralPath $bep[0].FullName -Algorithm SHA256).Hash -cne $env:DDO_BEP_HASH){throw 'updater-bep-input'}
+
+          $p7=Join-Path $env:RUNNER_TEMP 'DDOptimizer-Updater-020'
+          $oldZip=@(Get-ChildItem -LiteralPath $p7 -Recurse -File -Filter '*.zip'|Where-Object{(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash -ceq '9B6E94C732A198F838520F0139C7FD2533BE2757725E041F31371BEACC69585C'})
+          if($oldZip.Count -ne 1){throw 'updater-020-package'}
+          $oldPayload=Join-Path $env:RUNNER_TEMP ('DDOptimizer-Updater-020-Payload-'+[guid]::NewGuid().ToString('N'))
+          Expand-Archive -LiteralPath $oldZip[0].FullName -DestinationPath $oldPayload
+          $oldDll=Join-Path $oldPayload 'build\DDOptimizer.dll'
+          if((Get-FileHash -LiteralPath $oldDll -Algorithm SHA256).Hash -cne '00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36'){throw 'updater-020-runtime'}
+
+          $legacy=Join-Path $env:RUNNER_TEMP 'DDOptimizer-Updater-Legacy021\DDOptimizer.dll'
+          if((Get-FileHash -LiteralPath $legacy -Algorithm SHA256).Hash -cne '7ACC140845D4C52BA750E5ADFAA8A1590445780D175A4086D29CE5219A75B811'){throw 'updater-legacy021-runtime'}
+
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO_RUNTIME_DIR='+$runtime) -Encoding UTF8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO_BEP='+$bep[0].FullName) -Encoding UTF8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO_OLD_RUNTIME='+$oldDll) -Encoding UTF8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO_LEGACY_RUNTIME='+$legacy) -Encoding UTF8
+          Write-Host 'UPDATER_FROZEN_ARTIFACTS=PASS'
+
+      - name: Compile and run updater source fixtures
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          if(-not(Test-Path -LiteralPath $csc -PathType Leaf)){throw 'updater-csc'}
+          $out=Join-Path $env:RUNNER_TEMP ('DDOptimizer-Updater-Tests-'+[guid]::NewGuid().ToString('N')+'.exe')
+          $args=@(
+            '/nologo','/target:exe','/platform:x64','/optimize+','/warn:4',
+            '/reference:System.dll','/reference:System.Core.dll','/reference:System.Web.Extensions.dll',
+            '/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll',
+            ('/out:'+$out),
+            ([IO.Path]::GetFullPath('installer/UpdateSource.cs')),
+            ([IO.Path]::GetFullPath('tests/UpdateSourceTests.cs'))
+          )
+          $diag=@(& $csc @args 2>&1)
+          if($LASTEXITCODE -ne 0){$diag|ForEach-Object{Write-Host $_};throw 'updater-fixture-compile'}
+          & $out
+          if($LASTEXITCODE -ne 0){throw 'updater-fixture-failed'}
+          Write-Host 'UPDATER_SOURCE_FIXTURES=PASS'
+
+      - name: Verify explicit-only network policy in installer source
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $setup=Get-Content -LiteralPath 'installer/DDOptimizerSetup.cs' -Raw
+          $source=Get-Content -LiteralPath 'installer/UpdateSource.cs' -Raw
+          if($setup -notmatch [regex]::Escape('checkUpdates.Click += BeginUpdateCheck') -or
+             $setup -notmatch [regex]::Escape('updateWorker.RunWorkerAsync(new UpdateCheckRequest') -or
+             $setup -notmatch [regex]::Escape('new UpdateClient(new HttpsUpdateTransport()).Check') -or
+             $setup -notmatch [regex]::Escape('downloadUpdate.Click += BeginUpdateDownload')){throw 'updater-explicit-ui-contract'}
+          if($source -match 'ServerCertificateValidationCallback|ServicePointManager\.ServerCertificateValidationCallback'){throw 'updater-cert-bypass'}
+          if($source -match 'InstallerEngine|RegistryIntegration|SteamLocator|DDOptimizer-0\.2-install\.json'){throw 'updater-fetch-layer-mutation-coupling'}
+          if($setup -notmatch [regex]::Escape('bool sameRuntimeInstalled = hasInstallJournal') -or
+             $setup -notmatch [regex]::Escape('bool useExistingInstallUpdatePath = sameRuntimeInstalled || upgradeFromKnownPredecessor') -or
+             $setup -notmatch [regex]::Escape('useExistingInstallUpdatePath ? "Update-UserPreset.ps1" : "Install-UserPreset.ps1"')){throw 'manager-only-preserve-routing'}
+          if($source -notmatch [regex]::Escape('RequiresExplicitRequest') -or
+             $source -notmatch [regex]::Escape('internal const string Repository = "Sir-Modak/DDOptimizer"') -or
+             $source -notmatch [regex]::Escape('"/releases/latest"')){throw 'updater-source-contract'}
+          # Runtime networking is guarded by the earlier exact frozen-source diff and
+          # by embedding the accepted B042... runtime artifact; updater network code lives only in installer/.
+          Write-Host 'UPDATER_EXPLICIT_NETWORK_POLICY=PASS'
+
+
+      - name: Reproduce fixed TLS channel against public GitHub Release API
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $out=Join-Path $env:RUNNER_TEMP ('DDOptimizer-TlsLiveProbe-'+[guid]::NewGuid().ToString('N')+'.exe')
+          $args=@(
+            '/nologo','/target:exe','/platform:x64','/optimize+','/warn:4',
+            '/reference:System.dll','/reference:System.Core.dll','/reference:System.Web.Extensions.dll',
+            '/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll',
+            ('/out:'+$out),
+            ([IO.Path]::GetFullPath('installer/UpdateSource.cs')),
+            ([IO.Path]::GetFullPath('tests/TlsLiveProbe.cs'))
+          )
+          $diag=@(& $csc @args 2>&1)
+          if($LASTEXITCODE -ne 0){$diag|ForEach-Object{Write-Host $_};throw 'tls-live-compile'}
+          & $out
+          if($LASTEXITCODE -ne 0){throw 'tls-live-failed'}
+          Write-Host 'UPDATER_TLS12_LIVE=PASS'
+
+      - name: Compile updater-enabled installer with frozen runtime
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $out=Join-Path $env:RUNNER_TEMP ('DDOptimizer-Updater-Setup-'+[guid]::NewGuid().ToString('N'))
+          [void][IO.Directory]::CreateDirectory($out)
+          $exe=Join-Path $out 'DDOptimizer-Setup.exe'
+          $args=@(
+            '/nologo','/target:winexe','/platform:x64','/optimize+','/debug-','/warn:4',
+            ('/win32manifest:'+([IO.Path]::GetFullPath('installer/app.manifest'))),
+            '/reference:System.dll','/reference:System.Core.dll','/reference:System.Drawing.dll','/reference:System.Windows.Forms.dll',
+            '/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll','/reference:System.Web.Extensions.dll',
+            ('/out:'+$exe),
+            ('/resource:'+(Join-Path $env:DDO_RUNTIME_DIR 'DDOptimizer.dll')+',DDOptimizer.Payload.DDOptimizer.dll'),
+            ('/resource:'+(Join-Path $env:DDO_RUNTIME_DIR 'build.json')+',DDOptimizer.Payload.build.json'),
+            ('/resource:'+([IO.Path]::GetFullPath('installer/payload/Common.ps1'))+',DDOptimizer.Payload.Common.ps1'),
+            ('/resource:'+([IO.Path]::GetFullPath('installer/payload/Dependencies.psd1'))+',DDOptimizer.Payload.Dependencies.psd1'),
+            ('/resource:'+([IO.Path]::GetFullPath('scripts/LoaderFiles.json'))+',DDOptimizer.Payload.LoaderFiles.json'),
+            ('/resource:'+([IO.Path]::GetFullPath('scripts/Deployment.ps1'))+',DDOptimizer.Payload.Deployment.ps1'),
+            ('/resource:'+([IO.Path]::GetFullPath('installer/payload/UserPreset.ps1'))+',DDOptimizer.Payload.UserPreset.ps1'),
+            ('/resource:'+([IO.Path]::GetFullPath('installer/payload/Test-PresetParser.ps1'))+',DDOptimizer.Payload.TestPresetParser.ps1'),
+            ('/resource:'+([IO.Path]::GetFullPath('scripts/Install-UserPreset.ps1'))+',DDOptimizer.Payload.InstallUserPreset.ps1'),
+            ('/resource:'+([IO.Path]::GetFullPath('scripts/Update-UserPreset.ps1'))+',DDOptimizer.Payload.UpdateUserPreset.ps1'),
+            ('/resource:'+([IO.Path]::GetFullPath('scripts/Restore-UserPreset.ps1'))+',DDOptimizer.Payload.RestoreUserPreset.ps1'),
+            ('/resource:'+([IO.Path]::GetFullPath('scripts/Uninstall.ps1'))+',DDOptimizer.Payload.Uninstall.ps1'),
+            ('/resource:'+$env:DDO_BEP+',DDOptimizer.Payload.BepInEx.zip'),
+            ([IO.Path]::GetFullPath('installer/UpdateSource.cs')),
+            ([IO.Path]::GetFullPath('installer/DDOptimizerSetup.cs'))
+          )
+          $diag=@(& $csc @args 2>&1)
+          if($LASTEXITCODE -ne 0){$diag|ForEach-Object{Write-Host $_};throw 'updater-setup-compile'}
+          $env:HTTP_PROXY='http://127.0.0.1:9'
+          $env:HTTPS_PROXY='http://127.0.0.1:9'
+          $env:ALL_PROXY='http://127.0.0.1:9'
+          $p=Start-Process -FilePath $exe -ArgumentList '/selftest' -PassThru -Wait -WindowStyle Hidden
+          if($p.ExitCode -ne 0){throw ('updater-selftest-'+$p.ExitCode)}
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO_SETUP='+$exe) -Encoding UTF8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO_SETUP_DIR='+$out) -Encoding UTF8
+          Write-Host 'UPDATER_SETUP_SELFTEST=PASS'
+
+      - name: Run existing installer compatibility matrix
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          & .\tests\Windows-GuiInstallerMatrix.ps1 -SetupExe $env:DDO_SETUP -BepInExZip $env:DDO_BEP
+          if(-not $?){throw 'updater-installer-matrix'}
+          Write-Host 'UPDATER_INSTALLER_MATRIX=PASS'
+
+      - name: Run transactional installer regression E2E
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          & .\tests\Windows-StatusReleaseE2E.ps1 -SetupExe $env:DDO_SETUP -BepInExZip $env:DDO_BEP -ExpectedRuntimeHash $env:DDO_FROZEN_RUNTIME_HASH -PreviousRuntime $env:DDO_OLD_RUNTIME -Legacy021Runtime $env:DDO_LEGACY_RUNTIME
+          if(-not $?){throw 'updater-status-e2e'}
+          Write-Host 'UPDATER_TRANSACTIONAL_REGRESSION=PASS'
+
+      - name: Package manager-safe 0.2.3 candidate
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $dir=Join-Path $env:RUNNER_TEMP ('DDOptimizer-0.2.3-Manager-Candidate-'+[guid]::NewGuid().ToString('N'))
+          [void][IO.Directory]::CreateDirectory($dir)
+          Copy-Item -LiteralPath $env:DDO_SETUP -Destination (Join-Path $dir 'DDOptimizer-Setup.exe')
+          Copy-Item -LiteralPath $env:DDO_BEP -Destination (Join-Path $dir 'BepInEx_win_x64_5.4.23.4.zip')
+          Copy-Item -LiteralPath 'installer/README.txt' -Destination (Join-Path $dir 'README.txt')
+          $exeHash=(Get-FileHash -LiteralPath (Join-Path $dir 'DDOptimizer-Setup.exe') -Algorithm SHA256).Hash
+          @(
+            ('DDOptimizer-Setup.exe SHA256 '+$exeHash),
+            ('Embedded DDOptimizer.dll SHA256 '+$env:DDO_FROZEN_RUNTIME_HASH),
+            ('BepInEx_win_x64_5.4.23.4.zip SHA256 '+$env:DDO_BEP_HASH),
+            ('Source revision '+$env:GITHUB_SHA)
+          )|Set-Content -LiteralPath (Join-Path $dir 'SHA256.txt') -Encoding ASCII
+          $zip=Join-Path $dir 'DDOptimizer-0.2.3-GUI-Setup.zip'
+          Compress-Archive -LiteralPath (Join-Path $dir 'DDOptimizer-Setup.exe'),(Join-Path $dir 'BepInEx_win_x64_5.4.23.4.zip'),(Join-Path $dir 'README.txt'),(Join-Path $dir 'SHA256.txt') -DestinationPath $zip -CompressionLevel Optimal
+          $zipHash=(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+          @{
+            version='0.2.3'
+            packageUrl='https://example.invalid/DDOptimizer-0.2.3-GUI-Setup.zip'
+            packageSHA256=$zipHash
+            minimumInstallerVersion='0.2.1'
+            recommendedInstallerVersion='0.2.3'
+            releaseNotes='https://example.invalid/DDOptimizer-0.2.3'
+          }|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $dir 'ddoptimizer-update.example.json') -Encoding UTF8
+          Write-Host ('UPDATER_SETUP_SHA256='+$exeHash)
+          Write-Host ('UPDATER_PACKAGE_SHA256='+$zipHash)
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO_CANDIDATE_DIR='+$dir) -Encoding UTF8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO_CANDIDATE_EXE_SHA='+$exeHash) -Encoding UTF8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO_CANDIDATE_ZIP_SHA='+$zipHash) -Encoding UTF8
+
+      - name: Write machine-readable updater receipt
+        shell: powershell
+        run: |
+          $receipt=[ordered]@{
+            schema=1
+            sourceRevision=$env:GITHUB_SHA
+            runtimeSHA256=$env:DDO_FROZEN_RUNTIME_HASH
+            setupSHA256=$env:DDO_CANDIDATE_EXE_SHA
+            packageSHA256=$env:DDO_CANDIDATE_ZIP_SHA
+            frozenRuntime=$true
+            sourceFixtures='PASS'
+            explicitNetworkPolicy='PASS'
+            tls12Live='PASS'
+            setupSelfTest='PASS'
+            installerMatrix='PASS'
+            transactionalRegression='PASS'
+            managerConfigPreservation='PASS'
+            liveDD='NOT TESTED / NOT REQUIRED: runtime byte-identical'
+          }
+          $receipt|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $env:DDO_CANDIDATE_DIR 'updater-evidence.json') -Encoding UTF8
+
+      - name: Upload updater candidate and receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: DDOptimizer-0.2.3-Manager-Hotfix-Candidate
+          path: ${{ env.DDO_CANDIDATE_DIR }}
+          if-no-files-found: error
+          retention-days: 30
