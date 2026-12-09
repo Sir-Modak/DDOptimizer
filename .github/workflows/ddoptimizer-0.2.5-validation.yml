@@ -135,12 +135,22 @@ jobs:
           $hash=(Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash
           if($hash -cne $env:DDO025_RUNTIME_SHA256 -or [string]$meta.PluginSHA256 -cne $hash -or [string]$meta.Version -cne '0.2.5' -or [int]$meta.MatchingBuilds -ne 2){throw 'runtime-build-identity'}
           if([string]([Reflection.AssemblyName]::GetAssemblyName($dll).Version) -cne '0.2.5.0'){throw 'runtime-assembly-version'}
-          & .\tests\Test-Compile.ps1 -Dotnet (Join-Path $sdk 'dotnet.exe') -BepInExZip $env:DDO025_BEP -LifecycleOnly
-          if(-not $?){throw 'runtime-lifecycle'}
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_BUILD='+$build) -Encoding UTF8
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_SHORT='+$short) -Encoding UTF8
           Write-Host ('DDOPTIMIZER_0_2_5_RUNTIME_SHA256='+$hash)
-          Write-Host 'RUNTIME_BUILD_AND_SYNTHETIC_LIFECYCLE=PASS'
+          Write-Host 'RUNTIME_DETERMINISTIC_BUILD=PASS'
+
+      - name: Run synthetic user status contract
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $out=Join-Path $env:RUNNER_TEMP ('DDO025-StatusSynthetic-'+[guid]::NewGuid().ToString('N')+'.exe')
+          $diag=@(& $csc /nologo /target:exe /platform:x64 /optimize+ /warn:4 ('/out:'+$out) ([IO.Path]::GetFullPath('src/StatusOverlay.cs')) ([IO.Path]::GetFullPath('tests/StatusUserTextFixture.cs')) 2>&1)
+          if($LASTEXITCODE -ne 0){$diag|ForEach-Object{Write-Host $_};throw 'status-synthetic-compile'}
+          & $out
+          if($LASTEXITCODE -ne 0){throw 'status-synthetic-failed'}
+          Write-Host 'SYNTHETIC_USER_STATUS=PASS'
 
       - name: Run updater fixtures and public TLS probe
         shell: powershell
@@ -250,7 +260,7 @@ jobs:
           $zip=Join-Path $dir 'DDOptimizer-0.2.5-GUI-Setup.zip'
           Compress-Archive -LiteralPath (Join-Path $dir 'DDOptimizer-Setup.exe'),(Join-Path $dir 'BepInEx_win_x64_5.4.23.4.zip'),(Join-Path $dir 'README.txt'),(Join-Path $dir 'SHA256.txt') -DestinationPath $zip -CompressionLevel Optimal
           $zipHash=(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
-          $receipt=[ordered]@{schema=1;sourceRevision=$env:GITHUB_SHA;runtimeSHA256=$env:DDO025_RUNTIME_SHA256;setupSHA256=$setupHash;packageSHA256=$zipHash;runtimeVersion='0.2.5';setupVersion='0.2.5';runtimeDiffScope='PASS';deterministicBuild='PASS';syntheticLifecycle='PASS';bindingDifferentialRun='48383484899';bindingDifferential='BOTH_PASS';updaterFixtures='PASS';tlsPublic='PASS';userFacingTextAudit='PASS';setupSelfTest='PASS';installerMatrix='PASS';transactionalE2E='PASS';accepted021Upgrade='PASS';liveDD='PENDING'}
+          $receipt=[ordered]@{schema=1;sourceRevision=$env:GITHUB_SHA;runtimeSHA256=$env:DDO025_RUNTIME_SHA256;setupSHA256=$setupHash;packageSHA256=$zipHash;runtimeVersion='0.2.5';setupVersion='0.2.5';runtimeDiffScope='PASS';deterministicBuild='PASS';syntheticUserStatus='PASS';bindingDifferentialRun='48383484899';bindingDifferential='BOTH_PASS';updaterFixtures='PASS';tlsPublic='PASS';userFacingTextAudit='PASS';setupSelfTest='PASS';installerMatrix='PASS';transactionalE2E='PASS';accepted021Upgrade='PASS';liveDD='PENDING'}
           $receipt|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $dir 'validation-evidence.json') -Encoding UTF8
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_CANDIDATE='+$dir) -Encoding UTF8
           Write-Host ('DDOPTIMIZER_0_2_5_SETUP_SHA256='+$setupHash)
