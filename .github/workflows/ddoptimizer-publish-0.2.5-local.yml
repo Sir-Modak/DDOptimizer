@@ -65,7 +65,8 @@ jobs:
             recommendedInstallerVersion='0.2.5'
             releaseNotes='https://github.com/Sir-Modak/DDOptimizer/releases/tag/v0.2.5'
           }
-          $manifest|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $dir 'ddoptimizer-update.json') -Encoding UTF8
+          $manifestJson=$manifest|ConvertTo-Json
+          [IO.File]::WriteAllText((Join-Path $dir 'ddoptimizer-update.json'),$manifestJson,[Text.UTF8Encoding]::new($false))
           @(
             ('DDOptimizer-0.2.5-GUI-Setup.zip SHA256 '+$env:PACKAGE_SHA256),
             ('DDOptimizer-Setup.exe SHA256 '+$env:SETUP_SHA256),
@@ -99,23 +100,16 @@ jobs:
           '@ | Set-Content -LiteralPath (Join-Path $dir 'release-notes.md') -Encoding UTF8
           Write-Host 'RELEASE_METADATA=PASS'
 
-      - name: Publish v0.2.5
+      - name: Repair v0.2.5 manifest asset
         shell: powershell
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference='Stop'
           $dir=$env:DDO025_RELEASE_DIR
-          gh release create v0.2.5 `
-            (Join-Path $dir 'DDOptimizer-0.2.5-GUI-Setup.zip') `
-            (Join-Path $dir 'ddoptimizer-update.json') `
-            ((Join-Path $dir 'RELEASE-SHA256.txt')+'#SHA256.txt') `
-            --repo Sir-Modak/DDOptimizer `
-            --target $env:TARGET_SHA `
-            --title 'DDOptimizer 0.2.5' `
-            --notes-file (Join-Path $dir 'release-notes.md')
-          if($LASTEXITCODE -ne 0){throw 'release-create-failed'}
-          Write-Host 'RELEASE_V025_CREATED=PASS'
+          gh release upload v0.2.5 (Join-Path $dir 'ddoptimizer-update.json') --repo Sir-Modak/DDOptimizer --clobber
+          if($LASTEXITCODE -ne 0){throw 'manifest-clobber-failed'}
+          Write-Host 'RELEASE_V025_MANIFEST_REPAIRED=PASS'
 
       - name: Verify public updater path with real Manager transport and no GitHub token
         shell: powershell
