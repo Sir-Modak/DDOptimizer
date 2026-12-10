@@ -2,8 +2,10 @@
 
 Дата: 09.12.2026  
 Ветка: `fix/ddoptimizer-0.2.5-user-facing-status`  
-Статус: VALIDATED PASS — RELEASE PENDING  
+Статус: COMPLETED — CURATOR PASS / RELEASED  
 Issue: #8
+
+> Финальная приёмка: `docs/CURATOR_AUDIT_0_2_5_USER_STATUS_RU.md`. Local validation `48400525039` — PASS; publication/final public Manager validation `48437365545` — PASS; Release `v0.2.5` опубликован; старый публичный `v0.2.4` удалён. Новых действий по этому ТЗ без отдельного поручения не выполнять.
 
 ## Дефекты
 
@@ -101,4 +103,4 @@ Runtime действительно пересобирается, поэтому:
 - PASS: rollback после live к public 0.2.4 runtime и исходной конфигурации.
 - GitHub Actions artifacts не использовались; сборка/проверки выполнялись на локальном Windows runner.
 
-Релиз `v0.2.5` ещё не опубликован. Публикация и удаление `v0.2.4` остаются отдельным решением владельца.
+Release `v0.2.5` опубликован и является единственным публичным пользовательским Release.
