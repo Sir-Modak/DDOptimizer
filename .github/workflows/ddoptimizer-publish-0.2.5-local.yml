@@ -106,8 +106,6 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $dir=$env:DDO025_RELEASE_DIR
-          gh release view v0.2.5 --repo Sir-Modak/DDOptimizer *> $null
-          if($LASTEXITCODE -eq 0){throw 'v0.2.5-release-already-exists'}
           gh release create v0.2.5 `
             (Join-Path $dir 'DDOptimizer-0.2.5-GUI-Setup.zip') `
             (Join-Path $dir 'ddoptimizer-update.json') `
@@ -183,11 +181,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference='Stop'
-          gh release view v0.2.4 --repo Sir-Modak/DDOptimizer *> $null
-          if($LASTEXITCODE -eq 0){
-            gh release delete v0.2.4 --repo Sir-Modak/DDOptimizer --yes
-            if($LASTEXITCODE -ne 0){throw 'v0.2.4-release-delete-failed'}
-          }
+          gh release delete v0.2.4 --repo Sir-Modak/DDOptimizer --yes
+          if($LASTEXITCODE -ne 0){throw 'v0.2.4-release-delete-failed'}
           $latest=gh api repos/Sir-Modak/DDOptimizer/releases/latest --jq '.tag_name'
           if($latest -cne 'v0.2.5'){throw ('latest-not-v0.2.5:'+ $latest)}
           $all=@(gh api repos/Sir-Modak/DDOptimizer/releases --jq '.[].tag_name')
