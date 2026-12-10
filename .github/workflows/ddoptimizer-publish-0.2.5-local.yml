@@ -1,0 +1,195 @@
+name: Publish DDOptimizer 0.2.5 from validated local candidate
+
+on:
+  push:
+    branches:
+      - 'fix/ddoptimizer-0.2.5-user-facing-status'
+    paths:
+      - '.ddoptimizer-publish-0.2.5-trigger'
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: [self-hosted, Windows, X64, ddoptimizer]
+    timeout-minutes: 10
+    env:
+      TARGET_SHA: 911c3175299cb5e7e6c36a37a3487520b9d4172d
+      RUNTIME_SHA256: 015B7D1BA8EFBFEF73D90D02BD6A0262DC64DB8829AAEAF53D58CE1F30BFDB22
+      SETUP_SHA256: 7F7E992FE5ACF2F5F591138BC969BBAD6C1688B6251AC470CE5CD2CD2C483918
+      PACKAGE_SHA256: 1BEC0B5E9EE0E7D96F4131320C35943E296E4F3482CF81B9AD76E3818355E922
+      BEPINEX_SHA256: F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7
+
+    steps:
+      - name: Checkout branch state for updater probe source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Verify frozen validated local candidate
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $dir=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'SirModak\DDOptimizer\release-candidates\0.2.5\911c3175299c'
+          $zip=Join-Path $dir 'DDOptimizer-0.2.5-GUI-Setup.zip'
+          $setup=Join-Path $dir 'DDOptimizer-Setup.exe'
+          $bep=Join-Path $dir 'BepInEx_win_x64_5.4.23.4.zip'
+          $receipt=Join-Path $dir 'validation-evidence.json'
+          foreach($p in @($zip,$setup,$bep,$receipt)){if(-not(Test-Path -LiteralPath $p -PathType Leaf)){throw ('candidate-missing:'+ $p)}}
+          if((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -cne $env:PACKAGE_SHA256){throw 'package-hash'}
+          if((Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash -cne $env:SETUP_SHA256){throw 'setup-hash'}
+          if((Get-FileHash -LiteralPath $bep -Algorithm SHA256).Hash -cne $env:BEPINEX_SHA256){throw 'bepinex-hash'}
+          $e=Get-Content -LiteralPath $receipt -Raw|ConvertFrom-Json
+          if([string]$e.sourceRevision -cne $env:TARGET_SHA){throw 'receipt-source'}
+          if([string]$e.runtimeSHA256 -cne $env:RUNTIME_SHA256){throw 'receipt-runtime'}
+          if([string]$e.setupSHA256 -cne $env:SETUP_SHA256){throw 'receipt-setup'}
+          if([string]$e.packageSHA256 -cne $env:PACKAGE_SHA256){throw 'receipt-package'}
+          if([string]$e.liveDD -cne 'PASS'){throw 'receipt-live'}
+          if([string]$e.rollback -cne 'PASS'){throw 'receipt-rollback'}
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DDO025_RELEASE_DIR='+$dir) -Encoding UTF8
+          Write-Host 'VALIDATED_LOCAL_CANDIDATE=PASS'
+
+      - name: Prepare release metadata
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $dir=$env:DDO025_RELEASE_DIR
+          $manifest=[ordered]@{
+            version='0.2.5'
+            packageUrl='https://github.com/Sir-Modak/DDOptimizer/releases/download/v0.2.5/DDOptimizer-0.2.5-GUI-Setup.zip'
+            packageSHA256=$env:PACKAGE_SHA256
+            minimumInstallerVersion='0.2.1'
+            recommendedInstallerVersion='0.2.5'
+            releaseNotes='https://github.com/Sir-Modak/DDOptimizer/releases/tag/v0.2.5'
+          }
+          $manifest|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $dir 'ddoptimizer-update.json') -Encoding UTF8
+          @(
+            ('DDOptimizer-0.2.5-GUI-Setup.zip SHA256 '+$env:PACKAGE_SHA256),
+            ('DDOptimizer-Setup.exe SHA256 '+$env:SETUP_SHA256),
+            ('Embedded DDOptimizer.dll SHA256 '+$env:RUNTIME_SHA256),
+            ('BepInEx_win_x64_5.4.23.4.zip SHA256 '+$env:BEPINEX_SHA256),
+            ('Source revision '+$env:TARGET_SHA)
+          )|Set-Content -LiteralPath (Join-Path $dir 'RELEASE-SHA256.txt') -Encoding ASCII
+          @'
+          ## DDOptimizer 0.2.5
+
+          User-facing status and version cleanup release.
+
+          ### Changed
+          - Unified Setup/Manager/runtime user-facing version as 0.2.5.
+          - Successful main-menu status is now a single clear line: DDOptimizer 0.2.5 — РАБОТАЕТ (5/5).
+          - Removed internal baseline/build/hash/monitoring terminology from normal user-facing UI.
+          - Preserved specific error explanations only when an actual compatibility or integrity problem occurs.
+          - Correctly handles the BepInEx-generated runtime-version header in the config without treating it as a user edit.
+
+          ### Validation
+          - deterministic runtime build: PASS
+          - updater/TLS: PASS
+          - installer matrix: 15/15 PASS
+          - clean install/update/uninstall/rollback: PASS
+          - upgrade from public 0.2.4 runtime: PASS
+          - live Dynamic Dungeons Editor: 5/5 optimizations PASS
+          - exact main-menu badge / hidden editor+player badge / return-to-menu: PASS
+          - rollback after live validation: PASS
+
+          The Setup executable is not commercially code-signed, so Windows SmartScreen may show its standard warning for a new unsigned application.
+          '@ | Set-Content -LiteralPath (Join-Path $dir 'release-notes.md') -Encoding UTF8
+          Write-Host 'RELEASE_METADATA=PASS'
+
+      - name: Publish v0.2.5
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $dir=$env:DDO025_RELEASE_DIR
+          gh release view v0.2.5 --repo Sir-Modak/DDOptimizer *> $null
+          if($LASTEXITCODE -eq 0){throw 'v0.2.5-release-already-exists'}
+          gh release create v0.2.5 `
+            (Join-Path $dir 'DDOptimizer-0.2.5-GUI-Setup.zip') `
+            (Join-Path $dir 'ddoptimizer-update.json') `
+            ((Join-Path $dir 'RELEASE-SHA256.txt')+'#SHA256.txt') `
+            --repo Sir-Modak/DDOptimizer `
+            --target $env:TARGET_SHA `
+            --title 'DDOptimizer 0.2.5' `
+            --notes-file (Join-Path $dir 'release-notes.md')
+          if($LASTEXITCODE -ne 0){throw 'release-create-failed'}
+          Write-Host 'RELEASE_V025_CREATED=PASS'
+
+      - name: Verify public updater path with real Manager transport and no GitHub token
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
+          Remove-Item Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
+          $probe=Join-Path $env:RUNNER_TEMP 'DDOptimizer-Public025Probe.cs'
+          @'
+          using System;
+          using System.Diagnostics;
+          using System.IO;
+          namespace DDOptimizerSetup
+          {
+              internal static class Public025Probe
+              {
+                  private static int Main()
+                  {
+                      PreparedUpdate prepared = null;
+                      try
+                      {
+                          UpdateClient client = new UpdateClient(new HttpsUpdateTransport());
+                          UpdateCheckResult check = client.Check(new GitHubReleaseUpdateSource(false), "0.2.4", "0.2.5");
+                          if (check.Status != UpdateCheckStatus.Available || check.Manifest == null || check.Manifest.Version != "0.2.5")
+                              throw new InvalidOperationException("Expected public 0.2.5 update.");
+                          prepared = client.DownloadAndPrepare(check);
+                          if (prepared == null || !File.Exists(prepared.PackagePath) || !File.Exists(prepared.SetupPath))
+                              throw new InvalidOperationException("Prepared update incomplete.");
+                          FileVersionInfo info = FileVersionInfo.GetVersionInfo(prepared.SetupPath);
+                          if (!String.Equals(info.FileVersion, "0.2.5.0", StringComparison.Ordinal))
+                              throw new InvalidOperationException("Setup version mismatch: " + info.FileVersion);
+                          Console.WriteLine("PUBLIC_0_2_5_MANAGER_FLOW=PASS");
+                          return 0;
+                      }
+                      catch (Exception ex)
+                      {
+                          Console.Error.WriteLine(ex.ToString());
+                          return 1;
+                      }
+                      finally
+                      {
+                          if (prepared != null && !String.IsNullOrEmpty(prepared.TempDirectory))
+                          {
+                              try { Directory.Delete(prepared.TempDirectory, true); } catch { }
+                          }
+                      }
+                  }
+              }
+          }
+          '@ | Set-Content -LiteralPath $probe -Encoding UTF8
+          $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $exe=Join-Path $env:RUNNER_TEMP 'DDOptimizer-Public025Probe.exe'
+          $args=@('/nologo','/target:exe','/platform:x64','/optimize+','/warn:4','/reference:System.dll','/reference:System.Core.dll','/reference:System.Web.Extensions.dll','/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll',('/out:'+$exe),([IO.Path]::GetFullPath('installer/UpdateSource.cs')),$probe)
+          $diag=@(& $csc @args 2>&1)
+          if($LASTEXITCODE -ne 0){$diag|ForEach-Object{Write-Host $_};throw 'public-probe-compile'}
+          & $exe
+          if($LASTEXITCODE -ne 0){throw 'public-manager-flow'}
+          Write-Host 'PUBLIC_V025_CHANNEL=PASS'
+
+      - name: Remove superseded public v0.2.4 release
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          gh release view v0.2.4 --repo Sir-Modak/DDOptimizer *> $null
+          if($LASTEXITCODE -eq 0){
+            gh release delete v0.2.4 --repo Sir-Modak/DDOptimizer --yes
+            if($LASTEXITCODE -ne 0){throw 'v0.2.4-release-delete-failed'}
+          }
+          $latest=gh api repos/Sir-Modak/DDOptimizer/releases/latest --jq '.tag_name'
+          if($latest -cne 'v0.2.5'){throw ('latest-not-v0.2.5:'+ $latest)}
+          $all=@(gh api repos/Sir-Modak/DDOptimizer/releases --jq '.[].tag_name')
+          if(@($all|Where-Object{$_ -ne 'v0.2.5'}).Count){throw 'unexpected-public-release-remains'}
+          Write-Host 'PUBLIC_RELEASE_CLEANUP=PASS'
