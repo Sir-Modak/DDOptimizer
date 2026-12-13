@@ -1,0 +1,77 @@
+name: TEX-V1 bounded static texture experiment
+on:
+  push:
+    branches: [experiment/static-texture-memory]
+permissions:
+  contents: read
+concurrency:
+  group: ddoptimizer-validation-catalog-virtualization-prototype
+  cancel-in-progress: false
+jobs:
+  prepare:
+    if: github.repository == 'Sir-Modak/DDOptimizer' && github.event_name == 'push' && github.ref == 'refs/heads/experiment/static-texture-memory' && contains(github.event.head_commit.message, '[tex-v1]') && github.run_attempt == 1
+    runs-on: [self-hosted, Windows, X64, ddoptimizer]
+    timeout-minutes: 12
+    steps:
+      - name: Confirm dedicated runner
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:GITHUB_REPOSITORY -cne 'Sir-Modak/DDOptimizer' -or $env:GITHUB_REF -cne 'refs/heads/experiment/static-texture-memory' -or $env:GITHUB_SHA -cnotmatch '^[a-f0-9]{40}$' -or $env:GITHUB_RUN_ATTEMPT -ne '1' -or $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64' -or -not [Environment]::UserInteractive){throw 'tex-runner-guard'}
+          $p=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+          if($p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'tex-elevated'}
+          $folder='ddtex-'+[guid]::NewGuid().ToString('N')
+          if(Test-Path -LiteralPath (Join-Path $env:GITHUB_WORKSPACE $folder)){throw 'tex-checkout-conflict'}
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_TEX_CHECKOUT='+$folder) -Encoding UTF8
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          path: ${{ env.DD_TEX_CHECKOUT }}
+          persist-credentials: false
+          set-safe-directory: false
+          clean: false
+          fetch-depth: 1
+      - name: TEX offline preparation or separately authorized live smoke
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $checkout=Join-Path $env:GITHUB_WORKSPACE $env:DD_TEX_CHECKOUT
+          $head=git -C $checkout rev-parse HEAD 2>$null
+          if($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA){throw 'tex-sha'}
+          $changes=@(git -C $checkout status --porcelain --untracked-files=all --ignored 2>$null)
+          if($LASTEXITCODE -ne 0 -or $changes.Count){throw 'tex-dirty-checkout'}
+          $message=git -C $checkout log -1 --format=%B
+          if(($message -join ' ') -match '\[tex-live-authorized\]'){
+            if(($message -join ' ') -cnotmatch '\[tex-prepared:(\d{1,20}):([A-F0-9]{64})\]'){throw 'tex-live-prepared-pin'}
+            $preparedRun=$Matches[1];$preparedHash=$Matches[2]
+            if($env:COMPUTERNAME -ine 'DESKTOP-CR6BKMP'){throw 'tex-authorized-host-mismatch'}
+            $env:DD_TEX_LIVE_AUTH='1'
+            & (Join-Path $checkout 'tests/Windows-TexV1Live.ps1') -PreparedRun $preparedRun -ProbeSHA256 $preparedHash -Live
+          } elseif(($message -join ' ') -match '\[tex-prepare-live\]'){
+            $scripts=@('tests/Windows-TexV1Live.ps1','tests/Windows-TexV1Preflight.ps1','tests/Windows-TexV1Probe.ps1')
+            foreach($relative in $scripts){
+              $tokens=$null;$errors=$null
+              [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $checkout $relative),[ref]$tokens,[ref]$errors)
+              if($errors.Count){
+                foreach($e in $errors){Write-Output ('TEX_SYNTAX '+$relative+' '+$e.ErrorId+' line='+$e.Extent.StartLineNumber)}
+                throw 'tex-script-syntax'
+              }
+            }
+            & (Join-Path $checkout 'tests/Windows-TexV1Probe.ps1') -RetainForLive
+            & (Join-Path $checkout 'tests/Windows-TexV1Live.ps1') -PreparedRun $env:GITHUB_RUN_ID -CheckOnly
+          } elseif(($message -join ' ') -match '\[tex-compile\]'){
+            & (Join-Path $checkout 'tests/Windows-TexV1Probe.ps1')
+          } else {
+            & (Join-Path $checkout 'tests/Windows-TexV1Preflight.ps1') -GateOnly
+          }
+      - name: Remove only this checkout
+        if: always()
+        shell: powershell
+        run: |
+          if($env:DD_TEX_CHECKOUT -cmatch '^ddtex-[a-f0-9]{32}$'){
+            $checkout=Join-Path $env:GITHUB_WORKSPACE $env:DD_TEX_CHECKOUT
+            if(Test-Path -LiteralPath $checkout -PathType Container){
+              $item=Get-Item -LiteralPath $checkout -Force
+              if(-not($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){Remove-Item -LiteralPath $checkout -Recurse -Force}
+            }
+          }

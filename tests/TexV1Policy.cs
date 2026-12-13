@@ -1,0 +1,62 @@
+using System;
+using System.IO;
+using System.Collections.Generic;
+
+// Shared, deterministic eligibility/identity rules. Does not load Unity or any user file.
+internal static class TexV1Policy
+{
+    internal static bool Eligible(bool armed, bool trusted, bool ordinary, bool rgb24, bool readable,
+        bool packed, bool streaming, bool fullRect, int width, int height, int mipCount, string path)
+    {
+        if (!armed || !trusted || !ordinary || !rgb24 || !readable || packed || streaming ||
+            !fullRect || width <= 0 || height <= 0 || Math.Max(width,height)<1024 || mipCount<1 ||
+            String.IsNullOrEmpty(path)) return false;
+        string ext=Path.GetExtension(path);
+        return String.Equals(ext,".jpg",StringComparison.OrdinalIgnoreCase) ||
+            String.Equals(ext,".jpeg",StringComparison.OrdinalIgnoreCase) ||
+            String.Equals(ext,".png",StringComparison.OrdinalIgnoreCase);
+    }
+    internal static long Payload(int width,int height,int mipCount)
+    {
+        if(width<1||height<1||mipCount<1||mipCount>32)throw new ArgumentOutOfRangeException();
+        long bytes=0;
+        checked {
+            for(int i=0;i<mipCount;i++){
+                bytes+=(long)width*height*3;
+                if(width==1 && height==1 && i+1<mipCount)throw new ArgumentOutOfRangeException();
+                width=Math.Max(1,width/2);height=Math.Max(1,height/2);
+            }
+        }
+        return bytes;
+    }
+    internal static bool Same(object expected,object actual) {return expected!=null && Object.ReferenceEquals(expected,actual);}
+    internal static bool Take(HashSet<int> seen,int id){return id!=0 && seen.Add(id);}
+}
+internal static class TexV1PolicyFixture
+{
+    private static int n;
+    private static void Check(bool v){if(!v)throw new Exception("fixture-"+n);n++;}
+    public static int Main()
+    {
+        Check(TexV1Policy.Eligible(true,true,true,true,true,false,false,true,7680,4320,1,"a.JPG"));
+        Check(TexV1Policy.Eligible(true,true,true,true,true,false,false,true,1024,1,1,"a.jpeg"));
+        Check(!TexV1Policy.Eligible(false,true,true,true,true,false,false,true,1024,1024,1,"a.png"));
+        Check(!TexV1Policy.Eligible(true,false,true,true,true,false,false,true,1024,1024,1,"a.png"));
+        Check(!TexV1Policy.Eligible(true,true,false,true,true,false,false,true,1024,1024,1,"a.png"));
+        Check(!TexV1Policy.Eligible(true,true,true,false,true,false,false,true,1024,1024,1,"a.png"));
+        Check(!TexV1Policy.Eligible(true,true,true,true,false,false,false,true,1024,1024,1,"a.png"));
+        Check(!TexV1Policy.Eligible(true,true,true,true,true,true,false,true,1024,1024,1,"a.png"));
+        Check(!TexV1Policy.Eligible(true,true,true,true,true,false,true,true,1024,1024,1,"a.png"));
+        Check(!TexV1Policy.Eligible(true,true,true,true,true,false,false,false,1024,1024,1,"a.png"));
+        Check(!TexV1Policy.Eligible(true,true,true,true,true,false,false,true,1023,1023,1,"a.png"));
+        Check(!TexV1Policy.Eligible(true,true,true,true,true,false,false,true,1024,1024,1,"a.webp"));
+        Check(!TexV1Policy.Eligible(true,true,true,true,true,false,false,true,1024,1024,0,"a.png"));
+        Check(TexV1Policy.Payload(7680,4320,1)==99532800);
+        Check(TexV1Policy.Payload(4,2,3)==33);
+        bool invalid=false;try{TexV1Policy.Payload(1,1,2);}catch(ArgumentOutOfRangeException){invalid=true;}Check(invalid);
+        object a=new object(),b=new object();Check(TexV1Policy.Same(a,a));Check(!TexV1Policy.Same(a,b));Check(!TexV1Policy.Same(null,null));
+        var seen=new HashSet<int>();Check(TexV1Policy.Take(seen,1));Check(!TexV1Policy.Take(seen,1));Check(!TexV1Policy.Take(seen,0));
+        Console.WriteLine("TEX_POLICY_PASS "+n);
+        return 0;
+    }
+}
