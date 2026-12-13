@@ -36,7 +36,25 @@ try{
   $r.Depots+=@([ordered]@{Depot=$depot;Manifest=$manifest;Cached=($null -ne $found);Bytes=if($found){(Get-Item -LiteralPath $found).Length}else{0}})
   if($found){$files+=@($found)}
  }
- $r.Status='metadata-observed'
+ if($files.Count -eq 0){throw 'tex-stock-no-manifest'}
+ $work=New-DDWorkDirectory
+ $csc=Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+ $exe=Join-Path $work 'TexV1Stock.exe'
+ $diag=@(& $csc /nologo /target:exe /optimize+ /r:System.Drawing.dll ('/out:'+$exe) (Join-Path $PSScriptRoot 'TexV1Stock.cs') 2>&1)
+ if($LASTEXITCODE -ne 0){$r.CompileCodes=@([regex]::Matches(($diag -join ' '),'\bCS\d{4}\b')|ForEach-Object Value);throw 'tex-stock-compile'}
+ $out=Join-Path $work 'stock.tsv'
+ $result=@(& $exe $i.Root $out @files)
+ if($LASTEXITCODE -ne 0 -or ($result -join ' ') -cnotmatch '^TEX_STOCK_RESULT (\d+) (\d+) (\d+) (\d+)$'){$r.ParserResult=$result;throw 'tex-stock-parse'}
+ $r.NameMatched=[int]$Matches[1];$r.ContentVerified=[int]$Matches[2];$r.StockCandidates=[int]$Matches[3];$r.AllowlistCount=[int]$Matches[4]
+ $dest=Join-Path ([IO.Path]::GetTempPath()) ('ddoptimizer-tex-stock-'+$env:GITHUB_RUN_ID)
+ Assert-DDDirectoryTree (Split-Path -Parent $dest)
+ if(Test-Path -LiteralPath $dest){throw 'tex-stock-conflict'}
+ [void][IO.Directory]::CreateDirectory($dest)
+ [IO.File]::Copy($out,(Join-Path $dest 'stock.tsv'),$false)
+ $r.AllowlistSHA256=Get-DDHash (Join-Path $dest 'stock.tsv')
+ $r.StockRun=$env:GITHUB_RUN_ID
+ $r.Aggregates=@(foreach($line in [IO.File]::ReadAllLines($out)){ $a=$line.Split([char]9);[ordered]@{Id=$a[0];Role=$a[1];Width=[int]$a[4];Height=[int]$a[5];Bytes=[long]$a[9];Depot=($a[11].Split(' ')[0])}})
+ $r.Status='stock-prepared'
 }catch{$r.Reason=if($_.Exception.Message -cmatch '^tex-[a-z0-9-]+$'){$_.Exception.Message}else{$_.Exception.GetType().Name}}
-finally{Write-Output ('TEX_STOCK '+($r|ConvertTo-Json -Depth 6 -Compress))}
-if($r.Status -cne 'metadata-observed'){throw 'tex-stock-incomplete'}
+finally{if($work){Remove-Item -LiteralPath $work -Recurse -Force};Write-Output ('TEX_STOCK '+($r|ConvertTo-Json -Depth 6 -Compress))}
+if($r.Status -cne 'stock-prepared'){throw 'tex-stock-incomplete'}
