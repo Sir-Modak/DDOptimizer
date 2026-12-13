@@ -6,7 +6,7 @@ $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '../tools/benchmark/LaunchEvidence.ps1')
 . (Join-Path $PSScriptRoot '../installer/payload/UserPreset.ps1')
 $r=[ordered]@{Schema=1;Status='blocked';Stage='guards';Revision=$env:GITHUB_SHA;PreparedRun=$PreparedRun;Requested=$false;ProbeInstalled=$false;ProbeRemoved=$false;OwnedProcess=$false;Exited=$false;RuntimeChanged=$false;ProfileRollback='not-claimed';GpuCounters='unavailable';NativeLayoutTotal='unavailable';RowDestructionCounter='unavailable';Signals=[ordered]@{};Issues=@()}
-$arm=$null;$token=$null;$root=$null;$adapter=$null;$observation=$null;$launch=$null;$ownedPid=0;$cfgBefore=$null;$installed=$false;$safe=$false
+$arm=$null;$armCreated=$false;$token=$null;$root=$null;$adapter=$null;$observation=$null;$launch=$null;$ownedPid=0;$cfgBefore=$null;$installed=$false;$safe=$false
 $accepted='015B7D1BA8EFBFEF73D90D02BD6A0262DC64DB8829AAEAF53D58CE1F30BFDB22'
 $referenceHash='50EDB829929720E67F6016151EBFCDC47F995BC6B7BE0F94645C75161369B702'
 $workloadHash='F0B0A8313DFD01DC29616C842C62F9175E4BC91470334CC28DA6A878A30DEE63'
@@ -66,7 +66,7 @@ try{
     if($env:GITHUB_REPOSITORY -cne 'Sir-Modak/DDOptimizer' -or $env:GITHUB_REF -cne 'refs/heads/catalog/virtualization-prototype' -or $env:GITHUB_RUN_ATTEMPT -ne '1' -or -not [Environment]::UserInteractive){throw 'cat-live-authorization'}
     $principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
     if($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'cat-elevated'}
-    if($Live -eq $CheckOnly -or ($Live -and ($env:DD_CAT_LIVE_AUTH -cne '1' -or $ProbeSHA256 -cnotmatch '^[A-F0-9]{64}$'))){throw 'cat-live-mode'}
+    if(([bool]$Live -eq [bool]$CheckOnly) -or ($Live -and ($env:DD_CAT_LIVE_AUTH -cne '1' -or $ProbeSHA256 -cnotmatch '^[A-F0-9]{64}$'))){throw 'cat-live-mode'}
     if($PreparedRun -cnotmatch '^\d{1,20}$'){throw 'cat-prepared-run-id'}
     $prepared=Join-Path ([IO.Path]::GetTempPath()) ('ddoptimizer-cat-prepared-'+$PreparedRun)
     Assert-DDDirectoryTree $prepared
@@ -114,6 +114,7 @@ try{
     Assert-DDDirectoryTree (Split-Path -Parent $arm)
     if(Test-Path -LiteralPath $arm){throw 'cat-scratch-conflict'}
     [void][IO.Directory]::CreateDirectory($arm)
+    $armCreated=$true
     [IO.File]::Copy($story,(Join-Path $arm 'scenario.ddstory'),$false)
     if((Get-DDHash (Join-Path $arm 'scenario.ddstory')) -cne $referenceHash){throw 'cat-copy'}
     [IO.File]::WriteAllLines((Join-Path $arm 'reference-plan'),[string[]]$reference.Lines,[Text.UTF8Encoding]::new($false))
@@ -125,8 +126,7 @@ try{
     if($CheckOnly){
         $r.Status='prepared';$r.Stage='complete'
         $safe=$true
-        return
-    }
+    } else {
     $r.Stage='install-probe'
     $session=(Get-Process -Id $PID).SessionId
     $clients=@(Get-Process -Name steam -ErrorAction SilentlyContinue|Where-Object SessionId -eq $session)
@@ -173,6 +173,7 @@ try{
     if($rows.Count -ne 20){throw 'cat-baseline-sample-count'}
     $r.SampleCount=$rows.Count
     $r.Status='observed'
+    }
 }catch{
     $r.Reason=if($_.Exception.Message -cmatch '^cat-[a-z0-9-]+$'){$_.Exception.Message}else{$_.Exception.GetType().Name}
 }finally{
@@ -223,9 +224,9 @@ try{
             if(-not($r.RuntimeUnchanged -and $r.JournalUnchanged -and $r.LoaderUnchanged -and $r.PresetTransactionUnchanged -and $r.CfgEffectiveUnchanged -and $r.ReferenceUnchanged -and $r.RecoveryClear) -or (Test-DDOtherExtensions $root)){$r.Issues+=@('postcheck-incomplete');$safe=$false}
         }catch{$r.Issues+=@('postcheck-error');$safe=$false}
     }
-    if($arm -and $safe){
+    if($armCreated -and $safe){
         try{Remove-OwnScratch;$r.ScratchRemoved=$true}catch{$r.Issues+=@('scratch-cleanup-deferred')}
-    }elseif($arm){
+    }elseif($armCreated){
         # Revoke only our permit; retain private diagnostic scratch and any installed
         # inert adapter until its owned process exit is verified. Never kill a process.
         try{
@@ -235,7 +236,7 @@ try{
         $r.Issues+=@('owned-cleanup-deferred')
     }
     if($r.Status -ceq 'observed' -and -not $r.Issues.Count){$r.Status='baseline-observed';$r.Stage='complete'}
-    elseif($r.Status -ceq 'observed'){$r.Status='incomplete'}
+    elseif($r.Status -ceq 'observed' -or ($r.Status -ceq 'prepared' -and ($r.Issues.Count -or -not $r.ScratchRemoved))){$r.Status='incomplete'}
     Write-Output ('CAT_LIVE_RECEIPT '+($r|ConvertTo-Json -Depth 10 -Compress))
 }
 if($r.Status -cnotin @('prepared','baseline-observed')){throw 'cat-live-incomplete'}

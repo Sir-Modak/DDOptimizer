@@ -34,15 +34,7 @@ try{
     if($exitCode -ne 0 -or -not(Test-Path -LiteralPath $out -PathType Leaf)){throw 'cat-observer-compile'}
     $r.ProbeSHA256=Get-DDHash $out;$r.ProbeBytes=(Get-Item -LiteralPath $out).Length
     if($RetainForLive){
-        if($env:GITHUB_RUN_ID -cnotmatch '^\d{1,20}
-}catch{
-    $r.Reason=if($_.Exception.Message -cmatch '^cat-[a-z0-9-]+$'){$_.Exception.Message}else{$_.Exception.GetType().Name}
-}finally{
-    if($work){Remove-Item -LiteralPath $work -Recurse -Force}
-    Write-Output ('CAT_COMPILE '+($r|ConvertTo-Json -Depth 6 -Compress))
-}
-if($r.Status -cne 'compiled'){throw 'cat-observer-not-compiled'}
-){throw 'cat-prepared-run-id'}
+        if($env:GITHUB_RUN_ID -cnotmatch '^\d{1,20}$'){throw 'cat-prepared-run-id'}
         $dest=Join-Path ([IO.Path]::GetTempPath()) ('ddoptimizer-cat-prepared-'+$env:GITHUB_RUN_ID)
         Assert-DDDirectoryTree (Split-Path -Parent $dest)
         if(Test-Path -LiteralPath $dest){throw 'cat-prepared-conflict'}

@@ -51,7 +51,10 @@ jobs:
             foreach($relative in $scripts){
               $tokens=$null;$errors=$null
               [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $checkout $relative),[ref]$tokens,[ref]$errors)
-              if($errors.Count){throw 'cat-script-syntax'}
+              if($errors.Count){
+                foreach($e in $errors){Write-Output ('CAT_SYNTAX '+$relative+' '+$e.ErrorId+' line='+$e.Extent.StartLineNumber)}
+                throw 'cat-script-syntax'
+              }
             }
             & (Join-Path $checkout 'tests/Windows-CatalogV1Probe.ps1') -RetainForLive
             & (Join-Path $checkout 'tests/Windows-CatalogV1Live.ps1') -PreparedRun $env:GITHUB_RUN_ID -CheckOnly
