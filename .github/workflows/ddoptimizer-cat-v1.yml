@@ -44,6 +44,7 @@ jobs:
           if(($message -join ' ') -match '\[cat-live-authorized\]'){
             if(($message -join ' ') -cnotmatch '\[cat-prepared:(\d{1,20}):([A-F0-9]{64})\]'){throw 'cat-live-prepared-pin'}
             $preparedRun=$Matches[1];$preparedHash=$Matches[2]
+            if($env:COMPUTERNAME -ine 'DESKTOP-CR6BKMP'){throw 'cat-authorized-host-mismatch'}
             $env:DD_CAT_LIVE_AUTH='1'
             & (Join-Path $checkout 'tests/Windows-CatalogV1Live.ps1') -PreparedRun $preparedRun -ProbeSHA256 $preparedHash -Live
           } elseif(($message -join ' ') -match '\[cat-prepare-live\]'){
