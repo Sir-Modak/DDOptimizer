@@ -1,0 +1,54 @@
+name: CAT-V1 bounded preparation
+on:
+  push:
+    branches: [catalog/virtualization-prototype]
+permissions:
+  contents: read
+concurrency:
+  group: ddoptimizer-validation-catalog-virtualization-prototype
+  cancel-in-progress: false
+jobs:
+  prepare:
+    if: github.repository == 'Sir-Modak/DDOptimizer' && github.event_name == 'push' && github.ref == 'refs/heads/catalog/virtualization-prototype' && contains(github.event.head_commit.message, '[cat-v1]') && github.run_attempt == 1
+    runs-on: [self-hosted, Windows, X64, ddoptimizer]
+    timeout-minutes: 12
+    steps:
+      - name: Confirm dedicated runner
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:GITHUB_REPOSITORY -cne 'Sir-Modak/DDOptimizer' -or $env:GITHUB_REF -cne 'refs/heads/catalog/virtualization-prototype' -or $env:GITHUB_SHA -cnotmatch '^[a-f0-9]{40}$' -or $env:GITHUB_RUN_ATTEMPT -ne '1' -or $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64' -or -not [Environment]::UserInteractive){throw 'cat-runner-guard'}
+          $p=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+          if($p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'cat-elevated'}
+          $folder='ddcat-'+[guid]::NewGuid().ToString('N')
+          if(Test-Path -LiteralPath (Join-Path $env:GITHUB_WORKSPACE $folder)){throw 'cat-checkout-conflict'}
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_CAT_CHECKOUT='+$folder) -Encoding UTF8
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          path: ${{ env.DD_CAT_CHECKOUT }}
+          persist-credentials: false
+          set-safe-directory: false
+          clean: false
+          fetch-depth: 1
+      - name: Read-only CAT gate
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $checkout=Join-Path $env:GITHUB_WORKSPACE $env:DD_CAT_CHECKOUT
+          $head=git -C $checkout rev-parse HEAD 2>$null
+          if($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA){throw 'cat-sha'}
+          $changes=@(git -C $checkout status --porcelain --untracked-files=all --ignored 2>$null)
+          if($LASTEXITCODE -ne 0 -or $changes.Count){throw 'cat-dirty-checkout'}
+          & (Join-Path $checkout 'tests/Windows-CatalogV1Preflight.ps1')
+      - name: Remove only this checkout
+        if: always()
+        shell: powershell
+        run: |
+          if($env:DD_CAT_CHECKOUT -cmatch '^ddcat-[a-f0-9]{32}$'){
+            $checkout=Join-Path $env:GITHUB_WORKSPACE $env:DD_CAT_CHECKOUT
+            if(Test-Path -LiteralPath $checkout -PathType Container){
+              $item=Get-Item -LiteralPath $checkout -Force
+              if(-not($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){Remove-Item -LiteralPath $checkout -Recurse -Force}
+            }
+          }
