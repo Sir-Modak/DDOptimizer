@@ -37,6 +37,7 @@ internal sealed class CatalogV1Probe : BaseUnityPlugin
     private SaveFileStorage storage;
     private long createCalls, createTicks;
     private int focusEpoch;
+    private float nextPermitCheck;
     private bool armed, quitRequested;
     private static readonly CultureInfo Inv=CultureInfo.InvariantCulture;
     private string StoryPath { get { return Path.Combine(root,"scenario.ddstory"); } }
@@ -66,10 +67,24 @@ internal sealed class CatalogV1Probe : BaseUnityPlugin
         if(!armed || quitRequested)return;
         try{
             if(File.Exists(Path.Combine(root,"quit"))){Quit();return;}
+            if(Time.realtimeSinceStartup>=nextPermitCheck){
+                nextPermitCheck=Time.realtimeSinceStartup+1f;
+                if(!PermitValid()){Disarm();return;}
+            }
             if(scenario!=null && !scenario.MoveNext())scenario=null;
         }catch(Exception ex){Fail(ex);}
     }
-    private void OnDestroy(){current=null;if(observer!=null)observer.UnpatchSelf();}
+    private bool PermitValid()
+    {
+        try{return File.ReadAllText(Path.Combine(root,"permit"))=="cat-v1-baseline";}
+        catch{return false;}
+    }
+    private void Disarm()
+    {
+        armed=false;scenario=null;current=null;
+        if(observer!=null){observer.UnpatchSelf();observer=null;}
+    }
+    private void OnDestroy(){Disarm();}
     private static string Hash(string path)
     {using(var sha=SHA256.Create())using(var stream=File.OpenRead(path))return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-","");}
     private void Write(string key,string value)
@@ -87,9 +102,10 @@ internal sealed class CatalogV1Probe : BaseUnityPlugin
     }
     private bool Owned()
     {return storage!=null && storage.IsSaveFileOpen && String.Equals(Path.GetFullPath(storage.OpenSaveFileFullPath),StoryPath,StringComparison.OrdinalIgnoreCase);}
-    private void AssertOwned(){if(!Owned())throw new InvalidOperationException("foreign");}
+    private void AssertOwned(){if(!Owned() || !PermitValid())throw new InvalidOperationException("foreign-or-revoked");}
     private void Fail(Exception ex)
     {
+        if(!PermitValid()){Disarm();return;}
         try{Write("error",stage+"-"+ex.GetType().Name);}catch{}
         scenario=null;
         try{Quit();}catch{}
@@ -190,6 +206,7 @@ internal sealed class CatalogV1Probe : BaseUnityPlugin
         foreach(object frame in Wait("menu",()=>Find<SaveFileStorage>().Length==1 && Find<CampaignLoader>().Length==1,90f))yield return frame;
         storage=Find<SaveFileStorage>().Single();
         if(storage.IsSaveFileOpen || Find<StoryMainUI>().Length!=0)throw new InvalidOperationException("open");
+        if(!PermitValid()){Disarm();yield break;}
         AssertFive();BindObserver();
         Write("features","1 1 1 1 1");
         storage.OpenSaveFile(StoryPath,null,null);
