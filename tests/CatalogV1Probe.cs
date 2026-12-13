@@ -180,20 +180,34 @@ internal sealed class CatalogV1Probe : BaseUnityPlugin
         foreach(var row in rows){if(row.isActiveAndEnabled)active++;if(Intersects(row,s,corners))visible++;if(row.LoadedFile==null)unbound++;else if(!owners.Add(row.LoadedFile))duplicates++;}
         return rows.Length+" "+active+" "+visible+" "+owners.Count+" "+duplicates+" "+unbound+" "+F(View(s).rect.width)+" "+F(View(s).rect.height)+" "+F(s.content.rect.height);
     }
+    private static RectTransform GroupParent(DragableLoadedFile row)
+    {
+        return row.TopLevelGameObject==null?null:row.TopLevelGameObject.transform.parent as RectTransform;
+    }
     private string Groups(ScrollRect s)
     {
+        // AddDragable parents the prefab root to header.ItemsParent. The header
+        // component need not be an ancestor (it can be on a sibling UI object).
+        // Group by that actual parent; resolve header identity via ItemsParent.
         var rows=Rows(s);var corners=new Vector3[4];var lines=new List<string>();int ordinal=0;
         Type header=typeof(DragableLoadedFile).Assembly.GetType("DynamicDungeons.FileHandling.UI.CollapsibleHeader",true);
-        foreach(var g in rows.GroupBy(r=>r.GetComponentInParent(header,true))){
-            Component h=g.Key;if(h==null)throw new InvalidOperationException("group");
-            PropertyInfo items=header.GetProperty("ItemsParent",Members);
-            RectTransform parent=items==null?null:items.GetValue(h,null) as RectTransform;
-            if(parent==null)throw new InvalidOperationException("group-layout");
+        PropertyInfo items=header.GetProperty("ItemsParent",Members);
+        if(items==null)throw new MissingMemberException("items-parent");
+        var headers=UnityEngine.Object.FindObjectsOfType(header,true).Cast<Component>()
+            .Select(h=>new { Header=h, Parent=items.GetValue(h,null) as RectTransform })
+            .Where(x=>x.Parent!=null).ToArray();
+        foreach(var g in rows.GroupBy(GroupParent)){
+            RectTransform parent=g.Key;
+            int n=++ordinal;
+            if(parent==null){lines.Add(n+" "+g.Count()+" unmapped-root");continue;}
+            int matched=headers.Count(h=>h.Parent==parent);
             GridLayoutGroup grid=parent.GetComponent<GridLayoutGroup>();
             LayoutGroup layout=parent.GetComponent<LayoutGroup>();
-            string geometry=grid==null?"non-grid":String.Join(" ",new[]{F(grid.cellSize.x),F(grid.cellSize.y),F(grid.spacing.x),F(grid.spacing.y),grid.padding.left.ToString(),grid.padding.right.ToString(),grid.padding.top.ToString(),grid.padding.bottom.ToString(),grid.constraint.ToString(),grid.constraintCount.ToString(),grid.startAxis.ToString(),grid.startCorner.ToString()});
+            string geometry=grid==null?"non-grid":String.Join(" ",new[]{F(grid.cellSize.x),F(grid.cellSize.y),F(grid.spacing.x),F(grid.spacing.y),grid.padding.left.ToString(),grid.padding.right.ToString(),grid.padding.top.ToString(),grid.padding.bottom.ToString(),grid.constraint.ToString(),grid.constraintCount.ToString(),grid.startAxis.ToString(),grid.startCorner.ToString(),grid.childAlignment.ToString()});
             var top=g.Select(r=>r.TopLevelGameObject).Where(t=>t!=null).Distinct().ToArray();
-            lines.Add((++ordinal)+" "+g.Count()+" "+g.Count(r=>r.isActiveAndEnabled)+" "+g.Count(r=>Intersects(r,s,corners))+" "+(parent.gameObject.activeSelf?1:0)+" "+F(parent.rect.width)+" "+F(parent.rect.height)+" "+top.Length+" "+(layout==null?"none":layout.GetType().Name)+" "+geometry);
+            int direct=top.Count(t=>t.transform.parent==parent);
+            int rects=top.Count(t=>t.transform is RectTransform);
+            lines.Add(n+" "+g.Count()+" "+g.Count(r=>r.isActiveAndEnabled)+" "+g.Count(r=>Intersects(r,s,corners))+" "+(parent.gameObject.activeSelf?1:0)+" "+F(parent.rect.width)+" "+F(parent.rect.height)+" "+top.Length+" "+(layout==null?"none":layout.GetType().Name)+" "+geometry+" "+matched+" "+parent.childCount+" "+direct+" "+rects);
         }
         return String.Join("\n",lines.ToArray());
     }
@@ -235,8 +249,15 @@ internal sealed class CatalogV1Probe : BaseUnityPlugin
         clock.Stop();
         Write("catalog-ready-ms",F(clock.Elapsed.TotalMilliseconds));
         Write("settings",Screen.width+" "+Screen.height+" "+Display.displays.Length+" "+QualitySettings.vSyncCount+" "+Application.targetFrameRate+" "+(Application.isFocused?1:0));
-        Write("groups-initial",Groups(view));
+        // Row presence is not layout completion. Wait for natural layout frames
+        // and record row counts even if header classification is incomplete.
+        stage="catalog-layout";
+        foreach(object frame in Wait("catalog-scroll-range",()=>view!=null && view.isActiveAndEnabled &&
+            view.content.rect.height>View(view).rect.height+1f,30f))yield return frame;
+        yield return null;yield return null;
         Write("rows-initial",Snapshot(view));
+        stage="groups-initial";
+        Write("groups-initial",Groups(view));
         Write("layout-before",LayoutCounts());
         Write("startup-end","catalog-ready");
         var samples=new List<string>();float original=view.verticalNormalizedPosition;
@@ -272,8 +293,9 @@ internal sealed class CatalogV1Probe : BaseUnityPlugin
         }finally{if(Owned() && view!=null){view.StopMovement();view.verticalNormalizedPosition=original;}}
         AssertOwned();AssertFive();
         Write("samples",String.Join("\n",samples.ToArray()));
-        Write("groups-final",Groups(view));
         Write("rows-final",Snapshot(view));
+        stage="groups-final";
+        Write("groups-final",Groups(view));
         Write("creation",createCalls+" "+F(createTicks*1000.0/System.Diagnostics.Stopwatch.Frequency));
         Write("layout-after",LayoutCounts());
         Write("baseline-ready","complete");
