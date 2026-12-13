@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param()
+param([switch]$RetainForLive)
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '../scripts/Deployment.ps1')
 $r=[ordered]@{Schema=1;Status='incomplete';Stage='guards';Revision=$env:GITHUB_SHA;EditorLaunched=$false;InstallationModified=$false;ProfileModified=$false}
@@ -33,6 +33,26 @@ try{
     $r.CompileLocations=@($r.CompileLocations|ForEach-Object {$_.Value})
     if($exitCode -ne 0 -or -not(Test-Path -LiteralPath $out -PathType Leaf)){throw 'cat-observer-compile'}
     $r.ProbeSHA256=Get-DDHash $out;$r.ProbeBytes=(Get-Item -LiteralPath $out).Length
+    if($RetainForLive){
+        if($env:GITHUB_RUN_ID -cnotmatch '^\d{1,20}
+}catch{
+    $r.Reason=if($_.Exception.Message -cmatch '^cat-[a-z0-9-]+$'){$_.Exception.Message}else{$_.Exception.GetType().Name}
+}finally{
+    if($work){Remove-Item -LiteralPath $work -Recurse -Force}
+    Write-Output ('CAT_COMPILE '+($r|ConvertTo-Json -Depth 6 -Compress))
+}
+if($r.Status -cne 'compiled'){throw 'cat-observer-not-compiled'}
+){throw 'cat-prepared-run-id'}
+        $dest=Join-Path ([IO.Path]::GetTempPath()) ('ddoptimizer-cat-prepared-'+$env:GITHUB_RUN_ID)
+        Assert-DDDirectoryTree (Split-Path -Parent $dest)
+        if(Test-Path -LiteralPath $dest){throw 'cat-prepared-conflict'}
+        [void][IO.Directory]::CreateDirectory($dest)
+        [IO.File]::Copy($out,(Join-Path $dest 'DDScenario.dll'),$false)
+        if((Get-DDHash (Join-Path $dest 'DDScenario.dll')) -cne $r.ProbeSHA256){throw 'cat-prepared-copy'}
+        $r.PreparedRun=$env:GITHUB_RUN_ID
+        $meta=[ordered]@{SourceSHA256=$r.SourceSHA256;ProbeSHA256=$r.ProbeSHA256;ReferenceHashes=$r.ReferenceHashes;Revision=$env:GITHUB_SHA}
+        [IO.File]::WriteAllText((Join-Path $dest 'identity.json'),($meta|ConvertTo-Json -Depth 6 -Compress),[Text.UTF8Encoding]::new($false))
+    }
     $r.Status='compiled';$r.Stage='complete'
 }catch{
     $r.Reason=if($_.Exception.Message -cmatch '^cat-[a-z0-9-]+$'){$_.Exception.Message}else{$_.Exception.GetType().Name}

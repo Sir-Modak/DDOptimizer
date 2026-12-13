@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param()
+param([switch]$GateOnly)
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '../scripts/Deployment.ps1')
 . (Join-Path $PSScriptRoot '../tools/benchmark/ReferencePlan.ps1')
@@ -78,6 +78,7 @@ try {
         $report.FixedAssets=@($reference.Lines).Count
         if($report.ReferenceSHA256 -cne '50EDB829929720E67F6016151EBFCDC47F995BC6B7BE0F94645C75161369B702' -or $report.WorkloadSHA256 -cne 'F0B0A8313DFD01DC29616C842C62F9175E4BC91470334CC28DA6A878A30DEE63' -or $report.FixedAssets -ne 13 -or $proof.GameSHA256 -cne $i.GameHash -or $proof.StorySHA256 -cne $report.ReferenceSHA256 -or $proof.WorkloadSHA256 -cne $report.WorkloadSHA256){$blockers.Add('reference-identity')}
     }catch{$blockers.Add('reference-unverified')}
+    if($GateOnly){$report.Status='gate-observed';$report.Stage='complete';return}
     $report.Stage='native-contract'
     if($report.Loader -ne 'Pinned'){throw 'cat-cecil-untrusted'}
     $cecil=Get-DDSafePath $root 'BepInEx/core/Mono.Cecil.dll'

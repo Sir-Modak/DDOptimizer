@@ -31,7 +31,7 @@ jobs:
           set-safe-directory: false
           clean: false
           fetch-depth: 1
-      - name: Read-only CAT gate or offline observer build
+      - name: CAT gate, offline preparation or separately authorized live baseline
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
@@ -41,7 +41,21 @@ jobs:
           $changes=@(git -C $checkout status --porcelain --untracked-files=all --ignored 2>$null)
           if($LASTEXITCODE -ne 0 -or $changes.Count){throw 'cat-dirty-checkout'}
           $message=git -C $checkout log -1 --format=%B
-          if(($message -join ' ') -match '\[cat-compile\]'){
+          if(($message -join ' ') -match '\[cat-live-authorized\]'){
+            if(($message -join ' ') -cnotmatch '\[cat-prepared:(\d{1,20}):([A-F0-9]{64})\]'){throw 'cat-live-prepared-pin'}
+            $preparedRun=$Matches[1];$preparedHash=$Matches[2]
+            $env:DD_CAT_LIVE_AUTH='1'
+            & (Join-Path $checkout 'tests/Windows-CatalogV1Live.ps1') -PreparedRun $preparedRun -ProbeSHA256 $preparedHash -Live
+          } elseif(($message -join ' ') -match '\[cat-prepare-live\]'){
+            $scripts=@('tests/Windows-CatalogV1Live.ps1','tests/Windows-CatalogV1Preflight.ps1','tests/Windows-CatalogV1Probe.ps1')
+            foreach($relative in $scripts){
+              $tokens=$null;$errors=$null
+              [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $checkout $relative),[ref]$tokens,[ref]$errors)
+              if($errors.Count){throw 'cat-script-syntax'}
+            }
+            & (Join-Path $checkout 'tests/Windows-CatalogV1Probe.ps1') -RetainForLive
+            & (Join-Path $checkout 'tests/Windows-CatalogV1Live.ps1') -PreparedRun $env:GITHUB_RUN_ID -CheckOnly
+          } elseif(($message -join ' ') -match '\[cat-compile\]'){
             & (Join-Path $checkout 'tests/Windows-CatalogV1Probe.ps1')
           } else {
             & (Join-Path $checkout 'tests/Windows-CatalogV1Preflight.ps1')
