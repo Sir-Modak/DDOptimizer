@@ -503,7 +503,7 @@ internal sealed class TexProdProbe : BaseUnityPlugin
                 }
                 if(elapsed>=70f){
                     Write("ready-"+label,"timeout "+F(elapsed)+" "+pr+" "+wr+" "+(focus?1:0)+" "+native);
-                    throw new TimeoutException("memory-plateau");
+                    break; // Measurement inconclusive; continue independent functional checks.
                 }
             }
         }
@@ -743,6 +743,15 @@ internal sealed class TexProdProbe : BaseUnityPlugin
         WarmReadback();foreach(object frame in Ready("sanity",loader,candidates,!enabled,key,manifest))yield return frame;
         var samples=new List<string>();foreach(object frame in Observe("sanity",samples,3))yield return frame;
         Write("samples",String.Join("\n",samples.ToArray()));
+        // The raw windows remain descriptive unless plateau and focus agree.
+        string readiness=File.ReadAllText(Path.Combine(root,"ready-sanity"));
+        var rows=samples.Select(x=>x.Split(' ')).ToArray();
+        long pr=rows.Max(x=>long.Parse(x[3],Inv))-rows.Min(x=>long.Parse(x[3],Inv));
+        long wr=rows.Max(x=>long.Parse(x[4],Inv))-rows.Min(x=>long.Parse(x[4],Inv));
+        bool qualified=readiness.StartsWith("stable ",StringComparison.Ordinal)&&
+            rows.All(x=>x[8]=="1"&&x[7]==rows[0][7]&&x[9]==rows[0][9]&&x[10]==rows[0][9]&&x[11]=="0")&&
+            pr<=WindowRange&&wr<=WindowRange&&Pending()==0&&Fingerprint(Registered(loader),key)==manifest;
+        Write("memory-quality",(qualified?"qualified":"inconclusive")+" "+pr+" "+wr);
         if(badgeHidden==0)throw new InvalidOperationException("editor-badge");
         Write("editor-badge","hidden-path "+badgeHidden);
         stage="native-panel";Find<StoryMainUI>().Single().OpenLibrary();

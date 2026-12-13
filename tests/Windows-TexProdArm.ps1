@@ -49,7 +49,7 @@ function Read-Marker([string]$Name,[int]$Max=20000){
     $v
 }
 function Read-Signals {
-    foreach($name in @('features','badge','editor-badge','manifest-count','manifest','eligible','product-instances','publication-identity','release-count','payload','gpu','alpha-before','alpha-after','ready-sanity','samples','preview','drag','inspector','transition','log-counts','complete','error','quit-accepted','quit-refused')){
+    foreach($name in @('features','badge','editor-badge','manifest-count','manifest','eligible','product-instances','publication-identity','release-count','payload','gpu','alpha-before','alpha-after','ready-sanity','samples','memory-quality','preview','drag','inspector','transition','log-counts','complete','error','quit-accepted','quit-refused')){
         $v=Read-Marker $name
         if($null -ne $v){$r.Signals[$name]=$v}
     }

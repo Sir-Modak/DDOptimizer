@@ -114,6 +114,7 @@ try{
         Invoke-DDInstall $root $runtime $loader $RuntimeHash
         if((Read-DDJournal $root).PluginSHA256 -cne $RuntimeHash -or (Get-DDHash $plugin) -cne $RuntimeHash -or (Get-DDLoaderState $root) -cne 'Pinned' -or (Read-DDJournal $root).OwnsLoader -ne $original.OwnsLoader){throw 'tex-prod-upgrade'}
     }finally{$lock.Dispose()}
+    $armReceipts=@{}
     foreach($mode in @('enabled','disabled')){
         $r.Stage='arm-'+$mode
         $lock=Enter-DDDeploymentLock $root
@@ -127,8 +128,16 @@ try{
             Set-DDPresetExact $root @{Dir=$backup} $current.Hash $lastConfig $false
         }finally{$lock.Dispose()}
         $r.EditorLaunched=$true
-        & (Join-Path $PSScriptRoot 'Windows-TexProdArm.ps1') -PreparedRun $PreparedQA -ProbeSHA256 $ProbeSHA256 -RuntimeHash $RuntimeHash -Mode $mode -Live
+        $lines=@(& (Join-Path $PSScriptRoot 'Windows-TexProdArm.ps1') -PreparedRun $PreparedQA -ProbeSHA256 $ProbeSHA256 -RuntimeHash $RuntimeHash -Mode $mode -Live | ForEach-Object { Write-Host $_; $_ })
+        $line=@($lines|Where-Object {$_ -like 'TEX_LIVE_RECEIPT *'})
+        if($line.Count -ne 1){throw 'tex-prod-arm-receipt'}
+        $armReceipts[$mode]=$line[0].Substring(17)|ConvertFrom-Json
     }
+    $e=$armReceipts.enabled.Signals;$d=$armReceipts.disabled.Signals
+    $r.MemoryComparable=($e.'manifest-count' -ceq $d.'manifest-count' -and $e.manifest -ceq $d.manifest -and
+       $e.'memory-quality' -like 'qualified *' -and $d.'memory-quality' -like 'qualified *' -and
+       ($e.'ready-sanity' -split ' ')[-1] -ceq ($d.'ready-sanity' -split ' ')[-1] -and
+       ($e.'ready-sanity' -split ' ')[-2] -ceq ($d.'ready-sanity' -split ' ')[-2])
     $r.Status='observed';$r.Stage='complete'
  }
 }catch{$r.Reason=if($_.Exception.Message -cmatch '^tex-[a-z0-9-]+$'){$_.Exception.Message}else{$_.Exception.GetType().Name};$r.FailureLine=$_.InvocationInfo.ScriptLineNumber}
