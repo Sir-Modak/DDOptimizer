@@ -31,7 +31,7 @@ jobs:
           set-safe-directory: false
           clean: false
           fetch-depth: 1
-      - name: Read-only CAT gate
+      - name: Read-only CAT gate or offline observer build
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
@@ -40,7 +40,12 @@ jobs:
           if($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA){throw 'cat-sha'}
           $changes=@(git -C $checkout status --porcelain --untracked-files=all --ignored 2>$null)
           if($LASTEXITCODE -ne 0 -or $changes.Count){throw 'cat-dirty-checkout'}
-          & (Join-Path $checkout 'tests/Windows-CatalogV1Preflight.ps1')
+          $message=git -C $checkout log -1 --format=%B
+          if(($message -join ' ') -match '\[cat-compile\]'){
+            & (Join-Path $checkout 'tests/Windows-CatalogV1Probe.ps1')
+          } else {
+            & (Join-Path $checkout 'tests/Windows-CatalogV1Preflight.ps1')
+          }
       - name: Remove only this checkout
         if: always()
         shell: powershell
