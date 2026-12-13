@@ -41,7 +41,15 @@ jobs:
           $changes=@(git -C $checkout status --porcelain --untracked-files=all --ignored 2>$null)
           if($LASTEXITCODE -ne 0 -or $changes.Count){throw 'tex-dirty-checkout'}
           $message=git -C $checkout log -1 --format=%B
-          if(($message -join ' ') -match '\[tex-prod-build\]'){
+          if(($message -join ' ') -match '\[tex-prod-prepare\]'){
+            if($env:COMPUTERNAME -ine 'DESKTOP-CR6BKMP'){throw 'tex-authorized-host-mismatch'}
+            & (Join-Path $checkout 'tests/Windows-TexProdAcceptance.ps1') -CheckOnly
+          } elseif(($message -join ' ') -match '\[tex-prod-live-authorized\]'){
+            if($env:COMPUTERNAME -ine 'DESKTOP-CR6BKMP' -or ($message -join ' ') -cnotmatch '\[tex-prod-qa:(\d{1,20}):([A-F0-9]{64}):([A-F0-9]{64})\]'){throw 'tex-prod-live-pin'}
+            $qa=$Matches[1];$probe=$Matches[2];$runtime=$Matches[3]
+            $env:DD_TEX_PROD_LIVE_AUTH='1'
+            & (Join-Path $checkout 'tests/Windows-TexProdAcceptance.ps1') -PreparedQA $qa -ProbeSHA256 $probe -RuntimeHash $runtime -Live
+          } elseif(($message -join ' ') -match '\[tex-prod-build\]'){
             if($env:COMPUTERNAME -ine 'DESKTOP-CR6BKMP'){throw 'tex-authorized-host-mismatch'}
             $out=Join-Path $env:RUNNER_TEMP ('ddoptimizer-tex-product-output-'+$env:GITHUB_RUN_ID)
             if(Test-Path -LiteralPath $out){throw 'tex-prod-output-conflict'}
