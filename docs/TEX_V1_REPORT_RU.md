@@ -64,3 +64,15 @@ Private delta A −149.207, B −434.738, B−A −285.531 MiB; WS A −131.227,
 **One targeted correction under §0.3:** unchanged exact eight-asset allowlist and group mechanism, no standalone smoke. Established confounder: readback/allocator settling continued into the before windows. Add predeclared symmetric plateau gate (at least 20 s after identical GC/readback, four observations over 6 s within 8 MiB private and WS, unchanged identity/manifest, zero pending, natural focus stable; timeout 70 s), record readiness and native focus, require full measurement window range <=16 MiB private/WS for quantitative claim; no discard or selection of individual data points. Abort before intervention if before-window unstable. After window drift remains reported, not suppressed. No forced focus. This is a measurement correction, not new optimization work. Previous functional result remains valid. No changes to product runtime.
 
 Plateau correction compile/dry-run PASS [49163052981](https://github.com/Sir-Modak/DDOptimizer/actions/runs/49163052981), job 151236226942, 26 fixtures, no blockers, identical allowlist and product/reference pins, exact frozen SHA256 5146F57F532F8BE7E3E89CC97FCF21398CCC83106E0AE2F216C54C260A477930. Execute one targeted A/B correction within existing explicit authorization; do not broaden asset scope or repeat standalone smoke.
+
+
+## Кураторская приёмка группового PoC и решение о продуктовой реализации
+
+Независимо проверены оба первичных TEX_LIVE_RECEIPT [49163113361](https://github.com/Sir-Modak/DDOptimizer/actions/runs/49163113361), job 151236423176, ревизия `6421986219d646afe304f37e5f24c9489360f171`, frozen probe 5146F57F532F8BE7E3E89CC97FCF21398CCC83106E0AE2F216C54C260A477930, allowlist 60B0F2B03151D81299D2D46C5271A37FABE69CBC8742E4D33A726AF01415DBC8. A/B exact manifest, candidate list, settings, pre-GPU hashes; 0/8 Apply, 368560752 bytes = 351.486923 MiB logical. Все окна прошли plateau и range guards; max memory range <0.65 MiB. Пересчёт медиан:
+
+| MiB | A before | A after | B before | B after | B−A (разность дельт) |
+|---|---:|---:|---:|---:|---:|
+| Private commit | 4843.824 | 4841.906 | 4857.520 | 4568.109 | −287.492 |
+| Working Set | 2252.621 | 2251.945 | 2212.789 | 1914.648 | −297.465 |
+
+Относительно B before: −5.92% Private, −13.44% WS. Apply total 7.6381 ms (не включает QA readback). GPU hashes совпадают для всех восьми; camera immediate equal; native tab/preview refresh/raycast/drag stock-01 и переход same 8, alpha untouched, ошибок 0, пять функций active. Unity/native focus disagreement в обеих arms, native focus неизменен 0: не заявлять причинный CPU/FPS эффект. GPU gains не доказаны. Inspector, import/reimport, native source refresh, save/reopen не проверены. Оба owned процесса exit0, все заявленные install/reference cleanup flags true; полный rollback shared profile не доказан. Первое A/B и одиночный PoC повторять не требуется. **CURATOR PASS для проверенной группы; не release PASS.** Владелец поручил продуктовую реализацию. Новый этап TEX-PROD описан в актуальном ТЗ; старая 0.2.5 защищена.
