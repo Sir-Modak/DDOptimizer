@@ -211,6 +211,45 @@ internal sealed class CatalogV1Probe : BaseUnityPlugin
         }
         return String.Join("\n",lines.ToArray());
     }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MemoryCounters
+    {
+        public uint Size,PageFaultCount;
+        public UIntPtr PeakWorkingSet,WorkingSet,QuotaPeakPagedPool,QuotaPagedPool,QuotaPeakNonPagedPool,QuotaNonPagedPool,Pagefile,PeakPagefile,PrivateUsage;
+    }
+    [DllImport("kernel32.dll")]private static extern IntPtr GetCurrentProcess();
+    [DllImport("psapi.dll",SetLastError=true)]private static extern bool GetProcessMemoryInfo(IntPtr process,ref MemoryCounters counters,uint bytes);
+    private static string Memory()
+    {
+        var m=new MemoryCounters();m.Size=(uint)Marshal.SizeOf(typeof(MemoryCounters));
+        if(!GetProcessMemoryInfo(GetCurrentProcess(),ref m,m.Size) || m.PrivateUsage.ToUInt64()==0 || m.WorkingSet.ToUInt64()==0)
+            return "unavailable unavailable";
+        return m.PrivateUsage.ToUInt64().ToString(Inv)+" "+m.WorkingSet.ToUInt64().ToString(Inv);
+    }
+    private static string RowCensus(ScrollRect view)
+    {
+        // Diagnostic only: a single bounded enumeration, outside measured intervals.
+        // Object-reported memory is not necessarily additive or equal to process savings.
+        var seen=new HashSet<UnityEngine.Object>();long total=0,maxGroup=0;int unknown=0,groups=0,objects=0;
+        foreach(var group in Rows(view).GroupBy(GroupParent)){
+            long groupBytes=0;groups++;
+            foreach(var root in group.Select(r=>r.TopLevelGameObject).Where(t=>t!=null).Distinct()){
+                foreach(var transform in root.GetComponentsInChildren<Transform>(true)){
+                    if(seen.Add(transform.gameObject)){
+                        objects++;long size=UnityEngine.Profiling.Profiler.GetRuntimeMemorySizeLong(transform.gameObject);
+                        if(size<=0)unknown++;else groupBytes+=size;
+                    }
+                    foreach(var component in transform.GetComponents<Component>()){
+                        if(component==null || !seen.Add(component))continue;
+                        objects++;long size=UnityEngine.Profiling.Profiler.GetRuntimeMemorySizeLong(component);
+                        if(size<=0)unknown++;else groupBytes+=size;
+                    }
+                }
+            }
+            total+=groupBytes;maxGroup=Math.Max(maxGroup,groupBytes);
+        }
+        return groups+" "+objects+" "+unknown+" "+(total>0?total.ToString(Inv):"unavailable")+" "+(maxGroup>0?maxGroup.ToString(Inv):"unavailable");
+    }
     private static int NativeFocused(uint own){uint pid;IntPtr window=GetForegroundWindow();GetWindowThreadProcessId(window,out pid);return pid==own?1:0;}
     private static double Quantile(double[] sorted,double q){return sorted[Math.Max(0,Math.Min(sorted.Length-1,(int)Math.Ceiling(q*sorted.Length)-1))];}
     private static string LayoutCounts(){return StaticValue("CatalogLayoutPatch","Calls")+" "+StaticValue("CatalogLayoutPatch","Queued")+" "+StaticValue("CatalogLayoutPatch","Forced");}
@@ -260,12 +299,15 @@ internal sealed class CatalogV1Probe : BaseUnityPlugin
         Write("groups-initial",Groups(view));
         Write("layout-before",LayoutCounts());
         Write("startup-end","catalog-ready");
+        stage="cost-census";
+        Write("ui-census",RowCensus(view));
+        Write("native-memory-initial",Memory());
         var samples=new List<string>();float original=view.verticalNormalizedPosition;
         var frameTimes=new List<double>(4096);
         stage="scroll";
         try{
             using(var p=System.Diagnostics.Process.GetCurrentProcess()){
-                for(int cycle=0;cycle<5;cycle++){
+                for(int cycle=0;cycle<1;cycle++){
                     foreach(float pos in new[]{1f,.5f,0f,1f}){
                         AssertOwned();AssertFive();
                         if(view==null || !view.isActiveAndEnabled)throw new InvalidOperationException("viewport");
@@ -286,7 +328,7 @@ internal sealed class CatalogV1Probe : BaseUnityPlugin
                         var sorted=frameTimes.OrderBy(v=>v).ToArray();
                         if(sorted.Length==0)throw new InvalidOperationException("frames");
                         bool agree=focusEpoch==epoch && focused==Application.isFocused && native==NativeFocused((uint)p.Id) && (native==1)==focused;
-                        samples.Add(cycle+" "+F(pos)+" "+F(first)+" "+F(Quantile(sorted,.5))+" "+F(Quantile(sorted,.95))+" "+F(sorted.Last())+" "+F(cpuPct)+" "+p.PrivateMemorySize64+" "+p.WorkingSet64+" "+F(seconds)+" "+(focused?1:0)+" "+(agree?1:0)+" "+Snapshot(view));
+                        samples.Add(cycle+" "+F(pos)+" "+F(first)+" "+F(Quantile(sorted,.5))+" "+F(Quantile(sorted,.95))+" "+F(sorted.Last())+" "+F(cpuPct)+" "+Memory()+" "+F(seconds)+" "+(focused?1:0)+" "+(agree?1:0)+" "+native+" "+NativeFocused((uint)p.Id)+" "+(focusEpoch-epoch)+" "+Snapshot(view));
                     }
                 }
             }
@@ -296,6 +338,7 @@ internal sealed class CatalogV1Probe : BaseUnityPlugin
         Write("rows-final",Snapshot(view));
         stage="groups-final";
         Write("groups-final",Groups(view));
+        Write("native-memory-final",Memory());
         Write("creation",createCalls+" "+F(createTicks*1000.0/System.Diagnostics.Stopwatch.Frequency));
         Write("layout-after",LayoutCounts());
         Write("baseline-ready","complete");

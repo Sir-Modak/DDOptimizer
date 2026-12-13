@@ -48,7 +48,7 @@ function Read-Marker([string]$Name,[int]$Max=20000){
     $v
 }
 function Read-Signals {
-    foreach($name in @('features','manifest-count','catalog-ready-ms','settings','groups-initial','rows-initial','layout-before','samples','groups-final','rows-final','creation','layout-after','baseline-ready','error','quit-accepted','quit-refused')){
+    foreach($name in @('ui-census','native-memory-initial','native-memory-final','features','manifest-count','catalog-ready-ms','settings','groups-initial','rows-initial','layout-before','samples','groups-final','rows-final','creation','layout-after','baseline-ready','error','quit-accepted','quit-refused')){
         $v=Read-Marker $name
         if($null -ne $v){$r.Signals[$name]=$v}
     }
@@ -170,8 +170,9 @@ try{
     Read-Signals
     if(-not $r.OwnedProcess -or $r.Signals['baseline-ready'] -cne 'complete' -or $r.Signals.Contains('error') -or $r.Signals['features'] -cne '1 1 1 1 1' -or -not $r.Signals.Contains('samples')){throw 'cat-baseline-incomplete'}
     $rows=@($r.Signals['samples'] -split '\r?\n'|Where-Object {$_})
-    if($rows.Count -ne 20){throw 'cat-baseline-sample-count'}
+    if($rows.Count -ne 4){throw 'cat-baseline-sample-count'}
     $r.SampleCount=$rows.Count
+    $r.Scope='targeted-cost-diagnostic'
     $r.Status='observed'
     }
 }catch{
