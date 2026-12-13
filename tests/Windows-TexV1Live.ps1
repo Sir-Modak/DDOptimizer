@@ -49,7 +49,7 @@ function Read-Marker([string]$Name,[int]$Max=20000){
     $v
 }
 function Read-Signals {
-    foreach($name in @('features','manifest-count','eligible','alpha-before','alpha-after','preview-before','preview-after','gpu-before','gpu-after','camera-before','camera-after','log-before','log-counts','samples-before','samples-after','apply-static-background','drag','transition','group','released-count','complete','error','quit-accepted','quit-refused')){
+    foreach($name in @('features','manifest-count','eligible','alpha-before','alpha-after','preview-before','preview-after','gpu-before','gpu-after','camera-before','camera-after','log-before','log-counts','samples-before','samples-after','apply-attempt-1','apply-attempt-2','apply-attempt-3','apply-attempt-4','apply-1','apply-2','apply-3','apply-4','single-smoke','raycast','inspector','samples-group-before','samples-group-after','drag','transition','group','released-count','complete','error','quit-accepted','quit-refused')){
         $v=Read-Marker $name
         if($null -ne $v){$r.Signals[$name]=$v}
     }
@@ -180,7 +180,88 @@ try{
     Read-Signals
     if(-not $r.OwnedProcess -or $r.Signals['complete'] -cne 'single-smoke-observed' -or
        $r.Signals.Contains('error') -or $r.Signals['features'] -cne '1 1 1 1 1' -or
-       $r.Signals['released-count'] -cne '1'){throw 'tex-smoke-incomplete'}
+       $r.Signals['released-count'] -cnotmatch '^[1-4]){throw 'tex-smoke-incomplete'}
+    foreach($phase in @('before','after')){
+        $rows=@($r.Signals['samples-'+$phase] -split '\r?\n'|Where-Object {$_})
+        if($rows.Count -ne 5){throw 'tex-sample-count'}
+    }
+    $released=[int]$r.Signals['released-count']
+    for($ordinal=1;$ordinal -le $released;$ordinal++){if(-not $r.Signals.Contains('apply-'+$ordinal)){throw 'tex-apply-receipt'}}
+    if($released -gt 1){
+        foreach($phase in @('group-before','group-after')){
+            if(@($r.Signals['samples-'+$phase] -split '\r?\n'|Where-Object {$_}).Count -ne 5){throw 'tex-group-sample-count'}
+        }
+    }
+    $r.Scope='fixed-asset-static-texture-smoke'
+    $r.Status='observed'
+    }
+}catch{
+    $r.Reason=if($_.Exception.Message -cmatch '^tex-[a-z0-9-]+$'){$_.Exception.Message}else{$_.Exception.GetType().Name}
+}finally{
+    if($observation -and $launch){
+        try{
+            Update-DDLaunchObservation $observation $arm $token $launch $i $session
+            if($ownedPid -and (OwnedCommand)){
+                $claim=0
+                if([int]::TryParse((Read-Marker 'pid' 32),[ref]$claim) -and $claim -eq $ownedPid){
+                    $quit=Join-Path $arm 'quit'
+                    if(-not(Test-Path -LiteralPath $quit)){[IO.File]::Open($quit,[IO.FileMode]::CreateNew).Dispose()}
+                    [void]$observation.Handle.WaitForExit(20000)
+                }
+            }
+            Update-DDLaunchObservation $observation $arm $token $launch $i $session
+            Read-Signals
+            $r.Exited=$observation.Exited;$r.ExitCode=$observation.ExitCode
+            $safe=$observation.Exited -and -not $observation.ForeignObserved -and -not $observation.IdentityUnknown -and $r.OwnedProcess
+            if(-not $safe -or $r.ExitCode -ne 0 -or $r.Signals['quit-accepted'] -cne 'native-force-quit'){$r.Issues+=@('normal-exit-unverified')}
+        }catch{$r.Issues+=@('launch-final-evidence');$safe=$false}
+        finally{if($observation.Handle){$observation.Handle.Dispose()}}
+    }elseif(-not $r.Requested){$safe=$true}
+    if($installed -and $safe){
+        try{
+            $lock=Enter-DDDeploymentLock $root
+            try{
+                Assert-Closed
+                if((Get-DDHash $adapter) -cne $probeHash){throw 'tex-probe-ownership'}
+                [IO.File]::Delete($adapter);$r.ProbeRemoved=$true
+            }finally{$lock.Dispose()}
+        }catch{$r.Issues+=@('probe-cleanup-deferred');$safe=$false}
+    }
+    if($r.Requested -and $safe){
+        try{
+            Assert-Closed
+            $r.RuntimeUnchanged=(Get-DDHash $plugin) -ceq $accepted
+            $r.JournalUnchanged=(Get-DDHash $journal) -ceq $journalHash
+            $r.LoaderUnchanged=(Get-DDLoaderState $root) -ceq 'Pinned'
+            $r.PresetTransactionUnchanged=(OptionalHash $txn) -ceq $txnHash
+            $after=Read-DDPresetBytes $cfg
+            $r.CfgByteIdentical=$after.Hash -ceq $cfgBefore.Hash
+            # The exact prior public runtime-header normalization is the only allowed difference.
+            # Do not write/restore over a concurrent user edit.
+            $r.CfgEffectiveUnchanged=($r.CfgByteIdentical -or (Test-DDPresetRuntimeEquivalent $after.Bytes $cfgBefore.Bytes))
+            $r.ReferenceUnchanged=(Get-DDHash $story) -ceq $referenceHash -and (Read-DDReferencePlan (Split-Path -Parent $PSScriptRoot) $i).ManifestSHA256 -ceq $workloadHash
+            Assert-DDDirectoryTree $dataRoot
+            $r.RecoveryClear=-not((Test-Path -LiteralPath $dataRoot -PathType Container) -and @(Get-ChildItem -LiteralPath $dataRoot -Directory -Filter 'SaveFile_*' -Force).Count)
+            if(-not($r.RuntimeUnchanged -and $r.JournalUnchanged -and $r.LoaderUnchanged -and $r.PresetTransactionUnchanged -and $r.CfgEffectiveUnchanged -and $r.ReferenceUnchanged -and $r.RecoveryClear) -or (Test-DDOtherExtensions $root)){$r.Issues+=@('postcheck-incomplete');$safe=$false}
+        }catch{$r.Issues+=@('postcheck-error');$safe=$false}
+    }
+    if($armCreated -and $safe){
+        try{Remove-OwnScratch;$r.ScratchRemoved=$true}catch{$r.Issues+=@('scratch-cleanup-deferred')}
+    }elseif($armCreated){
+        # Revoke only our permit; retain private diagnostic scratch and any installed
+        # inert adapter until its owned process exit is verified. Never kill a process.
+        try{
+            $permit=Join-Path $arm 'permit'
+            if((Test-Path -LiteralPath $permit -PathType Leaf) -and ([IO.File]::ReadAllText($permit) -ceq 'tex-v1-apply')){[IO.File]::Delete($permit)}
+        }catch{}
+        $r.Issues+=@('owned-cleanup-deferred')
+    }
+    if($r.Status -ceq 'observed' -and -not $r.Issues.Count){$r.Status='smoke-observed';$r.Stage='complete'}
+    elseif($r.Status -ceq 'observed' -or ($r.Status -ceq 'prepared' -and ($r.Issues.Count -or -not $r.ScratchRemoved))){$r.Status='incomplete'}
+    Write-Output ('TEX_LIVE_RECEIPT '+($r|ConvertTo-Json -Depth 10 -Compress))
+}
+if($r.Status -cnotin @('prepared','smoke-observed')){throw 'tex-live-incomplete'}
+){throw 'tex-smoke-incomplete'}
     foreach($phase in @('before','after')){
         $rows=@($r.Signals['samples-'+$phase] -split '\r?\n'|Where-Object {$_})
         if($rows.Count -ne 5){throw 'tex-sample-count'}

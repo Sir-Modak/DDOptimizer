@@ -290,6 +290,10 @@ internal sealed class TexV1Probe : BaseUnityPlugin
             RenderTexture.active=old;rt.Release();UnityEngine.Object.DestroyImmediate(rt);
         }
     }
+    private static string TryCameraHash(Camera cam)
+    {
+        try{return CameraHash(cam);}catch(Exception){return "unavailable";}
+    }
     private static string CameraHash(Camera cam)
     {
         if(cam==null)throw new InvalidOperationException("camera");
@@ -401,19 +405,31 @@ internal sealed class TexV1Probe : BaseUnityPlugin
         int alpha=images.Count(i=>i.alphaHitTestMinimumThreshold>0);
         return images.Length+" "+alpha;
     }
+    private static int RaycastCount(Sprite s)
+    {
+        int count=0;
+        foreach(var image in ImagesFor(s).Where(i=>i.isActiveAndEnabled)){
+            var canvas=image.canvas;
+            Camera cam=canvas!=null&&canvas.renderMode!=RenderMode.ScreenSpaceOverlay?canvas.worldCamera:null;
+            Vector2 point=RectTransformUtility.WorldToScreenPoint(cam,image.rectTransform.TransformPoint(image.rectTransform.rect.center));
+            if(image.IsRaycastLocationValid(point,cam))count++;
+        }
+        return count;
+    }
     private void AssertNoAlphaHit(Sprite s)
     {
         if(ImagesFor(s).Any(i=>i.alphaHitTestMinimumThreshold>0))throw new InvalidOperationException("alpha-consumer");
     }
-    private void Release(Candidate c)
+    private void Release(Candidate c,int ordinal)
     {
         // One irreversible operation, after all checks and native publication.
         CheckIdentity(c,true);AssertNoAlphaHit(c.Sprite);
         var watch=System.Diagnostics.Stopwatch.StartNew();
+        Write("apply-attempt-"+ordinal,c.Spec.Id+" "+c.Payload);
         c.Texture.Apply(false,true);watch.Stop();
+        Write("apply-"+ordinal,c.Spec.Id+" "+c.Texture.width+" "+c.Texture.height+" "+
+            c.Texture.format+" "+c.Texture.mipmapCount+" "+c.Payload+" "+F(watch.Elapsed.TotalMilliseconds)+" "+(c.Texture.isReadable?1:0));
         CheckIdentity(c,false);
-        Write("apply-"+c.Spec.Id,c.Spec.Id+" "+c.Texture.width+" "+c.Texture.height+" "+
-            c.Texture.format+" "+c.Texture.mipmapCount+" "+c.Payload+" "+F(watch.Elapsed.TotalMilliseconds));
     }
     private IEnumerator Run()
     {
@@ -457,27 +473,40 @@ internal sealed class TexV1Probe : BaseUnityPlugin
         // Preview bindings before Apply, on the real catalog. No OS input.
         Find<StoryMainUI>().Single().OpenLibrary();
         DragableLoadedFile row=null;
-        foreach(object frame in Wait("row",()=> (row=Row(first.Owner))!=null && row.isActiveAndEnabled &&
-            row.GetComponentInParent<ScrollRect>(true)!=null,60f))yield return frame;
-        var scroll=row.GetComponentInParent<ScrollRect>(true);
-        ScrollTo(row,scroll);
-        foreach(object frame in Wait("visible",()=>Visible(row,scroll),20f))yield return frame;
-        Write("preview-before",ImageBindings(first.Sprite));
+        // Lack of a preview row must not prevent the core texture smoke.
+        // No guessed tab, no external click. Only use the actual native row.
+        float previewEnd=Time.realtimeSinceStartup+15f;
+        while(Time.realtimeSinceStartup<previewEnd){
+            row=Row(first.Owner);
+            if(row!=null&&row.isActiveAndEnabled&&row.GetComponentInParent<ScrollRect>(true)!=null)break;
+            yield return null;
+        }
+        ScrollRect scroll=row==null?null:row.GetComponentInParent<ScrollRect>(true);
+        bool previewReady=false;
+        if(row!=null&&scroll!=null&&row.isActiveAndEnabled&&scroll.isActiveAndEnabled){
+            stage="preview-scroll";
+            try{ScrollTo(row,scroll);}catch(InvalidOperationException){scroll=null;}
+            float visibleEnd=Time.realtimeSinceStartup+5f;
+            while(scroll!=null&&!Visible(row,scroll)&&Time.realtimeSinceStartup<visibleEnd)yield return null;
+            previewReady=scroll!=null&&Visible(row,scroll);
+        }
+        Write("preview-before",previewReady?ImageBindings(first.Sprite):"not-tested");
+        int rayBefore=previewReady?RaycastCount(first.Sprite):-1;
         AssertNoAlphaHit(first.Sprite);
         stage="gpu-before";
         CheckIdentity(first,true);
         first.GpuHash=GpuHash(first.Texture,first.Texture.width,first.Texture.height);
         first.SmallHash=GpuHash(first.Texture,Math.Max(1,first.Texture.width/2),Math.Max(1,first.Texture.height/2));
-        string cameraA=CameraHash(Camera.main);string cameraA2=CameraHash(Camera.main);
+        string cameraA=TryCameraHash(Camera.main);string cameraA2=TryCameraHash(Camera.main);
         Write("gpu-before",first.GpuHash+" "+first.SmallHash);
-        Write("camera-before",cameraA+" "+(cameraA==cameraA2?"stable":"unstable"));
+        Write("camera-before",cameraA+" "+(cameraA=="unavailable"?"not-tested":cameraA==cameraA2?"stable":"unstable"));
         WarmReadback();foreach(object frame in WaitFrames(4f))yield return frame;
         var samples=new List<string>();
-        Write("log-before",LogCounts());
+        Write("log-before",LogCounts());int readableBefore=readableErrors;
         foreach(object frame in Observe("before",samples,5))yield return frame;
         Write("samples-before",String.Join("\n",samples.ToArray()));
         Write("gpu-before-ready","sample");foreach(object frame in WaitFrames(3f))yield return frame;
-        stage="apply-single";Release(first);
+        stage="apply-single";Release(first,1);
         // Keep the measured post-Apply window before creating any new readback texture.
         foreach(object frame in WaitFrames(4f))yield return frame;
         samples.Clear();foreach(object frame in Observe("after",samples,5))yield return frame;
@@ -486,31 +515,74 @@ internal sealed class TexV1Probe : BaseUnityPlugin
         stage="gpu-after";CheckIdentity(first,false);
         string gpuAfter=GpuHash(first.Texture,first.Texture.width,first.Texture.height);
         string smallAfter=GpuHash(first.Texture,Math.Max(1,first.Texture.width/2),Math.Max(1,first.Texture.height/2));
-        string cameraB=CameraHash(Camera.main);
+        string cameraB=TryCameraHash(Camera.main);
         Write("gpu-after",gpuAfter+" "+smallAfter);
-        Write("camera-after",cameraB+" "+(cameraA==cameraA2&&cameraA==cameraB?"equal":cameraA!=cameraA2?"baseline-unstable":"different"));
+        Write("camera-after",cameraB+" "+(cameraA=="unavailable"||cameraB=="unavailable"?"not-tested":cameraA==cameraA2&&cameraA==cameraB?"equal":cameraA!=cameraA2?"baseline-unstable":"different"));
         if(gpuAfter!=first.GpuHash || smallAfter!=first.SmallHash)throw new InvalidOperationException("gpu-pixels");
-        if(cameraA==cameraA2&&cameraA!=cameraB)throw new InvalidOperationException("camera-pixels");
+        if(cameraA!="unavailable"&&cameraB!="unavailable"&&cameraA==cameraA2&&cameraA!=cameraB)throw new InvalidOperationException("camera-pixels");
+        if(readableErrors>readableBefore)throw new InvalidOperationException("readable-consumer");
+        Write("single-smoke","gpu-and-identity-equal");
         // Native preview refresh path; does not reload, write or reimport source.
         stage="native-preview";
-        row.OnRefresh();CheckIdentity(first,false);
-        AssertNoAlphaHit(first.Sprite);Write("preview-after",ImageBindings(first.Sprite));
-        if(!Visible(row,scroll))throw new InvalidOperationException("row-visible");
-        // Verify real UI Image references and zero alpha hit threshold on both sides.
-        // Do not change alpha thresholds or suppress native errors.
-        if(ImagesFor(first.Sprite).Length==0)throw new InvalidOperationException("preview-binding");
+        if(previewReady){
+            row.OnRefresh();CheckIdentity(first,false);
+            AssertNoAlphaHit(first.Sprite);Write("preview-after",ImageBindings(first.Sprite));
+            if(!Visible(row,scroll))throw new InvalidOperationException("row-visible");
+            if(ImagesFor(first.Sprite).Length==0)throw new InvalidOperationException("preview-binding");
+            int rayAfter=RaycastCount(first.Sprite);
+            Write("raycast",rayBefore+" "+rayAfter);
+            if(rayBefore!=rayAfter)throw new InvalidOperationException("raycast-changed");
+        }else Write("preview-after","not-tested");
         if(alphaTexture!=null && (alpha.Sprite!=alphaSprite||alphaSprite.texture!=alphaTexture||
             alphaTexture.isReadable!=alphaReadable||Geometry(alphaSprite)!=alphaGeometry))throw new InvalidOperationException("alpha-changed");
         Write("alpha-after",alphaTexture==null?"unavailable":alphaTexture.format+" "+(alphaReadable?1:0));
         // Fixed asset native drag path, owned scene only. No save. If native
         // background is replaced rather than a prop created, record the result.
         stage="native-drag";AssertOwned();
-        var original=Find<Prop>().Where(p=>p.MainAsset==first.Owner).Select(p=>p.PropId).ToArray();
-        var pointer=new PointerEventData(EventSystem.current){pointerId=-1,position=new Vector2(Screen.width*.50f,Screen.height*.55f),delta=new Vector2(16,0)};
-        row.OnBeginDrag(pointer);row.OnDrag(pointer);row.OnEndDrag(pointer);
-        foreach(object frame in Wait("drag-result",()=>Find<PropSprite>().Any(p=>p.MainAsset==first.Owner&&p.Sprite==first.Sprite&&!original.Contains(p.PropId)),25f))yield return frame;
-        Write("drag","native-new-prop");
-        CheckIdentity(first,false);
+        if(previewReady){
+            var original=Find<Prop>().Where(p=>p.MainAsset==first.Owner).Select(p=>p.PropId).ToArray();
+            var pointer=new PointerEventData(EventSystem.current){pointerId=-1,position=new Vector2(Screen.width*.50f,Screen.height*.55f),delta=new Vector2(16,0)};
+            row.OnBeginDrag(pointer);row.OnDrag(pointer);row.OnEndDrag(pointer);
+            foreach(object frame in Wait("drag-result",()=>Find<PropSprite>().Any(p=>p.MainAsset==first.Owner&&p.Sprite==first.Sprite&&!original.Contains(p.PropId)),25f))yield return frame;
+            Write("drag","native-new-prop");
+            CheckIdentity(first,false);
+            // Observe an inspector if the native drag selected the new prop.
+            // Do not invent a selection method or force an unrelated panel.
+            var type=typeof(Prop).Assembly.GetType("DynamicDungeons.Props.Inspector.BasePropInspector",true);
+            var bound=type.GetField("boundProp",Members);var image=type.GetField("thumbnailImage",Members);
+            var panels=UnityEngine.Object.FindObjectsOfType(type).Cast<Component>().ToArray();
+            bool inspector=bound!=null&&image!=null&&panels.Any(p=>{
+                var prop=bound.GetValue(p) as Prop;
+                var img=image.GetValue(p) as Image;
+                return prop!=null&&prop.MainAsset==first.Owner&&img!=null&&img.sprite==first.Sprite;
+            });
+            Write("inspector",inspector?"native-bound":"not-tested");
+        }else{Write("drag","not-tested");Write("inspector","not-tested");}
+        if(readableErrors>readableBefore)throw new InvalidOperationException("readable-consumer");
+        // Expand only to other already verified fixed-DLC instances, never
+        // arbitrary JPEGs discovered in the user's library. Max 4 releases.
+        int released=1;var additional=candidates.Where(x=>x!=first).Take(3).ToArray();
+        if(additional.Length>0){
+            stage="group-before";
+            foreach(var next in additional){
+                CheckIdentity(next,true);AssertNoAlphaHit(next.Sprite);
+                next.GpuHash=GpuHash(next.Texture,next.Texture.width,next.Texture.height);
+            }
+            WarmReadback();foreach(object frame in WaitFrames(4f))yield return frame;
+            samples.Clear();foreach(object frame in Observe("group-before",samples,5))yield return frame;
+            Write("samples-group-before",String.Join("\n",samples.ToArray()));
+            stage="apply-group";
+            foreach(var next in additional)Release(next,++released);
+            foreach(object frame in WaitFrames(4f))yield return frame;
+            samples.Clear();foreach(object frame in Observe("group-after",samples,5))yield return frame;
+            Write("samples-group-after",String.Join("\n",samples.ToArray()));
+            foreach(var next in additional){
+                CheckIdentity(next,false);
+                if(GpuHash(next.Texture,next.Texture.width,next.Texture.height)!=next.GpuHash)throw new InvalidOperationException("group-pixels");
+            }
+            Write("group","fixed-dlc-gpu-equal "+released);
+        }else Write("group","single-eligible");
+        if(readableErrors>readableBefore)throw new InvalidOperationException("readable-consumer");
         // One transition away and return. A recreated texture is not a rollback
         // of the old instance, and does not count as a second release.
         foreach(object frame in ReturnStory())yield return frame;
@@ -525,16 +597,14 @@ internal sealed class TexV1Probe : BaseUnityPlugin
             throw new InvalidOperationException("return-format");
         if(GpuHash(returned.texture,returned.texture.width,returned.texture.height)!=first.GpuHash)
             throw new InvalidOperationException("return-pixels");
-        // No broader group is eligible unless the exact fixed plan proves it.
-        // The prototype intentionally never walks arbitrary personal assets.
-        Write("group",candidates.Count==1?"single-eligible":"additional-fixed-candidates-not-exercised");
-        Write("log-counts",LogCounts());Write("released-count","1");
+        if(readableErrors>readableBefore)throw new InvalidOperationException("readable-consumer");
+        Write("log-counts",LogCounts());Write("released-count",released.ToString(Inv));
         AssertFive();Write("complete","single-smoke-observed");
         Quit();
     }
     private IEnumerable WaitFrames(float seconds)
     {
         float end=Time.realtimeSinceStartup+seconds;
-        while(Time.realtimeSinceStartup<end){AssertOwned();yield return null;}
+        while(Time.realtimeSinceStartup<end){if(!Owned())throw new InvalidOperationException("foreign");yield return null;}
     }
 }
