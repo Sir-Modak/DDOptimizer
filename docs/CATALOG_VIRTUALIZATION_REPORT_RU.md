@@ -77,3 +77,31 @@ A1 partial; A2 not-run; A3 not-confirmed → §3 STOP. Не создавать C
 ### Live A1 — структурный результат
 
 [49138304427](https://github.com/Sir-Modak/DDOptimizer/actions/runs/49138304427), commit 975ff1dc, baseline-observed, 20 окон, 5 циклов. 845 зарегистрированных ресурсов; 641 уникальная живая активная строка в целевом scroll content, 19 групп (3–75 элементов), 7–12 строк пересекали viewport в выбранных позициях. Grid 100×120, spacing 10, padding right 20, parent width 368; измеренные высоты соответствуют трём колонкам. Viewport 400×534.2, content height 29594. CreateDragable 845 вызовов / 126.852 ms суммарно по наблюдаемому пути; layout hook 36 calls, 36 queued, 0 forced (не полный native rebuild count). Открытие до обнаружения строк 7.9894 ms. Все 20 окон Unity focus=1, agreement=0 — не пригодны для причинной CPU/FPS дельты; Mono Process вернул 0 для Private/WS, эти показатели **unavailable**, не нулевая память. ExitCode=0, собственный probe удалён, runtime/journal/loader/preset/reference и cfg побайтно неизменны, recovery clear, scratch removed. Резерв по количеству UI-объектов доказан, пользовательский выигрыш ещё нет. Перед рискованным изменением layout требуется только адресная оценка стоимости живых UI-объектов и исправление недоступных метрик: native process memory и один UI census, один короткий цикл, без повторного полного baseline. Offline compile/dry-run [49138741614](https://github.com/Sir-Modak/DDOptimizer/actions/runs/49138741614) PASS.
+
+
+### Завершение текущего feasibility cycle
+
+[49138812506](https://github.com/Sir-Modak/DDOptimizer/actions/runs/49138812506), revision d3317856a3cdcd5556c349a68f285b1d58811a09, probe SHA256 7D00F5DF470E05A28BF130CC07F88209EBEB95B15F4F18BD67A5C8C7C6B1ADC8: фактически выполнен адресный cost diagnostic на разрешённом DESKTOP-CR6BKMP. 4 окна, 8.1896 s, тот же manifest 845, 641/641 строк, 19 групп, viewport 7–12 строк. Под всеми корнями 18 934 уникальных Unity GameObject/Component (суммарный census объектов, не число строк). GetRuntimeMemorySizeLong вернул недоступные значения для всех 18 934; размер UI в байтах не установлен, нулевой расход не доказан. Native GetProcessMemoryInfo исправил недоступный Mono memory counter. Четыре окна: Unity focus=0, native focus=0, epoch delta=0, agreement=1; не сравнивать причинно с предыдущим A1 (agreement=0/20 и иной observer). GPU counters, native layout total, destruction counter — unavailable.
+
+| Метрика | A1: 20 окон / 40.1026 s | Cost diagnostic: 4 окна / 8.1896 s |
+|---|---:|---:|
+| Живые/активные строки | 641/641 | 641/641 |
+| Пересечение viewport | 7–12 | 7–12 |
+| CPU процесса, median / P95 / max, % | 8.478 / 10.246 / 10.304 | 8.251 / 9.832 / 9.832 |
+| CPU MAD, п.п. | 0.387 | 0.138 |
+| Private commit median / max, MiB | unavailable | 4952.91 / 5177.69 |
+| Working Set median / max, MiB | unavailable | 2258.73 / 2288.23 |
+| Private / WS MAD, MiB | unavailable | 37.43 / 5.78 |
+| Первая frame latency после scroll, median / P95 / max, ms | 12.504 / 18.100 / 65.372 | 17.776 / 73.720 / 73.720 |
+| Медиана оконных frame P95, ms | 13.047 | 23.295 |
+| Худшая наблюдавшаяся frame latency, ms | 211.595 | 230.297 |
+| CreateDragable, count / elapsed ms | 845 / 126.852 | 845 / 199.914 |
+| Layout hook calls/queued/forced | 36/36/0 | 16/16/0 |
+
+Frame latency = интервал между итерациями Unity Update, не camera FPS; P95 вычислен по наблюдаемым оконным значениям, не объединённым исходным кадрам. Первичные aggregates — CAT_LIVE_RECEIPT в указанных Actions jobs 151157094014 и 151158699407. Структурный результат повторён в двух процессах. 629–634 из 641 строк не пересекают viewport в выбранных позициях (98.1–98.9%); это не оценка возможной экономии RAM/CPU. Наибольшая отдельная группа 75 строк (11.7% целевого каталога до overscan); сложность глобальной виртуализации выше, чем гипотеза одного плоского grid.
+
+**Решение: baseline и разрешённый QA-путь подтверждены; CAT-V1 остаётся NO-GO для изменения runtime/интеграции в текущем gate.** Не доказано отсутствие потенциальной пользы. Структурный резерв существенен, но стоимость 641 строк не выделена из нагрузки приложения, открытие уже созданного каталога занимает 8–11 ms до обнаружения строк, суммарный путь создания 845 строк 127–200 ms, а задержки кадров не атрибутированы к layout/строкам. Недоступность Profiler.GetRuntimeMemorySizeLong не заменять оценкой памяти на объект. A/B не проводился, пороги 2×MAD не применялись.
+
+Безопасность отдельного ограниченного PoC тоже не подтверждена: на реальном grid parent native row lifecycle хранит cached parent, поисковый listener и refreshed delegate; TempLoaded переживает закрытие меню, DeleteUserAsset читает текущий binding. Перепривязка может направить действие на иной ресурс в общей библиотеке. Обсуждён вариант bounded materialization без повторной привязки живой строки (native creator + explicit unbind + восстановление полной геометрии и native order), но безопасный атомарный rollback и реакция на удаление/refresh/drag не доказаны. Не считать такой вариант готовым или практически испытанным. Создание полноценной альтернативной layout/search lifecycle инфраструктуры ради одной группы без доказанной пользовательской пользы не оправдано в рамках ограниченного CAT-V1. Не заменять реализацию SetActive-only опытом и не ослаблять требования §4–5. Решение о более дорогом исследовании — за куратором, не автоматический следующий этап.
+
+Все три live запуска завершились штатно с ExitCode=0; во всех receipts ProbeRemoved=true, RuntimeUnchanged=true, JournalUnchanged=true, LoaderUnchanged=true, PresetTransactionUnchanged=true, CfgByteIdentical=true, ReferenceUnchanged=true, RecoveryClear=true, ScratchRemoved=true. Оригинальный runtime не заменялся, пять оптимизаций active. Скомпилированные QA observer copies сохранены в отдельных временных prepared-каталогах; live scratch и установленный DDScenario.dll удалены. Полный rollback shared profile не заявляется. Ошибки наблюдателя (неверное предположение о header ancestor и зависимость CS0012) устранены. Прототип виртуализации, offline fixtures кандидата, B-arm, candidate DLL и продуктовый релиз не созданы. Не требовать нового действия владельца. Передать куратору решение и evidence для независимой проверки.
