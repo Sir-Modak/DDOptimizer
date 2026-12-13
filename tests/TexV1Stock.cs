@@ -39,6 +39,27 @@ internal static class TexV1Stock
     static ulong Num(List<Field> f,int id,bool required){var x=One(f,id,0,required);return x==null?0:x.Number;}
     static byte[] Bytes(List<Field> f,int id,bool required){var x=One(f,id,2,required);return x==null?null:x.Bytes;}
     static string Str(List<Field> f,int id){var x=Bytes(f,id,false);return x==null?"":new UTF8Encoding(false,true).GetString(x);}
+    static Depot ReadV4(BinaryReader br,Depot d)
+    {
+        if(br.ReadUInt32()!=4||br.ReadUInt32().ToString()!=d.Id||br.ReadUInt64().ToString()!=d.Gid)throw new InvalidDataException("v4-identity");
+        br.ReadUInt32();d.Encrypted=br.ReadUInt32()!=0;
+        br.ReadUInt64();br.ReadUInt64();br.ReadUInt32();
+        uint count=br.ReadUInt32(),length=br.ReadUInt32();
+        br.ReadUInt32();br.ReadUInt32();br.ReadUInt32();
+        long end=br.BaseStream.Position+length;
+        if(end+4!=br.BaseStream.Length||count>100000)throw new InvalidDataException("v4-length");
+        while(br.BaseStream.Position<end){
+            var name=new List<byte>();byte ch;
+            while((ch=br.ReadByte())!=0){if(name.Count>4096)throw new InvalidDataException("v4-name");name.Add(ch);}
+            var e=new Entry{Name=new UTF8Encoding(false,true).GetString(name.ToArray()),Size=br.ReadUInt64(),Flags=br.ReadUInt32(),Content=br.ReadBytes(20),NameHash=br.ReadBytes(20)};
+            uint chunks=br.ReadUInt32();
+            long skip=(long)chunks*40;
+            if(skip>end-br.BaseStream.Position||e.Content.Length!=20||e.NameHash.Length!=20)throw new InvalidDataException("v4-entry");
+            br.BaseStream.Position+=skip;d.Entries.Add(e);
+        }
+        if(d.Entries.Count!=count||br.BaseStream.Position!=end||br.ReadUInt32()!=0x16349781)throw new InvalidDataException("v4-end");
+        return d;
+    }
     static Depot Read(string path)
     {
         var d=new Depot();var n=Path.GetFileNameWithoutExtension(path).Split('_');if(n.Length!=2)throw new InvalidDataException();
@@ -46,17 +67,20 @@ internal static class TexV1Stock
         byte[] payload=null,meta=null,signature=null;
         using(var stream=File.OpenRead(path))using(var br=new BinaryReader(stream)){
             if(stream.Length>8*1024*1024)throw new InvalidDataException();
+            uint first=br.ReadUInt32();
+            if(first==0x16349781)return ReadV4(br,d);
+            stream.Position=0;
             bool ended=false;
             while(stream.Position<stream.Length){
                 uint magic=br.ReadUInt32();if(magic==0x32C415AB){ended=true;break;}
-                int size=br.ReadInt32();if(size<1||size>stream.Length-stream.Position)throw new InvalidDataException();
+                int size=br.ReadInt32();if(size<0||size>stream.Length-stream.Position)throw new InvalidDataException("section-size");
                 var data=br.ReadBytes(size);
                 if(magic==0x71F617D0&&payload==null)payload=data;
                 else if(magic==0x1F4812BE&&meta==null)meta=data;
                 else if(magic==0x1B81B817&&signature==null)signature=data;
-                else throw new InvalidDataException();
+                else throw new InvalidDataException("section-magic-"+magic.ToString("X8"));
             }
-            if(!ended||stream.Position!=stream.Length||payload==null||meta==null||signature==null)throw new InvalidDataException();
+            if(!ended||stream.Position!=stream.Length||payload==null||meta==null||signature==null)throw new InvalidDataException("sections");
         }
         var md=Fields(meta);
         if(Num(md,1,true).ToString()!=d.Id||Num(md,2,true).ToString()!=d.Gid)throw new InvalidDataException();
@@ -141,6 +165,6 @@ internal static class TexV1Stock
             File.WriteAllLines(output,lines,new UTF8Encoding(false));
             Console.WriteLine("TEX_STOCK_RESULT "+mapped+" "+verified+" "+candidates.Count+" "+selected.Length);
             return 0;
-        }catch(Exception e){Console.WriteLine("TEX_STOCK_ERROR "+e.GetType().Name);return 1;}
+        }catch(Exception e){Console.WriteLine("TEX_STOCK_ERROR "+e.GetType().Name+(e is InvalidDataException&&System.Text.RegularExpressions.Regex.IsMatch(e.Message,@"^(v4|section)[a-zA-Z0-9-]*$")?" "+e.Message:""));return 1;}
     }
 }
