@@ -203,7 +203,7 @@ internal sealed class CatalogV1Probe : BaseUnityPlugin
             int matched=headers.Count(h=>h.Parent==parent);
             GridLayoutGroup grid=parent.GetComponent<GridLayoutGroup>();
             LayoutGroup layout=parent.GetComponent<LayoutGroup>();
-            string geometry=grid==null?"non-grid":String.Join(" ",new[]{F(grid.cellSize.x),F(grid.cellSize.y),F(grid.spacing.x),F(grid.spacing.y),grid.padding.left.ToString(),grid.padding.right.ToString(),grid.padding.top.ToString(),grid.padding.bottom.ToString(),grid.constraint.ToString(),grid.constraintCount.ToString(),grid.startAxis.ToString(),grid.startCorner.ToString(),grid.childAlignment.ToString()});
+            string geometry=grid==null?"non-grid":String.Join(" ",new[]{F(grid.cellSize.x),F(grid.cellSize.y),F(grid.spacing.x),F(grid.spacing.y),grid.padding.left.ToString(),grid.padding.right.ToString(),grid.padding.top.ToString(),grid.padding.bottom.ToString(),grid.constraint.ToString(),grid.constraintCount.ToString(),grid.startAxis.ToString(),grid.startCorner.ToString(),Convert.ToString(typeof(LayoutGroup).GetProperty("childAlignment").GetValue(grid,null),Inv)});
             var top=g.Select(r=>r.TopLevelGameObject).Where(t=>t!=null).Distinct().ToArray();
             int direct=top.Count(t=>t.transform.parent==parent);
             int rects=top.Count(t=>t.transform is RectTransform);
