@@ -10,16 +10,16 @@ using BepInEx;
 using HarmonyLib;
 using UnityEngine;
 
-[assembly: AssemblyVersion("0.2.5.0")]
+[assembly: AssemblyVersion("0.2.6.0")]
 
 [BepInPlugin(Id, "DD Optimizer", Version)]
 public sealed class DDOptimizer : BaseUnityPlugin
 {
     internal const string Id = "org.ddoptimizer.core";
-    private const string Version = "0.2.5";
+    private const string Version = "0.2.6";
     private const string GameHash = CompatibilityGate.GameSHA256;
     private static DDOptimizer measurement;
-    private Harmony harmony, layoutHarmony, lazyHarmony, importHarmony;
+    private Harmony harmony, layoutHarmony, lazyHarmony, importHarmony, staticHarmony;
     private string layoutState = "disabled", lazyState = "disabled", allocationState = "disabled";
     private bool quitting, report, fpsChanged, vsyncChanged, previews, decoders;
     private int pid, previousFps, previousVsync, appliedFps;
@@ -30,7 +30,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
     private StatusOverlay statusOverlay;
     private MainMenuGate menuGate;
     private CompatibilityResult compatibility;
-    private bool generalEnabled, requestedPreviews, requestedDecoders, requestedDirect, requestedLayout, requestedLazy;
+    private bool generalEnabled, requestedPreviews, requestedDecoders, requestedDirect, requestedLayout, requestedLazy, requestedStatic;
     private bool initializationFailed, controlMode, trialMode;
     private float nextStatusRefresh;
     private double lastFrameTime;
@@ -56,6 +56,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
         requestedDirect = direct;
         requestedLayout = layout;
         requestedLazy = lazy;
+        requestedStatic = Config.Bind("StaticTextures", "ReleaseStockCpuCopy", false, "Release CPU copies of eight verified stock backgrounds; restart to change.").Value && !trial;
         int edge = Math.Max(128, Math.Min(4096, Config.Bind("Thumbnails", "MinimumEdgeToReleaseCpuCopy", 512,
             "Minimum long edge of a video preview eligible for CPU-copy release.").Value));
         int fps = Config.Bind("Performance", "MaxFPS", 0, "FPS cap when VSync is off. Set 0 to disable.").Value;
@@ -192,6 +193,13 @@ public sealed class DDOptimizer : BaseUnityPlugin
                 }
             }
 
+            if (requestedStatic)
+            {
+                staticHarmony = new Harmony(Id + ".static");
+                try { StaticTexturePatch.Install(staticHarmony, game, Thread.CurrentThread.ManagedThreadId, report); }
+                catch (Exception ex) { StaticTexturePatch.Disable(); staticHarmony.UnpatchSelf(); staticHarmony=null; Logger.LogWarning("Static texture address guard rejected: " + ex.GetType().Name); }
+            }
+
             previousFps = Application.targetFrameRate;
             previousVsync = QualitySettings.vSyncCount;
             if (fps > 0 && (previousVsync == 0 || overrideVsync))
@@ -314,6 +322,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
     private void Update()
     {
         if (lazyState == "active") CatalogTexturePatch.Tick();
+        if (StaticTexturePatch.Active) StaticTexturePatch.Tick();
         if (Time.realtimeSinceStartup >= nextStatusRefresh)
         {
             nextStatusRefresh = Time.realtimeSinceStartup + 1f;
@@ -366,34 +375,36 @@ public sealed class DDOptimizer : BaseUnityPlugin
         if (requestedLayout) { requested++; if (layoutState == "active" && CatalogLayoutPatch.Active) active++; }
         if (requestedLazy) { requested++; if (lazyState == "active" && CatalogTexturePatch.Active) active++; }
 
+        if (requestedStatic) { requested++; if (StaticTexturePatch.Active) active++; }
+        int total = requestedStatic ? 6 : 5;
         if (requested == 0)
         {
             SetUserStatus(OptimizerUserState.Disabled,
                 "DDOptimizer " + Version + " — ОТКЛЮЧЁН (0/5)",
                 "Все пять оптимизаций отключены настройками.");
         }
-        else if (active == requested && requested == 5)
+        else if (active == requested && requested == total)
         {
             SetUserStatus(OptimizerUserState.Active,
-                "DDOptimizer " + Version + " — РАБОТАЕТ (5/5)",
+                "DDOptimizer " + Version + " — РАБОТАЕТ (" + total + "/" + total + ")",
                 null);
         }
         else if (active == requested)
         {
             SetUserStatus(OptimizerUserState.Partial,
-                "DDOptimizer " + Version + " — РАБОТАЕТ ПО НАСТРОЙКАМ (" + active + "/5)",
-                (5 - requested) + " оптимизаций отключено в конфигурации.");
+                "DDOptimizer " + Version + " — РАБОТАЕТ ПО НАСТРОЙКАМ (" + active + "/" + total + ")",
+                (total - requested) + " оптимизаций отключено в конфигурации.");
         }
         else if (active > 0)
         {
             SetUserStatus(OptimizerUserState.Partial,
-                "DDOptimizer " + Version + " — ЧАСТИЧНО (" + active + "/5)",
+                "DDOptimizer " + Version + " — ЧАСТИЧНО (" + active + "/" + total + ")",
                 "Часть запрошенных оптимизаций отключена защитными проверками.");
         }
         else
         {
             SetUserStatus(OptimizerUserState.Error,
-                "DDOptimizer " + Version + " — НЕ РАБОТАЕТ (0/5)",
+                "DDOptimizer " + Version + " — НЕ РАБОТАЕТ (0/" + total + ")",
                 "Запрошенные оптимизации не активировались.");
         }
 
@@ -437,6 +448,8 @@ public sealed class DDOptimizer : BaseUnityPlugin
 
     private void RemovePatch()
     {
+        StaticTexturePatch.Disable();
+        if (staticHarmony != null) { staticHarmony.UnpatchSelf(); staticHarmony=null; }
         if (lazyHarmony != null)
         {
             lazyHarmony.UnpatchSelf();
@@ -462,7 +475,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
         fpsChanged = vsyncChanged = false;
     }
 
-    private void OnApplicationQuit() { quitting = true; if (sessionMonitor != null) sessionMonitor.Stop(true); }
+    private void OnApplicationQuit() { quitting = true; StaticTexturePatch.Disable(); if (sessionMonitor != null) sessionMonitor.Stop(true); }
 
     private void OnDestroy()
     {

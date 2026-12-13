@@ -1,4 +1,4 @@
-DDOptimizer 0.2.5 — установка
+DDOptimizer 0.2.6 — установка
 
 DDOptimizer — мод-оптимизатор для Dynamic Dungeons Editor на Windows x64.
 
