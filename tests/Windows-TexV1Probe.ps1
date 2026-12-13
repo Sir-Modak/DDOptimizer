@@ -29,8 +29,8 @@ try{
     $fixtureDiag=@(& $csc /nologo /target:exe /platform:anycpu /optimize+ ('/out:'+$fixture) $policy 2>&1)
     if($LASTEXITCODE -ne 0){$r.FixtureCompileCodes=@([regex]::Matches(($fixtureDiag -join ' '),'\bCS\d{4}\b')|ForEach-Object Value);throw 'tex-fixture-compile'}
     $fixtureResult=@(& $fixture 2>&1)
-    if($LASTEXITCODE -ne 0 -or ($fixtureResult -join ' ') -cne 'TEX_POLICY_PASS 22'){throw 'tex-fixture-failed'}
-    $r.Fixture='22 PASS'
+    if($LASTEXITCODE -ne 0 -or ($fixtureResult -join ' ') -cne 'TEX_POLICY_PASS 26'){throw 'tex-fixture-failed'}
+    $r.Fixture='26 PASS'
     $args=@('/nologo','/noconfig','/nostdlib+','/target:library','/platform:anycpu','/optimize+','/debug-',('/out:'+$out))
     $args+=@($refs|ForEach-Object{'/reference:'+$_})
     $diag=@(& $csc @args $source $policy 2>&1)
@@ -49,8 +49,21 @@ try{
         [void][IO.Directory]::CreateDirectory($dest)
         [IO.File]::Copy($out,(Join-Path $dest 'DDScenario.dll'),$false)
         if((Get-DDHash (Join-Path $dest 'DDScenario.dll')) -cne $r.ProbeSHA256){throw 'tex-prepared-copy'}
+        $stock=Join-Path ([IO.Path]::GetTempPath()) 'ddoptimizer-tex-stock-49158654665'
+        $stockFile=Get-DDSafePath $stock 'stock.tsv'
+        if((Get-DDHash $stockFile) -cne '873F6A347189B0A0E5CA25F9FF39C71ED92C425A85FB321BDE9B996ACB2548B7'){throw 'tex-stock-identity'}
+        $rows=@([IO.File]::ReadAllLines($stockFile)|Select-Object -First 8)
+        if($rows.Count -ne 8){throw 'tex-stock-subset'}
+        [IO.File]::WriteAllLines((Join-Path $dest 'group.tsv'),[string[]]$rows,[Text.UTF8Encoding]::new($false))
+        $r.AllowlistSHA256=Get-DDHash (Join-Path $dest 'group.tsv')
+        $r.StockRun='49158654665';$r.AllowlistCount=8
+        $key=New-Object byte[] 32
+        $rng=[Security.Cryptography.RandomNumberGenerator]::Create()
+        try{$rng.GetBytes($key)}finally{$rng.Dispose()}
+        [IO.File]::WriteAllBytes((Join-Path $dest 'manifest-key'),$key)
+        $r.ManifestKeySHA256=Get-DDHash (Join-Path $dest 'manifest-key')
         $r.PreparedRun=$env:GITHUB_RUN_ID
-        $meta=[ordered]@{SourceSHA256=$r.SourceSHA256;PolicySHA256=$r.PolicySHA256;ProbeSHA256=$r.ProbeSHA256;ReferenceHashes=$r.ReferenceHashes;Revision=$env:GITHUB_SHA}
+        $meta=[ordered]@{SourceSHA256=$r.SourceSHA256;PolicySHA256=$r.PolicySHA256;AllowlistSHA256=$r.AllowlistSHA256;ManifestKeySHA256=$r.ManifestKeySHA256;ProbeSHA256=$r.ProbeSHA256;ReferenceHashes=$r.ReferenceHashes;Revision=$env:GITHUB_SHA}
         [IO.File]::WriteAllText((Join-Path $dest 'identity.json'),($meta|ConvertTo-Json -Depth 6 -Compress),[Text.UTF8Encoding]::new($false))
     }
     $r.Status='compiled';$r.Stage='complete'

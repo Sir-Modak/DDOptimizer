@@ -38,6 +38,9 @@ internal sealed class TexV1Probe : BaseUnityPlugin
     private int focusEpoch;
     private float nextPermitCheck;
     private bool armed, quitRequested;
+    private string mode;
+    private string permitValue;
+    private string allowlistHash;
     private static readonly CultureInfo Inv=CultureInfo.InvariantCulture;
     private string StoryPath { get { return Path.Combine(root,"scenario.ddstory"); } }
     [DllImport("user32.dll")]private static extern IntPtr GetForegroundWindow();
@@ -52,10 +55,15 @@ internal sealed class TexV1Probe : BaseUnityPlugin
         root=Path.Combine(Path.GetTempPath(),"ddoptimizer-tex-v1-"+args[at+1]);
         try{
             string permit=Path.Combine(root,"permit");
-            if(!File.Exists(permit) || File.ReadAllText(permit)!="tex-v1-apply" ||
+            if(!File.Exists(permit)){root=null;return;}
+            permitValue=File.ReadAllText(permit);
+            mode=permitValue=="tex-v1-control"?"control":permitValue=="tex-v1-group-apply"?"group-apply":null;
+            if(mode==null ||
                 !File.Exists(StoryPath) || Hash(StoryPath)!="50EDB829929720E67F6016151EBFCDC47F995BC6B7BE0F94645C75161369B702"){
                 root=null;return;
             }
+            allowlistHash=File.ReadAllText(Path.Combine(root,"allowlist-hash"));
+            if(!System.Text.RegularExpressions.Regex.IsMatch(allowlistHash,@"^[A-F0-9]{64}$")||Hash(Path.Combine(root,"group.tsv"))!=allowlistHash){root=null;return;}
             using(var p=System.Diagnostics.Process.GetCurrentProcess())Write("pid",p.Id.ToString(Inv));
             armed=true;Application.logMessageReceived+=Log;
             scenario=Run();
@@ -75,7 +83,7 @@ internal sealed class TexV1Probe : BaseUnityPlugin
     }
     private bool PermitValid()
     {
-        try{return File.ReadAllText(Path.Combine(root,"permit"))=="tex-v1-apply";}
+        try{return mode!=null && File.ReadAllText(Path.Combine(root,"permit"))==permitValue;}
         catch{return false;}
     }
     private void Disarm()
@@ -149,7 +157,7 @@ internal sealed class TexV1Probe : BaseUnityPlugin
     private string LogCounts(){return errors+" "+textureErrors+" "+readableErrors;}
     private sealed class AssetSpec
     {
-        public string Id,Source,Path,Sha;
+        public string Id,Source,Path,Sha,Role;
         public int Width,Height;
         public long Bytes;
     }
@@ -168,7 +176,7 @@ internal sealed class TexV1Probe : BaseUnityPlugin
         var list=File.ReadAllLines(Path.Combine(root,"reference-plan"),Encoding.UTF8).Select(line=>{
             var a=line.Split('\t');
             if(a.Length!=11)throw new InvalidDataException("plan");
-            return new AssetSpec{Id=a[0],Source=a[2],Path=Encoding.UTF8.GetString(Convert.FromBase64String(a[3])),
+            return new AssetSpec{Id=a[0],Role=a[1],Source=a[2],Path=Encoding.UTF8.GetString(Convert.FromBase64String(a[3])),
                 Width=int.Parse(a[4],Inv),Height=int.Parse(a[5],Inv),Bytes=long.Parse(a[9],Inv),Sha=a[10]};
         }).ToArray();
         if(list.Length!=13 || list.Select(a=>a.Id).Distinct().Count()!=13)throw new InvalidDataException("plan-count");
@@ -423,6 +431,7 @@ internal sealed class TexV1Probe : BaseUnityPlugin
     private void Release(Candidate c,int ordinal)
     {
         // One irreversible operation, after all checks and native publication.
+        if(!TexV1Policy.ShouldRelease(mode))throw new InvalidOperationException("mode");
         CheckIdentity(c,true);AssertNoAlphaHit(c.Sprite);
         var watch=System.Diagnostics.Stopwatch.StartNew();
         Write("apply-attempt-"+ordinal,c.Spec.Id+" "+c.Payload);
@@ -431,218 +440,260 @@ internal sealed class TexV1Probe : BaseUnityPlugin
             c.Texture.format+" "+c.Texture.mipmapCount+" "+c.Payload+" "+F(watch.Elapsed.TotalMilliseconds)+" "+(c.Texture.isReadable?1:0));
         CheckIdentity(c,false);
     }
+
+    private AssetSpec[] GroupPlan(AssetSpec fixedMap)
+    {
+        if(Hash(Path.Combine(root,"group.tsv"))!=allowlistHash)throw new InvalidOperationException("allowlist");
+        var list=File.ReadAllLines(Path.Combine(root,"group.tsv"),Encoding.UTF8).Select(line=>{
+            var a=line.Split('\t');
+            if(a.Length!=12||!System.Text.RegularExpressions.Regex.IsMatch(a[0],@"^stock-\d{2}$")||
+                a[1]!="background"||a[2]!="DLC"||
+                !System.Text.RegularExpressions.Regex.IsMatch(a[11],@"^\d+ \d+ [A-F0-9]{64} [A-F0-9]{40} [A-F0-9]{40}$"))
+                throw new InvalidDataException("stock-proof");
+            var spec=new AssetSpec{Id=a[0],Role=a[1],Source=a[2],Path=Encoding.UTF8.GetString(Convert.FromBase64String(a[3])),
+                Width=int.Parse(a[4],Inv),Height=int.Parse(a[5],Inv),Bytes=long.Parse(a[9],Inv),Sha=a[10]};
+            if(!SafeSource(spec))throw new InvalidOperationException("stock-source");
+            return spec;
+        }).ToArray();
+        if(list.Length<2||list.Length>8||list.Select(x=>x.Id).Distinct().Count()!=list.Length||
+           list.Select(x=>x.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=list.Length)
+            throw new InvalidOperationException("stock-count");
+        if(list.Count(x=>SamePath(x.Path,fixedMap.Path)&&x.Sha==fixedMap.Sha)!=1)throw new InvalidOperationException("stock-map");
+        return list;
+    }
+    private static string Fingerprint(LoadedFile[] all,byte[] key)
+    {
+        using(var mac=new HMACSHA256(key))using(var stream=new MemoryStream()){
+            using(var w=new BinaryWriter(stream,Encoding.UTF8,true)){
+                w.Write(all.Length);
+                foreach(var f in all.OrderBy(x=>x.Path,StringComparer.Ordinal).ThenBy(x=>x.GetType().FullName,StringComparer.Ordinal)){
+                    w.Write(f.Path??"");w.Write(f.GetType().FullName);w.Write(f.LastModifiedTime.Ticks);
+                }
+            }
+            return BitConverter.ToString(mac.ComputeHash(stream.ToArray())).Replace("-","");
+        }
+    }
+    private static string ListStamp(List<Candidate> list)
+    {
+        return String.Join("\n",list.Select(c=>c.Spec.Id+" "+c.Texture.width+" "+c.Texture.height+" "+
+            c.Texture.format+" "+c.Texture.mipmapCount+" "+c.Payload).ToArray());
+    }
+    private static long Pending()
+    {return Convert.ToInt64(StaticValue("CatalogTexturePatch","Pending"),Inv);}
+    private IEnumerable Ready(OpenFileHandler loader,List<Candidate> list,bool readable,byte[] key,string manifest)
+    {
+        // Objective readiness: same registered identity, zero pending thumbnail
+        // work for 3 consecutive 2-second boundaries, no instance replacement.
+        // No post-hoc rejection of unfavorable memory values.
+        int stable=0;float end=Time.realtimeSinceStartup+60f;
+        while(stable<3){
+            foreach(object frame in WaitFrames(2f))yield return frame;
+            foreach(var c in list)CheckIdentity(c,readable);
+            if(Fingerprint(Registered(loader),key)==manifest&&Pending()==0)stable++;else stable=0;
+            if(Time.realtimeSinceStartup>=end)throw new TimeoutException("readiness");
+        }
+    }
+    private static Component SpritePanel()
+    {
+        Type type=typeof(DragableLoadedFile).Assembly.GetType("DynamicDungeons.FileHandling.UI.LoadedFilesVisualizer",true);
+        var field=type.GetField("spritePanel",Members);
+        if(field==null)throw new MissingFieldException("sprite-panel");
+        var visualizers=UnityEngine.Object.FindObjectsOfType(type,true).Cast<Component>().ToArray();
+        if(visualizers.Length!=1)return null;
+        return field.GetValue(visualizers[0]) as Component;
+    }
+    private static bool Inside(Transform item,Transform ancestor)
+    {return item==ancestor||item.IsChildOf(ancestor);}
+    private static bool OpenSpriteTab(Component panel)
+    {
+        // Native WindowManager.windows -> WindowItem.windowAnimator and
+        // windowName, identified by ancestry, not by guessing a tab label.
+        Type type=typeof(DragableLoadedFile).Assembly.GetType("Michsky.UI.ModernUIPack.WindowManager",true);
+        var listField=type.GetField("windows",Members);
+        var open=type.GetMethod("OpenPanel",Members,null,new[]{typeof(string)},null);
+        if(listField==null||open==null)return false;
+        Component match=null;string name=null;int matches=0;
+        foreach(var manager in UnityEngine.Object.FindObjectsOfType(type,true).Cast<Component>()){
+            var windows=listField.GetValue(manager) as IList;
+            if(windows==null)continue;
+            foreach(var item in windows){
+                if(item==null)continue;
+                var a=item.GetType().GetField("windowAnimator",Members);
+                var n=item.GetType().GetField("windowName",Members);
+                if(a==null||n==null)continue;
+                var animator=a.GetValue(item) as Animator;var label=n.GetValue(item) as string;
+                if(animator!=null&&!String.IsNullOrEmpty(label)&&Inside(panel.transform,animator.transform)){
+                    // Prefer the closest owning window if library is nested.
+                    if(match!=null&&Inside(animator.transform,match.transform)){}
+                    match=manager;name=label;matches++;
+                }
+            }
+        }
+        // Ambiguous nested ownership is not a license to invoke arbitrary UI.
+        if(matches!=1||match==null)return false;
+        open.Invoke(match,new object[]{name});return true;
+    }
+    private static DragableLoadedFile NativeRow(Component panel,LoadedSprite owner)
+    {
+        if(panel==null)return null;
+        var rows=panel.GetComponentsInChildren<DragableLoadedFile>(true).Where(r=>r.LoadedFile==owner).ToArray();
+        return rows.Length==1?rows[0]:null;
+    }
+    private static bool RefreshRow(DragableLoadedFile row,Candidate c)
+    {
+        if(row==null||row.LoadedFile!=c.Owner)return false;
+        var type=typeof(DragableLoadedFile);var field=type.GetField("image",Members);var sibling=type.GetField("siblingsImage",Members);
+        if(field==null||sibling==null)return false;
+        var a=field.GetValue(row) as Image;var b=sibling.GetValue(row) as Image;
+        if(a==null||b==null||a.sprite!=c.Sprite||b.sprite!=c.Sprite)return false;
+        row.OnRefresh();
+        return row.LoadedFile==c.Owner&&a.sprite==c.Sprite&&b.sprite==c.Sprite;
+    }
     private IEnumerator Run()
     {
         foreach(object frame in Wait("permit",()=>File.Exists(Path.Combine(root,"start")),60f))yield return frame;
-        foreach(object frame in Wait("menu",()=>Find<SaveFileStorage>().Length==1 && Find<CampaignLoader>().Length==1,90f))yield return frame;
+        foreach(object frame in Wait("menu",()=>Find<SaveFileStorage>().Length==1&&Find<CampaignLoader>().Length==1,90f))yield return frame;
         storage=Find<SaveFileStorage>().Single();
-        if(storage.IsSaveFileOpen || Find<StoryMainUI>().Length!=0)throw new InvalidOperationException("open");
-        AssertFive();Write("features","1 1 1 1 1");
-        var plan=Plan();var spec=plan.Single(x=>x.Id=="static-background");
-        if(!SafeSource(spec))throw new InvalidOperationException("fixed-source");
+        if(storage.IsSaveFileOpen||Find<StoryMainUI>().Length!=0)throw new InvalidOperationException("open");
+        AssertFive();Write("features","1 1 1 1 1");Write("mode",mode);Write("allowlist",allowlistHash);
+        var plan=Plan();var spec=plan.Single(x=>x.Id=="static-background");var stock=GroupPlan(spec);
+        byte[] key=File.ReadAllBytes(Path.Combine(root,"manifest-key"));if(key.Length!=32)throw new InvalidOperationException("manifest-key");
         storage.OpenSaveFile(StoryPath,null,null);
         foreach(object frame in EnterStory(1))yield return frame;
-        foreach(object frame in Wait("static-map",()=>Map()!=null&&Map().Sprite!=null&&Map().MainAsset!=null&&
-            SamePath(Map().MainAsset.Path,spec.Path),90f))yield return frame;
+        foreach(object frame in Wait("static-map",()=>Map()!=null&&Map().Sprite!=null&&Map().MainAsset!=null&&SamePath(Map().MainAsset.Path,spec.Path),90f))yield return frame;
         var loader=Find<OpenFileHandler>().Single();
         foreach(object frame in Wait("registered",()=>Registered(loader).Length>=845,90f))yield return frame;
-        var all=Registered(loader);Write("manifest-count",all.Length.ToString(Inv));
-        var map=Map();var seen=new HashSet<int>();
-        var candidates=new List<Candidate>();
-        // Fixed QA DLC set only; the fixed PNG is small, so this workload
-        // may yield just one eligible texture. Do not silently widen scope.
-        foreach(var a in plan.Where(a=>a.Source=="DLC" &&
-            (a.Id=="static-background"||a.Id=="tile")).OrderBy(a=>a.Id=="static-background"?0:1)){
-            foreach(var owner in all.Where(x=>SamePath(x.Path,a.Path))){
-                var c=Select(a,owner,all,seen);
-                if(c!=null)candidates.Add(c);
-            }
+        var all=Registered(loader);var manifest=Fingerprint(all,key);
+        Write("manifest-count",all.Length.ToString(Inv));Write("manifest",manifest);
+        var candidates=new List<Candidate>();var seen=new HashSet<int>();
+        foreach(var a in stock.OrderBy(x=>SamePath(x.Path,spec.Path)?0:1).ThenBy(x=>x.Id,StringComparer.Ordinal)){
+            var matches=all.Where(x=>SamePath(x.Path,a.Path)).ToArray();
+            if(matches.Length!=1)continue;
+            var candidate=Select(a,matches[0],all,seen);
+            if(candidate!=null)candidates.Add(candidate);
         }
-        Write("eligible",candidates.Count.ToString(Inv));
-        var first=candidates.SingleOrDefault(c=>c.Spec.Id=="static-background"&&c.Owner==map.MainAsset&&c.Sprite==map.Sprite);
-        if(first==null)throw new InvalidOperationException("fixed-identity-ineligible");
-        // Record alpha control from an already bound fixed QA prop, never mutate it.
-        // Wait for the already loaded fixed alpha prop(s) to settle. Native
-        // serialization may resolve to an identical service copy.
-        stage="alpha-control";
-        LoadedSprite alpha=null;
-        float alphaEnd=Time.realtimeSinceStartup+15f;
-        while(alpha==null && Time.realtimeSinceStartup<alphaEnd){
-            foreach(var p in Find<PropSprite>()){
-                var owner=p.MainAsset as LoadedSprite;var s=p.Sprite;
-                if(owner==null||s==null||s.texture==null||owner.Asset!=s||
-                   (s.texture.format!=TextureFormat.ARGB32&&s.texture.format!=TextureFormat.RGBA32))continue;
-                var match=plan.FirstOrDefault(a=>(a.Id=="ship"||a.Id=="leviathan")&&
-                    s.texture.width==a.Width&&s.texture.height==a.Height&&SamePath(a.Path,owner.Path));
-                if(match!=null){alpha=owner;break;}
-            }
-            if(alpha==null){
-                // Fixed small DLC tile is also a valid alpha negative control.
-                var tile=plan.Single(x=>x.Id=="tile");
-                alpha=Registered(loader).OfType<LoadedSprite>().FirstOrDefault(x=>SamePath(x.Path,tile.Path)&&x.Asset!=null&&
-                    x.Asset.texture!=null&&(x.Asset.texture.format==TextureFormat.ARGB32||x.Asset.texture.format==TextureFormat.RGBA32));
-            }
-            if(alpha==null)yield return null;
+        Write("eligible",candidates.Count.ToString(Inv));Write("candidate-list",ListStamp(candidates));
+        if(candidates.Count<2||candidates.Count>8||candidates[0].Owner!=Map().MainAsset||candidates[0].Sprite!=Map().Sprite)
+            throw new InvalidOperationException("group-eligibility");
+        Write("payload",candidates.Sum(x=>x.Payload).ToString(Inv));
+        // Use the same fixed alpha control in both fresh processes.
+        LoadedSprite alpha=null;var tile=plan.Single(x=>x.Id=="tile");
+        foreach(object frame in Wait("alpha-control",()=>{
+            alpha=Registered(loader).OfType<LoadedSprite>().FirstOrDefault(x=>SamePath(x.Path,tile.Path)&&x.Asset!=null&&
+                x.Asset.texture!=null&&(x.Asset.texture.format==TextureFormat.ARGB32||x.Asset.texture.format==TextureFormat.RGBA32)&&x.Asset.texture.isReadable);
+            return alpha!=null;
+        },30f))yield return frame;
+        Sprite alphaSprite=alpha.Asset;Texture2D alphaTexture=alphaSprite.texture;string alphaGeometry=Geometry(alphaSprite);
+        Write("alpha-before",alphaTexture.format+" 1");
+        foreach(var t in candidates){CheckIdentity(t,true);AssertNoAlphaHit(t.Sprite);}
+        stage="group-pre-readback";
+        foreach(var t in candidates){
+            t.GpuHash=GpuHash(t.Texture,t.Texture.width,t.Texture.height);
+            t.SmallHash=GpuHash(t.Texture,Math.Max(1,t.Texture.width/2),Math.Max(1,t.Texture.height/2));
         }
-        Sprite alphaSprite=alpha==null?null:alpha.Asset;
-        Texture2D alphaTexture=alphaSprite==null?null:alphaSprite.texture;
-        string alphaGeometry=alphaSprite==null?null:Geometry(alphaSprite);
-        bool alphaReadable=alphaTexture!=null&&alphaTexture.isReadable;
-        Write("alpha-before",alphaTexture==null?"unavailable":alphaTexture.format+" "+(alphaReadable?1:0));
-        // Preview bindings before Apply, on the real catalog. No OS input.
-        Find<StoryMainUI>().Single().OpenLibrary();
-        DragableLoadedFile row=null;
-        // Lack of a preview row must not prevent the core texture smoke.
-        // No guessed tab, no external click. Only use the actual native row.
-        float previewEnd=Time.realtimeSinceStartup+15f;
-        while(Time.realtimeSinceStartup<previewEnd){
-            row=Row(first.Owner);
-            if(row!=null&&row.isActiveAndEnabled&&row.GetComponentInParent<ScrollRect>(true)!=null)break;
-            yield return null;
-        }
-        ScrollRect scroll=row==null?null:row.GetComponentInParent<ScrollRect>(true);
-        bool previewReady=false;
-        if(row!=null&&scroll!=null&&row.isActiveAndEnabled&&scroll.isActiveAndEnabled){
-            stage="preview-scroll";
-            try{ScrollTo(row,scroll);}catch(InvalidOperationException){scroll=null;}
-            float visibleEnd=Time.realtimeSinceStartup+5f;
-            while(scroll!=null&&!Visible(row,scroll)&&Time.realtimeSinceStartup<visibleEnd)yield return null;
-            previewReady=scroll!=null&&Visible(row,scroll);
-        }
-        Write("preview-before",previewReady?ImageBindings(first.Sprite):"not-tested");
-        int rayBefore=previewReady?RaycastCount(first.Sprite):-1;
-        AssertNoAlphaHit(first.Sprite);
-        stage="gpu-before";
-        CheckIdentity(first,true);
-        first.GpuHash=GpuHash(first.Texture,first.Texture.width,first.Texture.height);
-        first.SmallHash=GpuHash(first.Texture,Math.Max(1,first.Texture.width/2),Math.Max(1,first.Texture.height/2));
-        Write("gpu-before",first.GpuHash+" "+first.SmallHash);
-        // Initial equal adjacent renders do NOT establish long-term camera
-        // stability. Capture control drift before Apply, then an immediate
-        // before/after pair without any Unity Update between the two.
-        string cameraStart=TryCameraHash(Camera.main);
-        Write("camera-start",cameraStart);
-        WarmReadback();foreach(object frame in WaitFrames(4f))yield return frame;
-        var samples=new List<string>();
+        Write("gpu-before",String.Join("\n",candidates.Select(t=>t.Spec.Id+" "+t.GpuHash+" "+t.SmallHash).ToArray()));
+        // Symmetric readback/GC and readiness in both arms. No readback or GC in sample windows.
+        WarmReadback();foreach(object frame in Ready(loader,candidates,true,key,manifest))yield return frame;
+        Write("settings",Screen.width+" "+Screen.height+" "+Display.displays.Length+" "+QualitySettings.vSyncCount+" "+Application.targetFrameRate+" "+F(Camera.main.orthographicSize));
         Write("log-before",LogCounts());int readableBefore=readableErrors;
-        foreach(object frame in Observe("control",samples,5))yield return frame;
-        Write("samples-control",String.Join("\n",samples.ToArray()));
-        samples.Clear();foreach(object frame in Observe("before",samples,5))yield return frame;
+        var samples=new List<string>();
+        foreach(object frame in Observe("before",samples,5))yield return frame;
         Write("samples-before",String.Join("\n",samples.ToArray()));
         Write("gpu-before-ready","sample");foreach(object frame in WaitFrames(3f))yield return frame;
-        stage="camera-immediate";
-        string cameraA=TryCameraHash(Camera.main);string cameraA2=TryCameraHash(Camera.main);
-        Write("camera-before",cameraA+" "+(cameraA=="unavailable"?"not-tested":cameraA==cameraA2?"stable":"unstable"));
-        Write("camera-control",cameraStart=="unavailable"||cameraA=="unavailable"?"not-tested":cameraStart==cameraA?"equal":"drift-without-apply");
-        stage="apply-single";Release(first,1);
-        string cameraImmediate=TryCameraHash(Camera.main);
-        string cameraImmediate2=TryCameraHash(Camera.main);
-        Write("camera-immediate",cameraImmediate+" "+cameraImmediate2+" "+
-            (cameraA=="unavailable"||cameraA2=="unavailable"||cameraImmediate=="unavailable"||cameraImmediate2=="unavailable"?"not-tested":
-             cameraA!=cameraA2||cameraImmediate!=cameraImmediate2?"unstable":cameraA==cameraImmediate?"equal":"different"));
-        // Clear only our temporary GPU readbacks before the post window.
-        WarmReadback();
-        // Keep the measured post-Apply window before creating any new readback texture.
-        foreach(object frame in WaitFrames(4f))yield return frame;
+        stage="group-camera-before";
+        string a1=TryCameraHash(Camera.main),a2=TryCameraHash(Camera.main);
+        Write("camera-before",a1+" "+a2);
+        // Same serial per-instance GPU verification in both arms. No frame yield
+        // between immediate camera pair. Stop at the first identity/pixel failure.
+        int released=0;var pixelLines=new List<string>();
+        for(int i=0;i<candidates.Count;i++){
+            var t=candidates[i];stage="group-instance-"+t.Spec.Id;
+            CheckIdentity(t,true);AssertNoAlphaHit(t.Sprite);
+            if(TexV1Policy.ShouldRelease(mode)){Release(t,i+1);released++;}
+            CheckIdentity(t,mode=="control");
+            string full=GpuHash(t.Texture,t.Texture.width,t.Texture.height);
+            string small=GpuHash(t.Texture,Math.Max(1,t.Texture.width/2),Math.Max(1,t.Texture.height/2));
+            Write("checked-"+(i+1),t.Spec.Id+" "+full+" "+small+" "+(t.Texture.isReadable?1:0));
+            if(full!=t.GpuHash||small!=t.SmallHash)throw new InvalidOperationException("pixels");
+            if(readableErrors>readableBefore)throw new InvalidOperationException("readability");
+            pixelLines.Add(t.Spec.Id+" "+full+" "+small);
+        }
+        Write("gpu-after",String.Join("\n",pixelLines.ToArray()));
+        string b1=TryCameraHash(Camera.main),b2=TryCameraHash(Camera.main);
+        string camera=a1=="unavailable"||a2=="unavailable"||b1=="unavailable"||b2=="unavailable"?"not-tested":
+            a1!=a2||b1!=b2?"unstable":a1==b1?"equal":"different";
+        Write("camera-immediate",b1+" "+b2+" "+camera);
+        if(camera=="different")throw new InvalidOperationException("camera");
+        WarmReadback();foreach(object frame in Ready(loader,candidates,mode=="control",key,manifest))yield return frame;
         samples.Clear();foreach(object frame in Observe("after",samples,5))yield return frame;
         Write("samples-after",String.Join("\n",samples.ToArray()));
         Write("gpu-after-ready","sample");foreach(object frame in WaitFrames(3f))yield return frame;
-        stage="gpu-after";CheckIdentity(first,false);
-        string gpuAfter=GpuHash(first.Texture,first.Texture.width,first.Texture.height);
-        string smallAfter=GpuHash(first.Texture,Math.Max(1,first.Texture.width/2),Math.Max(1,first.Texture.height/2));
-        string cameraB=TryCameraHash(Camera.main);
-        Write("gpu-after",gpuAfter+" "+smallAfter);
-        Write("camera-after",cameraB+" "+(cameraImmediate=="unavailable"||cameraB=="unavailable"?"not-tested":cameraImmediate==cameraB?"equal":"delayed-drift"));
-        if(gpuAfter!=first.GpuHash || smallAfter!=first.SmallHash){stage="gpu-pixel-mismatch";throw new InvalidOperationException("gpu-pixels");}
-        if(cameraA!="unavailable"&&cameraA2!="unavailable"&&cameraImmediate!="unavailable"&&cameraImmediate2!="unavailable"&&
-            cameraA==cameraA2&&cameraImmediate==cameraImmediate2&&cameraA!=cameraImmediate){
-            stage="immediate-camera-mismatch";throw new InvalidOperationException("camera-pixels");
+        if(Fingerprint(Registered(loader),key)!=manifest)throw new InvalidOperationException("manifest-changed");
+        // Consumer tests after quantitative windows. Native panel association
+        // is exact even when the tab has not yet been visibly opened.
+        stage="native-panel";
+        Find<StoryMainUI>().Single().OpenLibrary();
+        Component panel=null;float panelEnd=Time.realtimeSinceStartup+20f;
+        while(panel==null&&Time.realtimeSinceStartup<panelEnd){panel=SpritePanel();yield return null;}
+        bool opened=panel!=null&&OpenSpriteTab(panel);
+        Write("panel",panel==null?"not-tested":opened?"native-tab-bound":"native-sprite-panel");
+        foreach(object frame in WaitFrames(2f))yield return frame;
+        int refreshed=0,visible=0;Candidate dragCandidate=null;DragableLoadedFile dragRow=null;
+        foreach(var t in candidates){
+            var row=NativeRow(panel,t.Owner);
+            if(row==null)continue;
+            if(!RefreshRow(row,t))throw new InvalidOperationException("native-refresh");
+            CheckIdentity(t,mode=="control");AssertNoAlphaHit(t.Sprite);refreshed++;
+            var scroll=row.GetComponentInParent<ScrollRect>(true);
+            if(row.isActiveAndEnabled&&scroll!=null&&scroll.isActiveAndEnabled){
+                try{ScrollTo(row,scroll);}catch(InvalidOperationException){continue;}
+                foreach(object frame in WaitFrames(.5f))yield return frame;
+                if(Visible(row,scroll)){visible++;RaycastCount(t.Sprite);dragCandidate=t;dragRow=row;break;}
+            }
         }
-        if(readableErrors>readableBefore)throw new InvalidOperationException("readable-consumer");
-        Write("single-smoke","gpu-and-identity-equal");
-        // Native preview refresh path; does not reload, write or reimport source.
-        stage="native-preview";
-        if(previewReady){
-            row.OnRefresh();CheckIdentity(first,false);
-            AssertNoAlphaHit(first.Sprite);Write("preview-after",ImageBindings(first.Sprite));
-            if(!Visible(row,scroll))throw new InvalidOperationException("row-visible");
-            if(ImagesFor(first.Sprite).Length==0)throw new InvalidOperationException("preview-binding");
-            int rayAfter=RaycastCount(first.Sprite);
-            Write("raycast",rayBefore+" "+rayAfter);
-            if(rayBefore!=rayAfter)throw new InvalidOperationException("raycast-changed");
-        }else Write("preview-after","not-tested");
-        if(alphaTexture!=null && (alpha.Asset!=alphaSprite||alphaSprite.texture!=alphaTexture||
-            alphaTexture.isReadable!=alphaReadable||Geometry(alphaSprite)!=alphaGeometry))throw new InvalidOperationException("alpha-changed");
-        Write("alpha-after",alphaTexture==null?"unavailable":alphaTexture.format+" "+(alphaReadable?1:0));
-        // Fixed asset native drag path, owned scene only. No save. If native
-        // background is replaced rather than a prop created, record the result.
-        stage="native-drag";AssertOwned();
-        if(previewReady){
-            var original=Find<Prop>().Where(p=>p.MainAsset==first.Owner).Select(p=>p.PropId).ToArray();
+        Write("preview",refreshed+" "+visible);
+        // Actual native drag only for a currently visible row, in owned scratch.
+        stage="native-drag";
+        if(dragRow!=null&&dragCandidate!=null){
+            AssertOwned();
+            var existing=Find<Prop>().Where(p=>p.MainAsset==dragCandidate.Owner).Select(p=>p.PropId).ToArray();
             var pointer=new PointerEventData(EventSystem.current){pointerId=-1,position=new Vector2(Screen.width*.50f,Screen.height*.55f),delta=new Vector2(16,0)};
-            row.OnBeginDrag(pointer);row.OnDrag(pointer);row.OnEndDrag(pointer);
-            foreach(object frame in Wait("drag-result",()=>Find<PropSprite>().Any(p=>p.MainAsset==first.Owner&&p.Sprite==first.Sprite&&!original.Contains(p.PropId)),25f))yield return frame;
-            Write("drag","native-new-prop");
-            CheckIdentity(first,false);
-            // Observe an inspector if the native drag selected the new prop.
-            // Do not invent a selection method or force an unrelated panel.
+            dragRow.OnBeginDrag(pointer);dragRow.OnDrag(pointer);dragRow.OnEndDrag(pointer);
+            foreach(object frame in Wait("drag-result",()=>Find<PropSprite>().Any(p=>p.MainAsset==dragCandidate.Owner&&p.Sprite==dragCandidate.Sprite&&!existing.Contains(p.PropId)),25f))yield return frame;
+            Write("drag","native-new-prop "+dragCandidate.Spec.Id);CheckIdentity(dragCandidate,mode=="control");
             var type=typeof(Prop).Assembly.GetType("DynamicDungeons.Props.Inspector.BasePropInspector",true);
             var bound=type.GetField("boundProp",Members);var image=type.GetField("thumbnailImage",Members);
-            var panels=UnityEngine.Object.FindObjectsOfType(type).Cast<Component>().ToArray();
-            bool inspector=bound!=null&&image!=null&&panels.Any(p=>{
-                var prop=bound.GetValue(p) as Prop;
-                var img=image.GetValue(p) as Image;
-                return prop!=null&&prop.MainAsset==first.Owner&&img!=null&&img.sprite==first.Sprite;
+            bool inspector=bound!=null&&image!=null&&UnityEngine.Object.FindObjectsOfType(type).Cast<Component>().Any(p=>{
+                var prop=bound.GetValue(p) as Prop;var img=image.GetValue(p) as Image;
+                return prop!=null&&prop.MainAsset==dragCandidate.Owner&&img!=null&&img.sprite==dragCandidate.Sprite;
             });
             Write("inspector",inspector?"native-bound":"not-tested");
         }else{Write("drag","not-tested");Write("inspector","not-tested");}
-        if(readableErrors>readableBefore)throw new InvalidOperationException("readable-consumer");
-        // Expand only to other already verified fixed-DLC instances, never
-        // arbitrary JPEGs discovered in the user's library. Max 4 releases.
-        int released=1;var additional=candidates.Where(x=>x!=first).Take(3).ToArray();
-        if(additional.Length>0){
-            stage="group-before";
-            foreach(var next in additional){
-                CheckIdentity(next,true);AssertNoAlphaHit(next.Sprite);
-                next.GpuHash=GpuHash(next.Texture,next.Texture.width,next.Texture.height);
-            }
-            WarmReadback();foreach(object frame in WaitFrames(4f))yield return frame;
-            samples.Clear();foreach(object frame in Observe("group-before",samples,5))yield return frame;
-            Write("samples-group-before",String.Join("\n",samples.ToArray()));
-            stage="apply-group";
-            foreach(var next in additional)Release(next,++released);
-            foreach(object frame in WaitFrames(4f))yield return frame;
-            samples.Clear();foreach(object frame in Observe("group-after",samples,5))yield return frame;
-            Write("samples-group-after",String.Join("\n",samples.ToArray()));
-            foreach(var next in additional){
-                CheckIdentity(next,false);
-                if(GpuHash(next.Texture,next.Texture.width,next.Texture.height)!=next.GpuHash)throw new InvalidOperationException("group-pixels");
-            }
-            Write("group","fixed-dlc-gpu-equal "+released);
-        }else Write("group","single-eligible");
-        if(readableErrors>readableBefore)throw new InvalidOperationException("readable-consumer");
-        // One transition away and return. A recreated texture is not a rollback
-        // of the old instance, and does not count as a second release.
+        if(alpha.Asset!=alphaSprite||alphaSprite.texture!=alphaTexture||!alphaTexture.isReadable||Geometry(alphaSprite)!=alphaGeometry)
+            throw new InvalidOperationException("alpha");
+        Write("alpha-after",alphaTexture.format+" 1");
+        if(readableErrors>readableBefore)throw new InvalidOperationException("readability");
         foreach(object frame in ReturnStory())yield return frame;
         foreach(object frame in EnterStory(0))yield return frame;
         foreach(object frame in ReturnStory())yield return frame;
         foreach(object frame in EnterStory(1))yield return frame;
-        foreach(object frame in Wait("static-return-map",()=>Map()!=null&&Map().MainAsset!=null&&Map().Sprite!=null&&SamePath(Map().MainAsset.Path,spec.Path),90f))yield return frame;
-        var returned=Map().Sprite;
-        Write("transition",returned.texture.width+" "+returned.texture.height+" "+returned.texture.format+" "+
-            returned.texture.mipmapCount+" "+(returned.texture.isReadable?1:0)+" "+(returned.texture==first.Texture?"same":"recreated"));
-        if(returned.texture.width!=spec.Width||returned.texture.height!=spec.Height||returned.texture.format!=TextureFormat.RGB24)
-            throw new InvalidOperationException("return-format");
-        if(GpuHash(returned.texture,returned.texture.width,returned.texture.height)!=first.GpuHash)
-            throw new InvalidOperationException("return-pixels");
-        if(readableErrors>readableBefore)throw new InvalidOperationException("readable-consumer");
-        Write("log-counts",LogCounts());Write("released-count",released.ToString(Inv));
-        AssertFive();Write("complete","single-smoke-observed");
-        Quit();
+        foreach(object frame in Wait("return-map",()=>Map()!=null&&Map().MainAsset==candidates[0].Owner&&Map().Sprite==candidates[0].Sprite,90f))yield return frame;
+        stage="transition-group";
+        var registered=Registered(Find<OpenFileHandler>().Single());
+        foreach(var t in candidates){
+            CheckIdentity(t,mode=="control");
+            if(!registered.Any(x=>object.ReferenceEquals(x,t.Owner))||
+                GpuHash(t.Texture,t.Texture.width,t.Texture.height)!=t.GpuHash)
+                throw new InvalidOperationException("return-instance");
+        }
+        Write("transition","same "+candidates.Count);
+        if(readableErrors>readableBefore)throw new InvalidOperationException("readability");
+        Write("log-counts",LogCounts());Write("released-count",released.ToString(Inv));AssertFive();
+        Write("complete","group-observed");Quit();
     }
     private IEnumerable WaitFrames(float seconds)
     {
         float end=Time.realtimeSinceStartup+seconds;
-        while(Time.realtimeSinceStartup<end){if(!Owned())throw new InvalidOperationException("foreign");yield return null;}
+        while(Time.realtimeSinceStartup<end){if(!Owned()||!PermitValid())throw new InvalidOperationException("foreign");yield return null;}
     }
 }

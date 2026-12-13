@@ -1,12 +1,12 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$PreparedRun,[string]$ProbeSHA256,[switch]$Live,[switch]$CheckOnly)
+param([Parameter(Mandatory)][string]$PreparedRun,[string]$ProbeSHA256,[string]$AllowlistSHA256,[ValidateSet('control','group-apply')][string]$Mode='control',[switch]$Live,[switch]$CheckOnly)
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '../scripts/Deployment.ps1')
 . (Join-Path $PSScriptRoot '../tools/benchmark/ReferencePlan.ps1')
 . (Join-Path $PSScriptRoot '../tools/benchmark/LaunchEvidence.ps1')
 . (Join-Path $PSScriptRoot '../tools/benchmark/GPU.ps1')
 . (Join-Path $PSScriptRoot '../installer/payload/UserPreset.ps1')
-$r=[ordered]@{Schema=1;Status='blocked';Stage='guards';Revision=$env:GITHUB_SHA;PreparedRun=$PreparedRun;Requested=$false;ProbeInstalled=$false;ProbeRemoved=$false;OwnedProcess=$false;Exited=$false;RuntimeChanged=$false;ProfileRollback='not-claimed';GpuCounters=[ordered]@{};Signals=[ordered]@{};Issues=@()}
+$r=[ordered]@{Schema=1;Status='blocked';Stage='guards';Revision=$env:GITHUB_SHA;PreparedRun=$PreparedRun;Mode=$Mode;Requested=$false;ProbeInstalled=$false;ProbeRemoved=$false;OwnedProcess=$false;Exited=$false;RuntimeChanged=$false;ProfileRollback='not-claimed';GpuCounters=[ordered]@{};Signals=[ordered]@{};Issues=@()}
 $arm=$null;$armCreated=$false;$token=$null;$root=$null;$adapter=$null;$observation=$null;$launch=$null;$ownedPid=0;$cfgBefore=$null;$installed=$false;$safe=$false
 $accepted='015B7D1BA8EFBFEF73D90D02BD6A0262DC64DB8829AAEAF53D58CE1F30BFDB22'
 $referenceHash='50EDB829929720E67F6016151EBFCDC47F995BC6B7BE0F94645C75161369B702'
@@ -49,7 +49,7 @@ function Read-Marker([string]$Name,[int]$Max=20000){
     $v
 }
 function Read-Signals {
-    foreach($name in @('features','manifest-count','eligible','alpha-before','alpha-after','preview-before','preview-after','gpu-before','gpu-after','camera-start','camera-before','camera-control','camera-immediate','camera-after','log-before','log-counts','samples-control','samples-before','samples-after','apply-attempt-1','apply-attempt-2','apply-attempt-3','apply-attempt-4','apply-1','apply-2','apply-3','apply-4','single-smoke','raycast','inspector','samples-group-before','samples-group-after','drag','transition','group','released-count','complete','error','quit-accepted','quit-refused')){
+    foreach($name in @('features','mode','allowlist','manifest-count','manifest','eligible','candidate-list','payload','alpha-before','alpha-after','gpu-before','gpu-after','camera-before','camera-immediate','log-before','log-counts','samples-before','samples-after','settings','panel','preview','inspector','drag','transition','released-count','complete','error','quit-accepted','quit-refused')+@(1..8|ForEach-Object {"apply-attempt-$_";"apply-$_";"checked-$_"})){
         $v=Read-Marker $name
         if($null -ne $v){$r.Signals[$name]=$v}
     }
@@ -77,6 +77,12 @@ try{
     $probeHash=Get-DDHash $probe
     if($identity.PolicySHA256 -cne (Get-DDHash (Join-Path $PSScriptRoot 'TexV1Policy.cs'))){throw 'tex-policy-identity'}
     if($identity.ProbeSHA256 -cne $probeHash -or $identity.SourceSHA256 -cne (Get-DDHash $source) -or ($Live -and $ProbeSHA256 -cne $probeHash)){throw 'tex-prepared-identity'}
+    $groupFile=Get-DDSafePath $prepared 'group.tsv'
+    $keyFile=Get-DDSafePath $prepared 'manifest-key'
+    $groupHash=Get-DDHash $groupFile
+    if($identity.AllowlistSHA256 -cne $groupHash -or ($Live -and $AllowlistSHA256 -cne $groupHash) -or
+       (Get-DDHash $keyFile) -cne $identity.ManifestKeySHA256 -or (Get-Item -LiteralPath $keyFile).Length -ne 32){throw 'tex-group-identity'}
+    $r.AllowlistSHA256=$groupHash
     $r.ProbeSHA256=$probeHash;$r.SourceSHA256=$identity.SourceSHA256;$r.PolicySHA256=$identity.PolicySHA256
     $r.Stage='fresh-read-only-gate'
     $gateLines=@(& (Join-Path $PSScriptRoot 'Windows-TexV1Preflight.ps1') -GateOnly)
@@ -110,6 +116,17 @@ try{
     if((Get-DDHash $story) -cne $referenceHash -or $reference.ManifestSHA256 -cne $workloadHash){throw 'tex-reference'}
     $r.GameSHA256=$gameHash;$r.RuntimeSHA256=$accepted;$r.ReferenceSHA256=$referenceHash;$r.WorkloadSHA256=$workloadHash
     $r.JournalBeforeSHA256=$journalHash;$r.CfgBeforeSHA256=$cfgBefore.Hash;$r.PresetTransactionBeforeSHA256=$txnHash
+    $rows=[IO.File]::ReadAllLines($groupFile)
+    if($rows.Length -ne 8){throw 'tex-group-count'}
+    $dlc=(Get-DDSafePath $root 'dlc')+'\'
+    foreach($line in $rows){
+        $parts=$line.Split([char]9)
+        if($parts.Length -ne 12 -or $parts[0] -cnotmatch '^stock-\d{2}$' -or $parts[1] -cne 'background' -or $parts[2] -cne 'DLC' -or $parts[10] -cnotmatch '^[A-F0-9]{64}$'){throw 'tex-group-row'}
+        $path=[IO.Path]::GetFullPath([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($parts[3])))
+        if(-not $path.StartsWith($dlc,[StringComparison]::OrdinalIgnoreCase)){throw 'tex-group-path'}
+        $file=Get-DDSafePath $root $path.Substring($root.Length+1)
+        if((Get-Item -LiteralPath $file).Length -ne [long]$parts[9] -or (Get-DDHash $file) -cne $parts[10]){throw 'tex-group-content'}
+    }
     $r.Stage='owned-copy'
     $token=[guid]::NewGuid().ToString('N')
     $arm=Join-Path ([IO.Path]::GetTempPath()) ('ddoptimizer-tex-v1-'+$token)
@@ -120,6 +137,10 @@ try{
     [IO.File]::Copy($story,(Join-Path $arm 'scenario.ddstory'),$false)
     if((Get-DDHash (Join-Path $arm 'scenario.ddstory')) -cne $referenceHash){throw 'tex-copy'}
     [IO.File]::WriteAllLines((Join-Path $arm 'reference-plan'),[string[]]$reference.Lines,[Text.UTF8Encoding]::new($false))
+    [IO.File]::Copy($groupFile,(Join-Path $arm 'group.tsv'),$false)
+    [IO.File]::Copy($keyFile,(Join-Path $arm 'manifest-key'),$false)
+    [IO.File]::WriteAllText((Join-Path $arm 'allowlist-hash'),$groupHash)
+    if((Get-DDHash (Join-Path $arm 'group.tsv')) -cne $groupHash -or (Get-DDHash (Join-Path $arm 'manifest-key')) -cne $identity.ManifestKeySHA256){throw 'tex-group-copy'}
     [IO.File]::WriteAllBytes((Join-Path $arm 'cfg-before.bin'),$cfgBefore.Bytes)
     if((Get-DDHash (Join-Path $arm 'cfg-before.bin')) -cne $cfgBefore.Hash){throw 'tex-backup'}
     [IO.File]::Copy($probe,(Join-Path $arm 'staged.dll'),$false)
@@ -134,7 +155,7 @@ try{
     $clients=@(Get-Process -Name steam -ErrorAction SilentlyContinue|Where-Object SessionId -eq $session)
     try{if($clients.Count -ne 1 -or -not $clients[0].Path){throw 'tex-steam'};$steam=$clients[0].Path}finally{foreach($client in $clients){$client.Dispose()}}
     if((Wait-DDSteamIdle $root).Status -ne 'ready'){throw 'tex-steam-busy'}
-    [IO.File]::WriteAllText((Join-Path $arm 'permit'),'tex-v1-apply')
+    [IO.File]::WriteAllText((Join-Path $arm 'permit'),('tex-v1-'+$Mode))
     $lock=Enter-DDDeploymentLock $root
     try{
         Assert-Install $false $true
@@ -171,28 +192,26 @@ try{
             }
         }
         if($observation.Exited -or (Read-Marker 'error')){break}
-        if((Read-Marker 'complete') -ceq 'single-smoke-observed'){
+        if((Read-Marker 'complete') -ceq 'group-observed'){
             if($observation.Handle -and -not $observation.Handle.HasExited){[void]$observation.Handle.WaitForExit(30000)}
             break
         }
         Start-Sleep -Milliseconds 500
     }
     Read-Signals
-    if(-not $r.OwnedProcess -or $r.Signals['complete'] -cne 'single-smoke-observed' -or
-       $r.Signals.Contains('error') -or $r.Signals['features'] -cne '1 1 1 1 1' -or
-       $r.Signals['released-count'] -cnotmatch '^[1-4]$'){throw 'tex-smoke-incomplete'}
-    foreach($phase in @('control','before','after')){
-        $rows=@($r.Signals['samples-'+$phase] -split '\r?\n'|Where-Object {$_})
-        if($rows.Count -ne 5){throw 'tex-sample-count'}
+    if(-not $r.OwnedProcess -or $r.Signals['complete'] -cne 'group-observed' -or
+       $r.Signals.Contains('error') -or $r.Signals['features'] -cne '1 1 1 1 1' -or $r.Signals['mode'] -cne $Mode -or
+       $r.Signals['allowlist'] -cne $groupHash -or $r.Signals['eligible'] -cnotmatch '^[2-8]$'){throw 'tex-group-incomplete'}
+    foreach($phase in @('before','after')){
+        if(@($r.Signals['samples-'+$phase] -split '\r?\n'|Where-Object {$_}).Count -ne 5){throw 'tex-sample-count'}
     }
-    $released=[int]$r.Signals['released-count']
-    for($ordinal=1;$ordinal -le $released;$ordinal++){if(-not $r.Signals.Contains('apply-'+$ordinal)){throw 'tex-apply-receipt'}}
-    if($released -gt 1){
-        foreach($phase in @('group-before','group-after')){
-            if(@($r.Signals['samples-'+$phase] -split '\r?\n'|Where-Object {$_}).Count -ne 5){throw 'tex-group-sample-count'}
-        }
+    $eligible=[int]$r.Signals['eligible'];$released=[int]$r.Signals['released-count']
+    if(($Mode -ceq 'control' -and $released -ne 0) -or ($Mode -ceq 'group-apply' -and $released -ne $eligible)){throw 'tex-release-count'}
+    for($ordinal=1;$ordinal -le $eligible;$ordinal++){
+        if(-not $r.Signals.Contains('checked-'+$ordinal) -or ($Mode -ceq 'group-apply' -and -not $r.Signals.Contains('apply-'+$ordinal)) -or
+            ($Mode -ceq 'control' -and $r.Signals.Contains('apply-'+$ordinal))){throw 'tex-group-receipt'}
     }
-    $r.Scope='fixed-asset-static-texture-smoke'
+    $r.Scope='fixed-stock-group-pair'
     $r.Status='observed'
     }
 }catch{
@@ -252,12 +271,12 @@ try{
         # inert adapter until its owned process exit is verified. Never kill a process.
         try{
             $permit=Join-Path $arm 'permit'
-            if((Test-Path -LiteralPath $permit -PathType Leaf) -and ([IO.File]::ReadAllText($permit) -ceq 'tex-v1-apply')){[IO.File]::Delete($permit)}
+            if((Test-Path -LiteralPath $permit -PathType Leaf) -and ([IO.File]::ReadAllText($permit) -ceq ('tex-v1-'+$Mode))){[IO.File]::Delete($permit)}
         }catch{}
         $r.Issues+=@('owned-cleanup-deferred')
     }
-    if($r.Status -ceq 'observed' -and -not $r.Issues.Count){$r.Status='smoke-observed';$r.Stage='complete'}
+    if($r.Status -ceq 'observed' -and -not $r.Issues.Count){$r.Status='group-observed';$r.Stage='complete'}
     elseif($r.Status -ceq 'observed' -or ($r.Status -ceq 'prepared' -and ($r.Issues.Count -or -not $r.ScratchRemoved))){$r.Status='incomplete'}
     Write-Output ('TEX_LIVE_RECEIPT '+($r|ConvertTo-Json -Depth 10 -Compress))
 }
-if($r.Status -cnotin @('prepared','smoke-observed')){throw 'tex-live-incomplete'}
+if($r.Status -cnotin @('prepared','group-observed')){throw 'tex-live-incomplete'}

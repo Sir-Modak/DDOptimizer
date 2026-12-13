@@ -11,7 +11,7 @@ jobs:
   prepare:
     if: github.repository == 'Sir-Modak/DDOptimizer' && github.event_name == 'push' && github.ref == 'refs/heads/experiment/static-texture-memory' && contains(github.event.head_commit.message, '[tex-v1]') && github.run_attempt == 1
     runs-on: [self-hosted, Windows, X64, ddoptimizer]
-    timeout-minutes: 12
+    timeout-minutes: 20
     steps:
       - name: Confirm dedicated runner
         shell: powershell
@@ -48,11 +48,26 @@ jobs:
             if($env:COMPUTERNAME -ine 'DESKTOP-CR6BKMP'){throw 'tex-authorized-host-mismatch'}
             & (Join-Path $checkout 'tests/Windows-TexV1Stock.ps1')
           } elseif(($message -join ' ') -match '\[tex-live-authorized\]'){
-            if(($message -join ' ') -cnotmatch '\[tex-prepared:(\d{1,20}):([A-F0-9]{64})\]'){throw 'tex-live-prepared-pin'}
-            $preparedRun=$Matches[1];$preparedHash=$Matches[2]
+            if(($message -join ' ') -cnotmatch '\[tex-prepared:(\d{1,20}):([A-F0-9]{64}):([A-F0-9]{64})\]'){throw 'tex-live-prepared-pin'}
+            $preparedRun=$Matches[1];$preparedHash=$Matches[2];$allowlistHash=$Matches[3]
             if($env:COMPUTERNAME -ine 'DESKTOP-CR6BKMP'){throw 'tex-authorized-host-mismatch'}
             $env:DD_TEX_LIVE_AUTH='1'
-            & (Join-Path $checkout 'tests/Windows-TexV1Live.ps1') -PreparedRun $preparedRun -ProbeSHA256 $preparedHash -Live
+            $script=Join-Path $checkout 'tests/Windows-TexV1Live.ps1'
+            $a=@(& $script -PreparedRun $preparedRun -ProbeSHA256 $preparedHash -AllowlistSHA256 $allowlistHash -Mode control -Live)
+            $a|Write-Output
+            $receipt=@($a|Where-Object {$_ -like 'TEX_LIVE_RECEIPT *'})
+            if($receipt.Count -ne 1){throw 'tex-control-receipt'}
+            $control=$receipt[0].Substring(17)|ConvertFrom-Json
+            if($control.Status -cne 'group-observed' -or $control.Signals.'released-count' -cne '0' -or -not $control.ProbeRemoved -or -not $control.ScratchRemoved){throw 'tex-control-incomplete'}
+            $bb=@(& $script -PreparedRun $preparedRun -ProbeSHA256 $preparedHash -AllowlistSHA256 $allowlistHash -Mode group-apply -Live)
+            $bb|Write-Output
+            $receipt=@($bb|Where-Object {$_ -like 'TEX_LIVE_RECEIPT *'})
+            if($receipt.Count -ne 1){throw 'tex-candidate-receipt'}
+            $candidate=$receipt[0].Substring(17)|ConvertFrom-Json
+            foreach($key in @('allowlist','manifest','manifest-count','candidate-list','payload','settings')){
+              if($control.Signals.$key -cne $candidate.Signals.$key){throw 'tex-pair-noncomparable'}
+            }
+            Write-Output 'TEX_PAIR exact workload and candidate list matched; see receipts'
           } elseif(($message -join ' ') -match '\[tex-prepare-live\]'){
             $scripts=@('tests/Windows-TexV1Live.ps1','tests/Windows-TexV1Preflight.ps1','tests/Windows-TexV1Probe.ps1')
             foreach($relative in $scripts){

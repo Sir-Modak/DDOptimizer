@@ -5,6 +5,7 @@ using System.Collections.Generic;
 // Shared, deterministic eligibility/identity rules. Does not load Unity or any user file.
 internal static class TexV1Policy
 {
+    internal static bool ShouldRelease(string mode){return mode=="group-apply";}
     internal static bool Eligible(bool armed, bool trusted, bool ordinary, bool rgb24, bool readable,
         bool packed, bool streaming, bool fullRect, int width, int height, int mipCount, string path)
     {
@@ -56,6 +57,7 @@ internal static class TexV1PolicyFixture
         bool invalid=false;try{TexV1Policy.Payload(1,1,2);}catch(ArgumentOutOfRangeException){invalid=true;}Check(invalid);
         object a=new object(),b=new object();Check(TexV1Policy.Same(a,a));Check(!TexV1Policy.Same(a,b));Check(!TexV1Policy.Same(null,null));
         var seen=new HashSet<int>();Check(TexV1Policy.Take(seen,1));Check(!TexV1Policy.Take(seen,1));Check(!TexV1Policy.Take(seen,0));
+        Check(TexV1Policy.ShouldRelease("group-apply"));Check(!TexV1Policy.ShouldRelease("control"));Check(!TexV1Policy.ShouldRelease(null));Check(!TexV1Policy.ShouldRelease("tex-v1-apply"));
         Console.WriteLine("TEX_POLICY_PASS "+n);
         return 0;
     }
