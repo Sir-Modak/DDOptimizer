@@ -41,7 +41,10 @@ jobs:
           $changes=@(git -C $checkout status --porcelain --untracked-files=all --ignored 2>$null)
           if($LASTEXITCODE -ne 0 -or $changes.Count){throw 'tex-dirty-checkout'}
           $message=git -C $checkout log -1 --format=%B
-          if(($message -join ' ') -match '\[tex-stock\]'){
+          if(($message -join ' ') -match '\[tex-panel\]'){
+            if($env:COMPUTERNAME -ine 'DESKTOP-CR6BKMP'){throw 'tex-authorized-host-mismatch'}
+            & (Join-Path $checkout 'tests/Windows-TexV1Panel.ps1')
+          } elseif(($message -join ' ') -match '\[tex-stock\]'){
             if($env:COMPUTERNAME -ine 'DESKTOP-CR6BKMP'){throw 'tex-authorized-host-mismatch'}
             & (Join-Path $checkout 'tests/Windows-TexV1Stock.ps1')
           } elseif(($message -join ' ') -match '\[tex-live-authorized\]'){
