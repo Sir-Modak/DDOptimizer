@@ -49,7 +49,7 @@ function Read-Marker([string]$Name,[int]$Max=20000){
     $v
 }
 function Read-Signals {
-    foreach($name in @('features','mode','allowlist','manifest-count','manifest','eligible','candidate-list','payload','alpha-before','alpha-after','gpu-before','gpu-after','camera-before','camera-immediate','log-before','log-counts','samples-before','samples-after','settings','panel','preview','raycast','inspector','drag','transition','released-count','complete','error','quit-accepted','quit-refused')+@(1..8|ForEach-Object {"apply-attempt-$_";"apply-$_";"checked-$_"})){
+    foreach($name in @('features','mode','allowlist','manifest-count','manifest','eligible','candidate-list','payload','alpha-before','alpha-after','gpu-before','gpu-after','camera-before','camera-immediate','log-before','log-counts','samples-before','samples-after','ready-before','ready-after','quality-before','quality-after','settings','panel','preview','raycast','inspector','drag','transition','released-count','complete','error','quit-accepted','quit-refused')+@(1..8|ForEach-Object {"apply-attempt-$_";"apply-$_";"checked-$_"})){
         $v=Read-Marker $name
         if($null -ne $v){$r.Signals[$name]=$v}
     }

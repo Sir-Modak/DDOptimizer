@@ -354,7 +354,7 @@ internal sealed class TexV1Probe : BaseUnityPlugin
                 AssertOwned();p.Refresh();double seconds=(System.Diagnostics.Stopwatch.GetTimestamp()-start)/(double)System.Diagnostics.Stopwatch.Frequency;
                 double usage=(p.TotalProcessorTime.Ticks-cpu)/10000000.0/seconds/Environment.ProcessorCount*100;
                 bool agree=focusEpoch==epoch && f==Application.isFocused && native==NativeFocused((uint)p.Id) && (native==1)==f;
-                lines.Add(label+" "+i+" "+F(seconds)+" "+Memory()+" "+F(usage)+" "+F(maxFrame)+" "+(f?1:0)+" "+(agree?1:0));
+                lines.Add(label+" "+i+" "+F(seconds)+" "+Memory()+" "+F(usage)+" "+F(maxFrame)+" "+(f?1:0)+" "+(agree?1:0)+" "+native+" "+NativeFocused((uint)p.Id)+" "+(focusEpoch-epoch));
             }
         }
     }
@@ -480,18 +480,55 @@ internal sealed class TexV1Probe : BaseUnityPlugin
     }
     private static long Pending()
     {return Convert.ToInt64(StaticValue("CatalogTexturePatch","Pending"),Inv);}
-    private IEnumerable Ready(OpenFileHandler loader,List<Candidate> list,bool readable,byte[] key,string manifest)
+    // Predeclared plateau rule for the one targeted correction: all four
+    // consecutive memory observations (6 s span) within 8 MiB, >=20 s
+    // after each identical readback/GC boundary, unchanged manifest and no
+    // pending catalog work. Never discard an observed measurement window.
+    private const long ReadyRange=8L*1024*1024;
+    private const long WindowRange=16L*1024*1024;
+    private IEnumerable Ready(string label,OpenFileHandler loader,List<Candidate> list,bool readable,byte[] key,string manifest)
     {
-        // Objective readiness: same registered identity, zero pending thumbnail
-        // work for 3 consecutive 2-second boundaries, no instance replacement.
-        // No post-hoc rejection of unfavorable memory values.
-        int stable=0;float end=Time.realtimeSinceStartup+60f;
-        while(stable<3){
-            foreach(object frame in WaitFrames(2f))yield return frame;
-            foreach(var c in list)CheckIdentity(c,readable);
-            if(Fingerprint(Registered(loader),key)==manifest&&Pending()==0)stable++;else stable=0;
-            if(Time.realtimeSinceStartup>=end)throw new TimeoutException("readiness");
+        stage="plateau-"+label;
+        float start=Time.realtimeSinceStartup;
+        var pc=new Queue<long>();var ws=new Queue<long>();
+        using(var process=System.Diagnostics.Process.GetCurrentProcess()){
+            int epoch=focusEpoch;
+            bool focus=Application.isFocused;
+            int native=NativeFocused((uint)process.Id);
+            while(true){
+                foreach(object frame in WaitFrames(2f))yield return frame;
+                foreach(var c in list)CheckIdentity(c,readable);
+                bool now=Application.isFocused;int n=NativeFocused((uint)process.Id);
+                if(epoch!=focusEpoch||now!=focus||n!=native||
+                    Fingerprint(Registered(loader),key)!=manifest||Pending()!=0){pc.Clear();ws.Clear();}
+                epoch=focusEpoch;focus=now;native=n;
+                var m=Memory().Split(' ');
+                pc.Enqueue(long.Parse(m[0],Inv));ws.Enqueue(long.Parse(m[1],Inv));
+                if(pc.Count>4){pc.Dequeue();ws.Dequeue();}
+                float elapsed=Time.realtimeSinceStartup-start;
+                long pr=pc.Max()-pc.Min(),wr=ws.Max()-ws.Min();
+                if(elapsed>=20f&&pc.Count==4&&pr<=ReadyRange&&wr<=ReadyRange&&Pending()==0){
+                    Write("ready-"+label,"stable "+F(elapsed)+" "+pr+" "+wr+" "+(focus?1:0)+" "+native);
+                    break;
+                }
+                if(elapsed>=70f){
+                    Write("ready-"+label,"timeout "+F(elapsed)+" "+pr+" "+wr+" "+(focus?1:0)+" "+native);
+                    throw new TimeoutException("memory-plateau");
+                }
+            }
         }
+    }
+    private void WindowQuality(string label,List<string> lines)
+    {
+        var samples=lines.Select(x=>x.Split(' ')).ToArray();
+        if(samples.Length!=5)throw new InvalidOperationException("sample-count");
+        var p=samples.Select(x=>long.Parse(x[3],Inv)).ToArray();
+        var w=samples.Select(x=>long.Parse(x[4],Inv)).ToArray();
+        long pr=p.Max()-p.Min(),wr=w.Max()-w.Min();
+        bool stable=pr<=WindowRange&&wr<=WindowRange;
+        bool sameNative=samples.All(x=>x[9]==samples[0][9]&&x[10]==samples[0][9]&&x[11]=="0");
+        Write("quality-"+label,(stable?"stable":"drift")+" "+pr+" "+wr+" "+(sameNative?"native-stable":"native-changed")+" "+samples[0][9]);
+        if(label=="before"&&(!stable||!sameNative))throw new InvalidOperationException("unsettled-before-window");
     }
     private static Component SpritePanel()
     {
@@ -613,7 +650,7 @@ internal sealed class TexV1Probe : BaseUnityPlugin
         }
         Write("gpu-before",String.Join("\n",candidates.Select(t=>t.Spec.Id+" "+t.GpuHash+" "+t.SmallHash).ToArray()));
         // Symmetric readback/GC and readiness in both arms. No readback or GC in sample windows.
-        WarmReadback();foreach(object frame in Ready(loader,candidates,true,key,manifest))yield return frame;
+        WarmReadback();foreach(object frame in Ready("before",loader,candidates,true,key,manifest))yield return frame;
         Write("settings",Screen.width+" "+Screen.height+" "+Display.displays.Length+" "+QualitySettings.vSyncCount+" "+Application.targetFrameRate+" "+F(Camera.main.orthographicSize));
         if(mode=="group-apply"){
             foreach(string k in new[]{"manifest","candidate-list","payload","settings","gpu-before","alpha-before"}){
@@ -625,6 +662,7 @@ internal sealed class TexV1Probe : BaseUnityPlugin
         var samples=new List<string>();
         foreach(object frame in Observe("before",samples,5))yield return frame;
         Write("samples-before",String.Join("\n",samples.ToArray()));
+        WindowQuality("before",samples);
         Write("gpu-before-ready","sample");foreach(object frame in WaitFrames(3f))yield return frame;
         stage="group-camera-before";
         string a1=TryCameraHash(Camera.main),a2=TryCameraHash(Camera.main);
@@ -650,9 +688,10 @@ internal sealed class TexV1Probe : BaseUnityPlugin
             a1!=a2||b1!=b2?"unstable":a1==b1?"equal":"different";
         Write("camera-immediate",b1+" "+b2+" "+camera);
         if(camera=="different")throw new InvalidOperationException("camera");
-        WarmReadback();foreach(object frame in Ready(loader,candidates,mode=="control",key,manifest))yield return frame;
+        WarmReadback();foreach(object frame in Ready("after",loader,candidates,mode=="control",key,manifest))yield return frame;
         samples.Clear();foreach(object frame in Observe("after",samples,5))yield return frame;
         Write("samples-after",String.Join("\n",samples.ToArray()));
+        WindowQuality("after",samples);
         Write("gpu-after-ready","sample");foreach(object frame in WaitFrames(3f))yield return frame;
         if(Fingerprint(Registered(loader),key)!=manifest)throw new InvalidOperationException("manifest-changed");
         // Consumer tests after quantitative windows. Native panel association
