@@ -32,6 +32,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
     private CompatibilityResult compatibility;
     private bool generalEnabled, requestedPreviews, requestedDecoders, requestedDirect, requestedLayout, requestedLazy, requestedStatic;
     private bool initializationFailed, controlMode, trialMode;
+    private BepInEx.Configuration.ConfigEntry<bool> staticConfig;
     private float nextStatusRefresh;
     private double lastFrameTime;
     private int lastFrameCount;
@@ -56,7 +57,8 @@ public sealed class DDOptimizer : BaseUnityPlugin
         requestedDirect = direct;
         requestedLayout = layout;
         requestedLazy = lazy;
-        requestedStatic = Config.Bind("StaticTextures", "ReleaseStockCpuCopy", false, "Release CPU copies of eight verified stock backgrounds; restart to change.").Value && !trial;
+        staticConfig = Config.Bind("StaticTextures", "ReleaseStockCpuCopy", false, "Release CPU copies of eight verified stock backgrounds. Disable stops future releases; restart restores CPU copies and is required to enable.");
+        requestedStatic = staticConfig.Value && !trial;
         int edge = Math.Max(128, Math.Min(4096, Config.Bind("Thumbnails", "MinimumEdgeToReleaseCpuCopy", 512,
             "Minimum long edge of a video preview eligible for CPU-copy release.").Value));
         int fps = Config.Bind("Performance", "MaxFPS", 0, "FPS cap when VSync is off. Set 0 to disable.").Value;
@@ -197,7 +199,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
             {
                 staticHarmony = new Harmony(Id + ".static");
                 try { StaticTexturePatch.Install(staticHarmony, game, Thread.CurrentThread.ManagedThreadId, report); }
-                catch (Exception ex) { StaticTexturePatch.Disable(); staticHarmony.UnpatchSelf(); staticHarmony=null; Logger.LogWarning("Static texture address guard rejected: " + ex.GetType().Name); }
+                catch (Exception ex) { StaticTexturePatch.Disable(); try { staticHarmony.UnpatchSelf(); } catch { } staticHarmony=null; Logger.LogWarning("Static texture address guard rejected: " + ex.GetType().Name); }
             }
 
             previousFps = Application.targetFrameRate;
@@ -322,6 +324,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
     private void Update()
     {
         if (lazyState == "active") CatalogTexturePatch.Tick();
+        if (requestedStatic && staticConfig != null && !staticConfig.Value) { requestedStatic=false; StaticTexturePatch.Disable(); }
         if (StaticTexturePatch.Active) StaticTexturePatch.Tick();
         if (Time.realtimeSinceStartup >= nextStatusRefresh)
         {
@@ -449,7 +452,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
     private void RemovePatch()
     {
         StaticTexturePatch.Disable();
-        if (staticHarmony != null) { staticHarmony.UnpatchSelf(); staticHarmony=null; }
+        if (staticHarmony != null) { try { staticHarmony.UnpatchSelf(); } catch { } staticHarmony=null; }
         if (lazyHarmony != null)
         {
             lazyHarmony.UnpatchSelf();

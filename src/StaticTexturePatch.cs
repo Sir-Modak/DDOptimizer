@@ -16,7 +16,7 @@ internal static class StaticTexturePatch
     private const BindingFlags Instance=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
     private static Type ordinary;
     private static PropertyInfo asset,path,thumbnail,modified,mipLimit;
-    private static FieldInfo disposed,cache,closureHandler,closureFile;
+    private static FieldInfo disposed,cache,closureHandler;
     private static MethodInfo cacheList;
     private static string root;
     private static int mainThread;
@@ -26,6 +26,8 @@ internal static class StaticTexturePatch
     private static ConditionalWeakTable<object,State> States=new ConditionalWeakTable<object,State>();
     private static ConditionalWeakTable<Texture2D,object> ReleasedInstances=new ConditionalWeakTable<Texture2D,object>();
     private static Job pending;
+    [ThreadStatic] private static Publication publication;
+    private sealed class Publication {internal Publication Previous;internal object Handler,Owner;internal Sprite Sprite;}
     private static readonly object Sync=new object();
     internal static bool Active {get;private set;}
     internal static long Released {get;private set;}
@@ -74,11 +76,11 @@ internal static class StaticTexturePatch
         asset=ordinary.GetProperty("Asset",Instance);path=loaded.GetProperty("Path",Instance);
         thumbnail=loaded.GetProperty("Thumbnail",Instance);modified=loaded.GetProperty("LastModifiedTime",Instance);
         disposed=loaded.GetField("disposed",Instance);cache=handler.GetField("loadedSprites",Instance);
-        closureHandler=closure.GetField("<>4__this",Instance);closureFile=closure.GetField("fileInfo",Instance);
+        closureHandler=closure.GetField("<>4__this",Instance);
         mipLimit=typeof(Texture2D).GetProperty("activeMipmapLimit",Instance);
         if(asset?.PropertyType!=typeof(Sprite)||path?.PropertyType!=typeof(string)||thumbnail?.PropertyType!=typeof(Sprite)||
            modified?.PropertyType!=typeof(DateTime)||disposed?.FieldType!=typeof(bool)||cache?.FieldType!=typeof(Dictionary<,>).MakeGenericType(typeof(string),ordinary)||
-           closureHandler?.FieldType!=handler||closureFile?.FieldType!=typeof(FileInfo)||mipLimit?.PropertyType!=typeof(int))
+           closureHandler?.FieldType!=handler||mipLimit?.PropertyType!=typeof(int))
             throw new InvalidOperationException("fields");
         Guard(create,"DADFE89842490C4AA0F452E854927F3CD91B97EBC6C769C628F506F92B19FB4E");
         Guard(completion,"DA1A8BC13A32027E0777A2BEC1EBF1EE8034609BDC8DAB6885B2E607CCFF164B");
@@ -92,7 +94,8 @@ internal static class StaticTexturePatch
         Guard(modified.GetGetMethod(true),"3640E1F5ED3AC89F8795B25486DD53F15FA06C592BBFFF6B1599713C064CBAAB");
         foreach(var m in new MethodBase[]{create,completion,cacheList,refresh,refreshScale,dispose})
             if(Harmony.GetPatchInfo(m)!=null)throw new InvalidOperationException("foreign-hook");
-        h.Patch(completion,postfix:Hook(nameof(Published)));
+        h.Patch(completion,prefix:Hook(nameof(BeginPublication)),postfix:Hook(nameof(Published)),finalizer:Hook(nameof(EndPublication)));
+        h.Patch(create,postfix:Hook(nameof(Created)));
         h.Patch(cacheList,postfix:Hook(nameof(Cached)));
         h.Patch(refresh,prefix:Hook(nameof(Invalidating)));
         h.Patch(refreshScale,prefix:Hook(nameof(Invalidating)));
@@ -100,21 +103,40 @@ internal static class StaticTexturePatch
         Failure="none";Active=true;
         Application.logMessageReceived+=Log;
     }
-    // Postfix only after native notification/callback. No alteration of loader result.
-    public static void Published(object __instance)
+    // Only the actual successful native result, after completion callbacks,
+    // is eligible. A null duplicate or failed callback never re-arms a refresh.
+    public static void BeginPublication(object __instance,out object __state)
     {
+        __state=null;
         if(!Active||!Main)return;
         try{
-            var handler=closureHandler.GetValue(__instance);
-            var file=(FileInfo)closureFile.GetValue(__instance);
-            if(handler==null||file==null)return;
-            var dict=(IDictionary)cache.GetValue(handler);
-            // Exact source path, only one matching cached ordinary owner.
-            var owner=dict[file.FullName];
-            if(owner==null) return;
-            States.Remove(owner);
-            Offer(handler,owner);
+            var p=new Publication{Previous=publication,Handler=closureHandler.GetValue(__instance)};
+            publication=p;__state=p;
+        }catch{Stop("publication-begin");}
+    }
+    public static void Created(object __instance,object __result)
+    {
+        if(!Active||!Main||publication==null||!ReferenceEquals(publication.Handler,__instance))return;
+        try{
+            publication.Owner=__result;
+            publication.Sprite=__result==null?null:asset.GetValue(__result) as Sprite;
+        }catch{Stop("publication-result");}
+    }
+    public static void Published(object __state)
+    {
+        var p=__state as Publication;
+        if(!Active||!Main||p==null||p.Owner==null||p.Sprite==null)return;
+        try{
+            if(!ReferenceEquals(asset.GetValue(p.Owner),p.Sprite))return;
+            States.Remove(p.Owner);
+            Offer(p.Handler,p.Owner);
         }catch{Stop("publication");}
+    }
+    public static Exception EndPublication(object __state,Exception __exception)
+    {
+        var p=__state as Publication;
+        if(p!=null)publication=p.Previous;
+        return __exception;
     }
     public static void Cached(object __instance)
     {
@@ -195,6 +217,7 @@ internal static class StaticTexturePatch
             }
         }catch{Stop("runtime");}
     }
+    internal static bool WasReleased(Texture2D t){return t!=null&&ReleasedInstances.TryGetValue(t,out _);}
     private static void CountSkip(){if(diagnostics)Skipped++;}
     private static void Apply(Job j)
     {

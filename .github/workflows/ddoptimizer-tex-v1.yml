@@ -41,7 +41,13 @@ jobs:
           $changes=@(git -C $checkout status --porcelain --untracked-files=all --ignored 2>$null)
           if($LASTEXITCODE -ne 0 -or $changes.Count){throw 'tex-dirty-checkout'}
           $message=git -C $checkout log -1 --format=%B
-          if(($message -join ' ') -match '\[tex-prod-bind\]'){
+          if(($message -join ' ') -match '\[tex-prod-build\]'){
+            if($env:COMPUTERNAME -ine 'DESKTOP-CR6BKMP'){throw 'tex-authorized-host-mismatch'}
+            $out=Join-Path $env:RUNNER_TEMP ('ddoptimizer-tex-product-output-'+$env:GITHUB_RUN_ID)
+            if(Test-Path -LiteralPath $out){throw 'tex-prod-output-conflict'}
+            & (Join-Path $checkout 'tests/Windows-TexProdBuild.ps1') -OutputDirectory $out
+            Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_TEX_PRODUCT_OUT='+$out) -Encoding UTF8
+          } elseif(($message -join ' ') -match '\[tex-prod-bind\]'){
             if($env:COMPUTERNAME -ine 'DESKTOP-CR6BKMP'){throw 'tex-authorized-host-mismatch'}
             & (Join-Path $checkout 'tests/Windows-TexProdBinding.ps1')
           } elseif(($message -join ' ') -match '\[tex-panel\]'){
@@ -89,6 +95,14 @@ jobs:
           } else {
             & (Join-Path $checkout 'tests/Windows-TexV1Preflight.ps1') -GateOnly
           }
+      - name: Retain internal candidate artifact
+        if: success() && env.DD_TEX_PRODUCT_OUT != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: DDOptimizer-0.2.6-TEX-PROD-Candidate
+          path: ${{ env.DD_TEX_PRODUCT_OUT }}
+          retention-days: 7
+          if-no-files-found: error
       - name: Remove only this checkout
         if: always()
         shell: powershell
