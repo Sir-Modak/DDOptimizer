@@ -116,6 +116,7 @@ try{
     if((Get-DDHash $story) -cne $referenceHash -or $reference.ManifestSHA256 -cne $workloadHash){throw 'tex-reference'}
     $r.GameSHA256=$gameHash;$r.RuntimeSHA256=$accepted;$r.ReferenceSHA256=$referenceHash;$r.WorkloadSHA256=$workloadHash
     $r.JournalBeforeSHA256=$journalHash;$r.CfgBeforeSHA256=$cfgBefore.Hash;$r.PresetTransactionBeforeSHA256=$txnHash
+    $r.Stage='stock-source-recheck'
     $rows=[IO.File]::ReadAllLines($groupFile)
     if($rows.Length -ne 8){throw 'tex-group-count'}
     $dlc=(Get-DDSafePath $root 'dlc')+'\'
@@ -124,7 +125,7 @@ try{
         if($parts.Length -ne 12 -or $parts[0] -cnotmatch '^stock-\d{2}$' -or $parts[1] -cne 'background' -or $parts[2] -cne 'DLC' -or $parts[10] -cnotmatch '^[A-F0-9]{64}$'){throw 'tex-group-row'}
         $path=[IO.Path]::GetFullPath([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($parts[3])))
         if(-not $path.StartsWith($dlc,[StringComparison]::OrdinalIgnoreCase)){throw 'tex-group-path'}
-        $file=Get-DDSafePath $root $path.Substring($root.Length+1)
+        $file=Get-DDReferenceFile ($dlc.TrimEnd('\')) ($path.Substring($dlc.Length))
         if((Get-Item -LiteralPath $file).Length -ne [long]$parts[9] -or (Get-DDHash $file) -cne $parts[10]){throw 'tex-group-content'}
     }
     if($Live -and $Mode -ceq 'group-apply'){
@@ -228,6 +229,7 @@ try{
     $r.Status='observed'
     }
 }catch{
+    $r.FailureLine=$_.InvocationInfo.ScriptLineNumber
     $r.Reason=if($_.Exception.Message -cmatch '^tex-[a-z0-9-]+$'){$_.Exception.Message}else{$_.Exception.GetType().Name}
 }finally{
     if($observation -and $launch){

@@ -66,6 +66,9 @@ jobs:
               if($control.Signals.$key -cne $candidate.Signals.$key){throw 'tex-pair-noncomparable'}
             }
             Write-Output 'TEX_PAIR exact workload and candidate list matched; see receipts'
+          } elseif(($message -join ' ') -match '\[tex-check-pair\]'){
+            if($env:COMPUTERNAME -ine 'DESKTOP-CR6BKMP'){throw 'tex-authorized-host-mismatch'}
+            & (Join-Path $checkout 'tests/Windows-TexV1Live.ps1') -PreparedRun '49159154464' -CheckOnly
           } elseif(($message -join ' ') -match '\[tex-prepare-live\]'){
             $scripts=@('tests/Windows-TexV1Live.ps1','tests/Windows-TexV1Preflight.ps1','tests/Windows-TexV1Probe.ps1')
             foreach($relative in $scripts){
