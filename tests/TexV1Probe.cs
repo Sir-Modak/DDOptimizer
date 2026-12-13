@@ -218,7 +218,26 @@ internal sealed class TexV1Probe : BaseUnityPlugin
         return t.mipmapCount>0;
     }
     private static LoadedFile[] Registered(OpenFileHandler loader)
-    {return loader.LoadAllFromCache().Select(x=>x.LoadedFile).Where(x=>x!=null).ToArray();}
+    {
+        // The installed method returns named tuple entries. C# 5 does not
+        // understand their tuple aliases; resolve the single LoadedFile field.
+        var cache=loader.LoadAllFromCache();
+        var list=new List<LoadedFile>(cache.Count);
+        FieldInfo binding=null;
+        foreach(object entry in cache){
+            if(entry==null)continue;
+            if(binding==null){
+                var fields=entry.GetType().GetFields(BindingFlags.Instance|BindingFlags.Public)
+                    .Where(x=>typeof(LoadedFile).IsAssignableFrom(x.FieldType)).ToArray();
+                if(fields.Length!=1)throw new MissingFieldException("cache-entry");
+                binding=fields[0];
+            }
+            if(binding.DeclaringType!=entry.GetType())throw new InvalidOperationException("cache-type");
+            var asset=binding.GetValue(entry) as LoadedFile;
+            if(asset!=null)list.Add(asset);
+        }
+        return list.ToArray();
+    }
     private Candidate Select(AssetSpec a,LoadedFile f,LoadedFile[] all,HashSet<int> seen)
     {
         if(f==null || f.GetType()!=typeof(LoadedSprite) || !SamePath(f.Path,a.Path))return null;
@@ -230,7 +249,7 @@ internal sealed class TexV1Probe : BaseUnityPlugin
             s.packed,t.streamingMipmaps,FullRect(s),t.width,t.height,t.mipmapCount,a.Path))return null;
         // Reject a distinct registered owner of the same texture unless it is
         // literally the same object. Avoid touching unknown alias owners.
-        if(all.OfType<LoadedSprite>().Any(x=>!Object.ReferenceEquals(x,o) &&
+        if(all.OfType<LoadedSprite>().Any(x=>!object.ReferenceEquals(x,o) &&
             x.Asset!=null && x.Asset.texture==t))return null;
         if(!TexV1Policy.Take(seen,t.GetInstanceID()))return null;
         return new Candidate{Spec=a,Owner=o,Sprite=s,Texture=t,Geometry=Geometry(s),
