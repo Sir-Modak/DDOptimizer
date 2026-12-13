@@ -512,7 +512,7 @@ internal sealed class TexV1Probe : BaseUnityPlugin
         var listField=type.GetField("windows",Members);
         var open=type.GetMethod("OpenPanel",Members,null,new[]{typeof(string)},null);
         if(listField==null||open==null)return false;
-        Component match=null;string name=null;int matches=0;
+        Component match=null;string name=null;int matches=0,best=-1;
         foreach(var manager in UnityEngine.Object.FindObjectsOfType(type,true).Cast<Component>()){
             var windows=listField.GetValue(manager) as IList;
             if(windows==null)continue;
@@ -524,8 +524,9 @@ internal sealed class TexV1Probe : BaseUnityPlugin
                 var animator=a.GetValue(item) as Animator;var label=n.GetValue(item) as string;
                 if(animator!=null&&!String.IsNullOrEmpty(label)&&Inside(panel.transform,animator.transform)){
                     // Prefer the closest owning window if library is nested.
-                    if(match!=null&&Inside(animator.transform,match.transform)){}
-                    match=manager;name=label;matches++;
+                    int depth=0;for(Transform tr=animator.transform;tr!=null;tr=tr.parent)depth++;
+                    if(depth>best){best=depth;match=manager;name=label;matches=1;}
+                    else if(depth==best)matches++;
                 }
             }
         }
@@ -536,7 +537,18 @@ internal sealed class TexV1Probe : BaseUnityPlugin
     private static DragableLoadedFile NativeRow(Component panel,LoadedSprite owner)
     {
         if(panel==null)return null;
-        var rows=panel.GetComponentsInChildren<DragableLoadedFile>(true).Where(r=>r.LoadedFile==owner).ToArray();
+        var dict=panel.GetType().GetField("tagToCollapsibleHeader",Members);
+        var def=panel.GetType().GetField("defaultHeader",Members);
+        if(dict==null||def==null)return null;
+        var headers=dict.GetValue(panel) as IDictionary;
+        object header=String.IsNullOrEmpty(owner.Tag)?def.GetValue(panel):
+            headers!=null&&headers.Contains(owner.Tag)?headers[owner.Tag]:null;
+        if(header==null)return null;
+        var items=header.GetType().GetProperty("ItemsParent",Members);
+        var parent=items==null?null:items.GetValue(header,null) as RectTransform;
+        if(parent==null)return null;
+        var rows=parent.GetComponentsInChildren<DragableLoadedFile>(true).Where(r=>r.LoadedFile==owner&&
+            r.TopLevelGameObject!=null&&r.TopLevelGameObject.transform.parent==parent).ToArray();
         return rows.Length==1?rows[0]:null;
     }
     private static bool RefreshRow(DragableLoadedFile row,Candidate c)
@@ -581,6 +593,14 @@ internal sealed class TexV1Probe : BaseUnityPlugin
         foreach(object frame in Wait("alpha-control",()=>{
             alpha=Registered(loader).OfType<LoadedSprite>().FirstOrDefault(x=>SamePath(x.Path,tile.Path)&&x.Asset!=null&&
                 x.Asset.texture!=null&&(x.Asset.texture.format==TextureFormat.ARGB32||x.Asset.texture.format==TextureFormat.RGBA32)&&x.Asset.texture.isReadable);
+            if(alpha==null){
+                foreach(var a in plan.Where(x=>x.Id=="ship"||x.Id=="leviathan").OrderBy(x=>x.Id)){
+                    alpha=Find<PropSprite>().Where(p=>p.MainAsset is LoadedSprite&&p.Sprite!=null&&p.Sprite.texture!=null&&
+                        p.Sprite.texture.isReadable&&(p.Sprite.texture.format==TextureFormat.ARGB32||p.Sprite.texture.format==TextureFormat.RGBA32)&&
+                        SamePath(p.MainAsset.Path,a.Path)).Select(p=>p.MainAsset as LoadedSprite).FirstOrDefault();
+                    if(alpha!=null)break;
+                }
+            }
             return alpha!=null;
         },30f))yield return frame;
         Sprite alphaSprite=alpha.Asset;Texture2D alphaTexture=alphaSprite.texture;string alphaGeometry=Geometry(alphaSprite);
@@ -595,6 +615,12 @@ internal sealed class TexV1Probe : BaseUnityPlugin
         // Symmetric readback/GC and readiness in both arms. No readback or GC in sample windows.
         WarmReadback();foreach(object frame in Ready(loader,candidates,true,key,manifest))yield return frame;
         Write("settings",Screen.width+" "+Screen.height+" "+Display.displays.Length+" "+QualitySettings.vSyncCount+" "+Application.targetFrameRate+" "+F(Camera.main.orthographicSize));
+        if(mode=="group-apply"){
+            foreach(string k in new[]{"manifest","candidate-list","payload","settings","gpu-before","alpha-before"}){
+                if(File.ReadAllText(Path.Combine(root,"expected-"+k))!=File.ReadAllText(Path.Combine(root,k)))
+                    throw new InvalidOperationException("control-mismatch-"+k);
+            }
+        }
         Write("log-before",LogCounts());int readableBefore=readableErrors;
         var samples=new List<string>();
         foreach(object frame in Observe("before",samples,5))yield return frame;
@@ -648,7 +674,7 @@ internal sealed class TexV1Probe : BaseUnityPlugin
             if(row.isActiveAndEnabled&&scroll!=null&&scroll.isActiveAndEnabled){
                 try{ScrollTo(row,scroll);}catch(InvalidOperationException){continue;}
                 foreach(object frame in WaitFrames(.5f))yield return frame;
-                if(Visible(row,scroll)){visible++;RaycastCount(t.Sprite);dragCandidate=t;dragRow=row;break;}
+                if(Visible(row,scroll)){visible++;Write("raycast",t.Spec.Id+" "+RaycastCount(t.Sprite));dragCandidate=t;dragRow=row;break;}
             }
         }
         Write("preview",refreshed+" "+visible);

@@ -53,14 +53,12 @@ jobs:
             if($env:COMPUTERNAME -ine 'DESKTOP-CR6BKMP'){throw 'tex-authorized-host-mismatch'}
             $env:DD_TEX_LIVE_AUTH='1'
             $script=Join-Path $checkout 'tests/Windows-TexV1Live.ps1'
-            $a=@(& $script -PreparedRun $preparedRun -ProbeSHA256 $preparedHash -AllowlistSHA256 $allowlistHash -Mode control -Live)
-            $a|Write-Output
+            & $script -PreparedRun $preparedRun -ProbeSHA256 $preparedHash -AllowlistSHA256 $allowlistHash -Mode control -Live | Tee-Object -Variable a
             $receipt=@($a|Where-Object {$_ -like 'TEX_LIVE_RECEIPT *'})
             if($receipt.Count -ne 1){throw 'tex-control-receipt'}
             $control=$receipt[0].Substring(17)|ConvertFrom-Json
             if($control.Status -cne 'group-observed' -or $control.Signals.'released-count' -cne '0' -or -not $control.ProbeRemoved -or -not $control.ScratchRemoved){throw 'tex-control-incomplete'}
-            $bb=@(& $script -PreparedRun $preparedRun -ProbeSHA256 $preparedHash -AllowlistSHA256 $allowlistHash -Mode group-apply -Live)
-            $bb|Write-Output
+            & $script -PreparedRun $preparedRun -ProbeSHA256 $preparedHash -AllowlistSHA256 $allowlistHash -Mode group-apply -ControlReceipt $control -Live | Tee-Object -Variable bb
             $receipt=@($bb|Where-Object {$_ -like 'TEX_LIVE_RECEIPT *'})
             if($receipt.Count -ne 1){throw 'tex-candidate-receipt'}
             $candidate=$receipt[0].Substring(17)|ConvertFrom-Json

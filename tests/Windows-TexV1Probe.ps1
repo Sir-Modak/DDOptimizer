@@ -16,7 +16,7 @@ try{
     $work=New-DDWorkDirectory
     $csc=Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
     if(-not(Test-Path -LiteralPath $csc -PathType Leaf)){throw 'tex-csc-missing'}
-    $refs=@('mscorlib.dll','System.dll','System.Core.dll','netstandard.dll','UnityEngine.dll','UnityEngine.CoreModule.dll','UnityEngine.IMGUIModule.dll','UnityEngine.UI.dll','UnityEngine.UIModule.dll')|ForEach-Object{Get-DDSafePath $root ($script:DDManaged+'/'+$_)}
+    $refs=@('mscorlib.dll','System.dll','System.Core.dll','netstandard.dll','UnityEngine.dll','UnityEngine.CoreModule.dll','UnityEngine.IMGUIModule.dll','UnityEngine.UI.dll','UnityEngine.UIModule.dll','UnityEngine.AnimationModule.dll')|ForEach-Object{Get-DDSafePath $root ($script:DDManaged+'/'+$_)}
     $refs+=@((Get-DDSafePath $root 'BepInEx/core/BepInEx.dll'),(Get-DDSafePath $root 'BepInEx/core/0Harmony.dll'),$i.Assembly)
     $r.ReferenceHashes=[ordered]@{}
     foreach($ref in $refs){if(-not(Test-Path -LiteralPath $ref -PathType Leaf)){throw 'tex-reference-missing'};$r.ReferenceHashes[[IO.Path]::GetFileName($ref)]=Get-DDHash $ref}

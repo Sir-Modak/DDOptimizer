@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$PreparedRun,[string]$ProbeSHA256,[string]$AllowlistSHA256,[ValidateSet('control','group-apply')][string]$Mode='control',[switch]$Live,[switch]$CheckOnly)
+param([Parameter(Mandatory)][string]$PreparedRun,[string]$ProbeSHA256,[string]$AllowlistSHA256,$ControlReceipt,[ValidateSet('control','group-apply')][string]$Mode='control',[switch]$Live,[switch]$CheckOnly)
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '../scripts/Deployment.ps1')
 . (Join-Path $PSScriptRoot '../tools/benchmark/ReferencePlan.ps1')
@@ -49,7 +49,7 @@ function Read-Marker([string]$Name,[int]$Max=20000){
     $v
 }
 function Read-Signals {
-    foreach($name in @('features','mode','allowlist','manifest-count','manifest','eligible','candidate-list','payload','alpha-before','alpha-after','gpu-before','gpu-after','camera-before','camera-immediate','log-before','log-counts','samples-before','samples-after','settings','panel','preview','inspector','drag','transition','released-count','complete','error','quit-accepted','quit-refused')+@(1..8|ForEach-Object {"apply-attempt-$_";"apply-$_";"checked-$_"})){
+    foreach($name in @('features','mode','allowlist','manifest-count','manifest','eligible','candidate-list','payload','alpha-before','alpha-after','gpu-before','gpu-after','camera-before','camera-immediate','log-before','log-counts','samples-before','samples-after','settings','panel','preview','raycast','inspector','drag','transition','released-count','complete','error','quit-accepted','quit-refused')+@(1..8|ForEach-Object {"apply-attempt-$_";"apply-$_";"checked-$_"})){
         $v=Read-Marker $name
         if($null -ne $v){$r.Signals[$name]=$v}
     }
@@ -127,6 +127,12 @@ try{
         $file=Get-DDSafePath $root $path.Substring($root.Length+1)
         if((Get-Item -LiteralPath $file).Length -ne [long]$parts[9] -or (Get-DDHash $file) -cne $parts[10]){throw 'tex-group-content'}
     }
+    if($Live -and $Mode -ceq 'group-apply'){
+        if(-not $ControlReceipt -or $ControlReceipt.Status -cne 'group-observed' -or
+           $ControlReceipt.Mode -cne 'control' -or $ControlReceipt.AllowlistSHA256 -cne $groupHash -or
+           $ControlReceipt.ProbeSHA256 -cne $probeHash -or -not $ControlReceipt.ProbeRemoved -or
+           -not $ControlReceipt.ScratchRemoved -or $ControlReceipt.Signals.'released-count' -cne '0'){throw 'tex-control-identity'}
+    }
     $r.Stage='owned-copy'
     $token=[guid]::NewGuid().ToString('N')
     $arm=Join-Path ([IO.Path]::GetTempPath()) ('ddoptimizer-tex-v1-'+$token)
@@ -140,6 +146,13 @@ try{
     [IO.File]::Copy($groupFile,(Join-Path $arm 'group.tsv'),$false)
     [IO.File]::Copy($keyFile,(Join-Path $arm 'manifest-key'),$false)
     [IO.File]::WriteAllText((Join-Path $arm 'allowlist-hash'),$groupHash)
+    if($Live -and $Mode -ceq 'group-apply'){
+        foreach($k in @('manifest','candidate-list','payload','settings','gpu-before','alpha-before')){
+            $v=[string]$ControlReceipt.Signals.$k
+            if([string]::IsNullOrWhiteSpace($v) -or $v -cnotmatch '^[A-Za-z0-9 ._\r\n-]{1,20000}$'){throw 'tex-control-signal'}
+            [IO.File]::WriteAllText((Join-Path $arm ('expected-'+$k)),$v,[Text.UTF8Encoding]::new($false))
+        }
+    }
     if((Get-DDHash (Join-Path $arm 'group.tsv')) -cne $groupHash -or (Get-DDHash (Join-Path $arm 'manifest-key')) -cne $identity.ManifestKeySHA256){throw 'tex-group-copy'}
     [IO.File]::WriteAllBytes((Join-Path $arm 'cfg-before.bin'),$cfgBefore.Bytes)
     if((Get-DDHash (Join-Path $arm 'cfg-before.bin')) -cne $cfgBefore.Hash){throw 'tex-backup'}
