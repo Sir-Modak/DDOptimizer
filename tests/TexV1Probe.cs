@@ -462,10 +462,29 @@ internal sealed class TexV1Probe : BaseUnityPlugin
         var first=candidates.SingleOrDefault(c=>c.Spec.Id=="static-background"&&c.Owner==map.MainAsset&&c.Sprite==map.Sprite);
         if(first==null)throw new InvalidOperationException("fixed-identity-ineligible");
         // Record alpha control from an already bound fixed QA prop, never mutate it.
-        var alpha=Find<PropSprite>().FirstOrDefault(p=>p.MainAsset!=null && p.Sprite!=null && p.Sprite.texture!=null &&
-            (p.Sprite.texture.format==TextureFormat.ARGB32||p.Sprite.texture.format==TextureFormat.RGBA32) &&
-            plan.Any(a=>(a.Id=="ship"||a.Id=="leviathan")&&SamePath(a.Path,p.MainAsset.Path)));
-        Sprite alphaSprite=alpha==null?null:alpha.Sprite;
+        // Wait for the already loaded fixed alpha prop(s) to settle. Native
+        // serialization may resolve to an identical service copy.
+        stage="alpha-control";
+        LoadedSprite alpha=null;
+        float alphaEnd=Time.realtimeSinceStartup+15f;
+        while(alpha==null && Time.realtimeSinceStartup<alphaEnd){
+            foreach(var p in Find<PropSprite>()){
+                var owner=p.MainAsset as LoadedSprite;var s=p.Sprite;
+                if(owner==null||s==null||s.texture==null||owner.Asset!=s||
+                   (s.texture.format!=TextureFormat.ARGB32&&s.texture.format!=TextureFormat.RGBA32))continue;
+                var match=plan.FirstOrDefault(a=>(a.Id=="ship"||a.Id=="leviathan")&&
+                    s.texture.width==a.Width&&s.texture.height==a.Height&&SamePath(a.Path,owner.Path));
+                if(match!=null){alpha=owner;break;}
+            }
+            if(alpha==null){
+                // Fixed small DLC tile is also a valid alpha negative control.
+                var tile=plan.Single(x=>x.Id=="tile");
+                alpha=Registered(loader).OfType<LoadedSprite>().FirstOrDefault(x=>SamePath(x.Path,tile.Path)&&x.Asset!=null&&
+                    x.Asset.texture!=null&&(x.Asset.texture.format==TextureFormat.ARGB32||x.Asset.texture.format==TextureFormat.RGBA32));
+            }
+            if(alpha==null)yield return null;
+        }
+        Sprite alphaSprite=alpha==null?null:alpha.Asset;
         Texture2D alphaTexture=alphaSprite==null?null:alphaSprite.texture;
         string alphaGeometry=alphaSprite==null?null:Geometry(alphaSprite);
         bool alphaReadable=alphaTexture!=null&&alphaTexture.isReadable;
@@ -497,16 +516,32 @@ internal sealed class TexV1Probe : BaseUnityPlugin
         CheckIdentity(first,true);
         first.GpuHash=GpuHash(first.Texture,first.Texture.width,first.Texture.height);
         first.SmallHash=GpuHash(first.Texture,Math.Max(1,first.Texture.width/2),Math.Max(1,first.Texture.height/2));
-        string cameraA=TryCameraHash(Camera.main);string cameraA2=TryCameraHash(Camera.main);
         Write("gpu-before",first.GpuHash+" "+first.SmallHash);
-        Write("camera-before",cameraA+" "+(cameraA=="unavailable"?"not-tested":cameraA==cameraA2?"stable":"unstable"));
+        // Initial equal adjacent renders do NOT establish long-term camera
+        // stability. Capture control drift before Apply, then an immediate
+        // before/after pair without any Unity Update between the two.
+        string cameraStart=TryCameraHash(Camera.main);
+        Write("camera-start",cameraStart);
         WarmReadback();foreach(object frame in WaitFrames(4f))yield return frame;
         var samples=new List<string>();
         Write("log-before",LogCounts());int readableBefore=readableErrors;
-        foreach(object frame in Observe("before",samples,5))yield return frame;
+        foreach(object frame in Observe("control",samples,5))yield return frame;
+        Write("samples-control",String.Join("\n",samples.ToArray()));
+        samples.Clear();foreach(object frame in Observe("before",samples,5))yield return frame;
         Write("samples-before",String.Join("\n",samples.ToArray()));
         Write("gpu-before-ready","sample");foreach(object frame in WaitFrames(3f))yield return frame;
+        stage="camera-immediate";
+        string cameraA=TryCameraHash(Camera.main);string cameraA2=TryCameraHash(Camera.main);
+        Write("camera-before",cameraA+" "+(cameraA=="unavailable"?"not-tested":cameraA==cameraA2?"stable":"unstable"));
+        Write("camera-control",cameraStart=="unavailable"||cameraA=="unavailable"?"not-tested":cameraStart==cameraA?"equal":"drift-without-apply");
         stage="apply-single";Release(first,1);
+        string cameraImmediate=TryCameraHash(Camera.main);
+        string cameraImmediate2=TryCameraHash(Camera.main);
+        Write("camera-immediate",cameraImmediate+" "+cameraImmediate2+" "+
+            (cameraA=="unavailable"||cameraA2=="unavailable"||cameraImmediate=="unavailable"||cameraImmediate2=="unavailable"?"not-tested":
+             cameraA!=cameraA2||cameraImmediate!=cameraImmediate2?"unstable":cameraA==cameraImmediate?"equal":"different"));
+        // Clear only our temporary GPU readbacks before the post window.
+        WarmReadback();
         // Keep the measured post-Apply window before creating any new readback texture.
         foreach(object frame in WaitFrames(4f))yield return frame;
         samples.Clear();foreach(object frame in Observe("after",samples,5))yield return frame;
@@ -517,9 +552,12 @@ internal sealed class TexV1Probe : BaseUnityPlugin
         string smallAfter=GpuHash(first.Texture,Math.Max(1,first.Texture.width/2),Math.Max(1,first.Texture.height/2));
         string cameraB=TryCameraHash(Camera.main);
         Write("gpu-after",gpuAfter+" "+smallAfter);
-        Write("camera-after",cameraB+" "+(cameraA=="unavailable"||cameraB=="unavailable"?"not-tested":cameraA==cameraA2&&cameraA==cameraB?"equal":cameraA!=cameraA2?"baseline-unstable":"different"));
-        if(gpuAfter!=first.GpuHash || smallAfter!=first.SmallHash)throw new InvalidOperationException("gpu-pixels");
-        if(cameraA!="unavailable"&&cameraB!="unavailable"&&cameraA==cameraA2&&cameraA!=cameraB)throw new InvalidOperationException("camera-pixels");
+        Write("camera-after",cameraB+" "+(cameraImmediate=="unavailable"||cameraB=="unavailable"?"not-tested":cameraImmediate==cameraB?"equal":"delayed-drift"));
+        if(gpuAfter!=first.GpuHash || smallAfter!=first.SmallHash){stage="gpu-pixel-mismatch";throw new InvalidOperationException("gpu-pixels");}
+        if(cameraA!="unavailable"&&cameraA2!="unavailable"&&cameraImmediate!="unavailable"&&cameraImmediate2!="unavailable"&&
+            cameraA==cameraA2&&cameraImmediate==cameraImmediate2&&cameraA!=cameraImmediate){
+            stage="immediate-camera-mismatch";throw new InvalidOperationException("camera-pixels");
+        }
         if(readableErrors>readableBefore)throw new InvalidOperationException("readable-consumer");
         Write("single-smoke","gpu-and-identity-equal");
         // Native preview refresh path; does not reload, write or reimport source.
@@ -533,7 +571,7 @@ internal sealed class TexV1Probe : BaseUnityPlugin
             Write("raycast",rayBefore+" "+rayAfter);
             if(rayBefore!=rayAfter)throw new InvalidOperationException("raycast-changed");
         }else Write("preview-after","not-tested");
-        if(alphaTexture!=null && (alpha.Sprite!=alphaSprite||alphaSprite.texture!=alphaTexture||
+        if(alphaTexture!=null && (alpha.Asset!=alphaSprite||alphaSprite.texture!=alphaTexture||
             alphaTexture.isReadable!=alphaReadable||Geometry(alphaSprite)!=alphaGeometry))throw new InvalidOperationException("alpha-changed");
         Write("alpha-after",alphaTexture==null?"unavailable":alphaTexture.format+" "+(alphaReadable?1:0));
         // Fixed asset native drag path, owned scene only. No save. If native

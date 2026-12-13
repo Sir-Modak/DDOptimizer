@@ -49,7 +49,7 @@ function Read-Marker([string]$Name,[int]$Max=20000){
     $v
 }
 function Read-Signals {
-    foreach($name in @('features','manifest-count','eligible','alpha-before','alpha-after','preview-before','preview-after','gpu-before','gpu-after','camera-before','camera-after','log-before','log-counts','samples-before','samples-after','apply-attempt-1','apply-attempt-2','apply-attempt-3','apply-attempt-4','apply-1','apply-2','apply-3','apply-4','single-smoke','raycast','inspector','samples-group-before','samples-group-after','drag','transition','group','released-count','complete','error','quit-accepted','quit-refused')){
+    foreach($name in @('features','manifest-count','eligible','alpha-before','alpha-after','preview-before','preview-after','gpu-before','gpu-after','camera-start','camera-before','camera-control','camera-immediate','camera-after','log-before','log-counts','samples-control','samples-before','samples-after','apply-attempt-1','apply-attempt-2','apply-attempt-3','apply-attempt-4','apply-1','apply-2','apply-3','apply-4','single-smoke','raycast','inspector','samples-group-before','samples-group-after','drag','transition','group','released-count','complete','error','quit-accepted','quit-refused')){
         $v=Read-Marker $name
         if($null -ne $v){$r.Signals[$name]=$v}
     }
@@ -181,7 +181,7 @@ try{
     if(-not $r.OwnedProcess -or $r.Signals['complete'] -cne 'single-smoke-observed' -or
        $r.Signals.Contains('error') -or $r.Signals['features'] -cne '1 1 1 1 1' -or
        $r.Signals['released-count'] -cnotmatch '^[1-4]$'){throw 'tex-smoke-incomplete'}
-    foreach($phase in @('before','after')){
+    foreach($phase in @('control','before','after')){
         $rows=@($r.Signals['samples-'+$phase] -split '\r?\n'|Where-Object {$_})
         if($rows.Count -ne 5){throw 'tex-sample-count'}
     }
