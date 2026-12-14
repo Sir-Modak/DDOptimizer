@@ -47,6 +47,32 @@ jobs:
           } elseif(($message -join ' ') -match '\[tex-prod-live-authorized\]'){
             if($env:COMPUTERNAME -ine 'DESKTOP-CR6BKMP' -or ($message -join ' ') -cnotmatch '\[tex-prod-qa:(\d{1,20}):([A-F0-9]{64}):([A-F0-9]{64})\]'){throw 'tex-prod-live-pin'}
             $qa=$Matches[1];$probe=$Matches[2];$runtime=$Matches[3]
+            # The user authorized both owned DD runs. SteamCount=0 was the
+            # sole read-only preflight blocker. Restore that prerequisite
+            # without changing Steam processes, user settings or the DD gate.
+            # Never close, focus, upgrade or impersonate any existing process.
+            $session=(Get-Process -Id $PID).SessionId
+            $allSteam=@(Get-Process -Name steam -ErrorAction SilentlyContinue)
+            $ownSteam=@($allSteam | Where-Object SessionId -eq $session)
+            if($ownSteam.Count -eq 0){
+              if($allSteam.Count -ne 0){throw 'tex-steam-other-session'}
+              $reg=Get-ItemProperty -LiteralPath 'HKCU:\Software\Valve\Steam' -ErrorAction Stop
+              if(-not $reg.SteamPath -or -not [IO.Path]::IsPathRooted($reg.SteamPath)){throw 'tex-steam-path'}
+              $exe=Join-Path $reg.SteamPath 'steam.exe'
+              if(-not (Test-Path -LiteralPath $exe -PathType Leaf)){throw 'tex-steam-exe'}
+              $item=Get-Item -LiteralPath $exe -Force
+              if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Name -cne 'steam.exe'){throw 'tex-steam-reparse'}
+              Start-Process -FilePath $item.FullName -ArgumentList '-silent' -WorkingDirectory $item.DirectoryName
+              $until=[DateTime]::UtcNow.AddSeconds(50)
+              do {
+                Start-Sleep -Milliseconds 500
+                $allSteam=@(Get-Process -Name steam -ErrorAction SilentlyContinue)
+                $ownSteam=@($allSteam | Where-Object SessionId -eq $session)
+                if($allSteam.Count -ne $ownSteam.Count -or $ownSteam.Count -gt 1){throw 'tex-steam-session-conflict'}
+              } while($ownSteam.Count -eq 0 -and [DateTime]::UtcNow -lt $until)
+              if($ownSteam.Count -ne 1){throw 'tex-steam-not-ready'}
+              Write-Output 'TEX_STEAM_PREREQUISITE launched-silent; native live guards retained'
+            } elseif($ownSteam.Count -ne 1){throw 'tex-steam-not-unique'}
             $env:DD_TEX_PROD_LIVE_AUTH='1'
             & (Join-Path $checkout 'tests/Windows-TexProdAcceptance.ps1') -PreparedQA $qa -ProbeSHA256 $probe -RuntimeHash $runtime -Live
           } elseif(($message -join ' ') -match '\[tex-prod-build\]'){
