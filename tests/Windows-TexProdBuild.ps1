@@ -16,7 +16,7 @@ try{
  $d=@(& $csc /nologo /target:exe /optimize+ ('/out:'+$fixture) (Join-Path $repo 'src/StaticTexturePolicy.cs') (Join-Path $PSScriptRoot 'StaticTextureFixture.cs') 2>&1)
  if($LASTEXITCODE -ne 0){$r.Codes=@([regex]::Matches(($d -join ' '),'\bCS\d{4}\b')|ForEach-Object Value);throw 'tex-prod-fixture-compile'}
  $r.Fixture=(& $fixture $group $i.Root|Out-String).Trim()
- if($LASTEXITCODE -ne 0 -or $r.Fixture -cne 'TEX_PRODUCT_FIXTURE_PASS 78'){throw 'tex-prod-fixture'}
+ if($LASTEXITCODE -ne 0 -or $r.Fixture -cne 'TEX_PRODUCT_FIXTURE_PASS 84'){throw 'tex-prod-fixture'}
  $r.Stage='runtime-build'
  $bep=Join-Path $work $script:DDDependencies.BepInExName
  Get-DDArchive $bep $script:DDDependencies.BepInExUrl $script:DDDependencies.BepInExHash SHA256

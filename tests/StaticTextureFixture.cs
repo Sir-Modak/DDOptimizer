@@ -33,6 +33,14 @@ internal static class StaticTextureFixture
   Check(!StaticTexturePolicy.Eligible(true,true,true,true,false,false,true,false,false,false));
   Check(!StaticTexturePolicy.Eligible(true,true,true,true,false,false,true,true,true,false));
   Check(!StaticTexturePolicy.Eligible(true,true,true,true,false,false,true,true,false,true));
-  Console.WriteLine("TEX_PRODUCT_FIXTURE_PASS "+n);return 0;
+  object original=new object(),distinct=new object();
+   string stockPath=Path.Combine(root,"dlc","1695440","Default - Backgrounds","stock.jpg");
+   Check(!StaticTexturePolicy.DifferentOwnerSameSource(original,stockPath,original,stockPath));
+   Check(StaticTexturePolicy.DifferentOwnerSameSource(original,stockPath,distinct,stockPath));
+   Check(StaticTexturePolicy.DifferentOwnerSameSource(original,stockPath,distinct,stockPath.ToUpperInvariant()));
+   Check(!StaticTexturePolicy.DifferentOwnerSameSource(original,stockPath,distinct,Path.Combine(root,"different.jpg")));
+   Check(!StaticTexturePolicy.DifferentOwnerSameSource(original,null,distinct,stockPath));
+   Check(!StaticTexturePolicy.DifferentOwnerSameSource(original,stockPath,distinct,null));
+   Console.WriteLine("TEX_PRODUCT_FIXTURE_PASS "+n);return 0;
  }
 }

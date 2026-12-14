@@ -42,6 +42,14 @@ internal static class StaticTexturePolicy
     }
     internal static bool Eligible(bool enabled,bool ordinary,bool readable,bool rgb,bool packed,bool streaming,bool fullRect,bool same,bool alias,bool alpha)
     {return enabled&&ordinary&&readable&&rgb&&!packed&&!streaming&&fullRect&&same&&!alias&&!alpha;}
+    // Identical cache references under multiple tags are safe. Distinct
+    // owners of one stock path are unsafe even with different Texture2D.
+    internal static bool DifferentOwnerSameSource(object candidate,string source,object other,string otherPath)
+    {
+        return !Object.ReferenceEquals(candidate,other) &&
+            !String.IsNullOrEmpty(source) && !String.IsNullOrEmpty(otherPath) &&
+            String.Equals(Path.GetFullPath(source),Path.GetFullPath(otherPath),StringComparison.OrdinalIgnoreCase);
+    }
     internal static bool Stamp(long length,long write,long creation,Stock stock,long native)
     {return stock!=null&&length==stock.Length&&native==Math.Max(write,creation);}
 }

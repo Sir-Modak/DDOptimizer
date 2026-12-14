@@ -242,7 +242,14 @@ internal static class StaticTexturePatch
             if(other==null||ReferenceEquals(other,owner))continue;
             var thumb=thumbnail.GetValue(other) as Sprite;
             if(thumb!=null&&thumb.texture==t){CountSkip();return;}
-            if(other.GetType()==ordinary){var a=asset.GetValue(other) as Sprite;if(a!=null&&a.texture==t){CountSkip();return;}}
+            if(other.GetType()==ordinary){
+                // Same-reference duplicate cache tags are harmless.
+                // A distinct native owner of the SAME stock source is not.
+                if(StaticTexturePolicy.DifferentOwnerSameSource(owner,j.Path,other,path.GetValue(other) as string))
+                    {CountSkip();return;}
+                var a=asset.GetValue(other) as Sprite;
+                if(a!=null&&a.texture==t){CountSkip();return;}
+            }
         }
         foreach(var other in Resources.FindObjectsOfTypeAll<Sprite>())
             if(other!=null&&other!=s&&other.texture==t){CountSkip();return;}
