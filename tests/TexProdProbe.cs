@@ -744,8 +744,8 @@ internal sealed class TexProdProbe : BaseUnityPlugin
         var all=Registered(loader);var manifest=Fingerprint(all,key);
         Write("manifest-count",all.Length.ToString(Inv));Write("manifest",manifest);
         var duplicates=stock.OrderBy(x=>x.Id,StringComparer.Ordinal).Select(x=>{
-            var rows=all.Where(f=>SamePath(f.Path,x.Path)).ToArray();
-            return x.Id+" "+rows.Length+" "+UniqueOwners(rows).Length;
+            var repeatedEntries=all.Where(f=>SamePath(f.Path,x.Path)).ToArray();
+            return x.Id+" "+repeatedEntries.Length+" "+UniqueOwners(repeatedEntries).Length;
         }).Where(x=>x.Split(' ')[1]!="1").ToArray();
         Write("cache-multiplicity",duplicates.Length==0?"none":String.Join("\n",duplicates));
         var candidates=Resolve(loader,stock);
