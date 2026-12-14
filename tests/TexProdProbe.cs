@@ -320,10 +320,16 @@ internal sealed class TexProdProbe : BaseUnityPlugin
             cam.targetTexture=previous;RenderTexture.active=old;rt.Release();UnityEngine.Object.DestroyImmediate(rt);
         }
     }
-    private static void WarmReadback()
+    // PSAPI-only snapshots: no GPU readback, forced GC, or texture enumeration.
+    // PeakWorkingSet is a process-lifetime peak, not the current physical RAM.
+    private static string Snapshot()
     {
-        // No retained readback arrays/temporary textures in measured windows.
-        GC.Collect();GC.WaitForPendingFinalizers();GC.Collect();
+        var m=new MemoryCounters();m.Size=(uint)Marshal.SizeOf(typeof(MemoryCounters));
+        if(m.Size!=80||!GetProcessMemoryInfo(GetCurrentProcess(),ref m,m.Size) ||
+           m.PrivateUsage.ToUInt64()==0||m.WorkingSet.ToUInt64()==0)
+            throw new InvalidOperationException("phase-memory");
+        return F(Time.realtimeSinceStartup)+" "+m.PrivateUsage.ToUInt64().ToString(Inv)+" "+
+            m.WorkingSet.ToUInt64().ToString(Inv)+" "+m.PeakWorkingSet.ToUInt64().ToString(Inv);
     }
     [StructLayout(LayoutKind.Sequential)]
     private struct MemoryCounters
@@ -470,10 +476,11 @@ internal sealed class TexProdProbe : BaseUnityPlugin
     }
     private static long Pending()
     {return Convert.ToInt64(StaticValue("CatalogTexturePatch","Pending"),Inv);}
-    // Predeclared plateau rule for the one targeted correction: all four
-    // consecutive memory observations (6 s span) within 8 MiB, >=20 s
-    // after each identical readback/GC boundary, unchanged manifest and no
-    // pending catalog work. Never discard an observed measurement window.
+    // Clean quantitative window: all four consecutive observations (6 s span)
+    // within 8 MiB, >=20 s after completed native loading/product release,
+    // before ANY QA GPU readback, forced GC or interactive UI checks.
+    // Unchanged manifest, focus and zero pending catalog work are required.
+    // Never discard an observed measurement window.
     private const long ReadyRange=8L*1024*1024;
     private const long WindowRange=16L*1024*1024;
     private IEnumerable Ready(string label,OpenFileHandler loader,List<Candidate> list,bool readable,byte[] key,string manifest)
@@ -610,6 +617,7 @@ internal sealed class TexProdProbe : BaseUnityPlugin
         internal bool Readable;
     }
     private readonly Dictionary<string,Capture> captured=new Dictionary<string,Capture>();
+    private readonly List<string> publicationMetrics=new List<string>();
     private int badgeFrames,badgeHidden,wrongBadge;
     private string BadgeText {get{return "DDOptimizer 0.2.6 — РАБОТАЕТ ("+(mode=="enabled"?"6/6":"5/5")+")";}}
     private void BindObserver()
@@ -647,6 +655,9 @@ internal sealed class TexProdProbe : BaseUnityPlugin
             if(captured.TryGetValue(spec.Id,out old)&&object.ReferenceEquals(old.Owner.Target,owner)&&
                 object.ReferenceEquals(old.Sprite.Target,s)&&object.ReferenceEquals(old.Texture.Target,t))return;
             captured[spec.Id]=new Capture{Owner=new WeakReference(owner),Sprite=new WeakReference(s),Texture=new WeakReference(t),Geometry=Geometry(s),Readable=t.isReadable};
+            // First native publication/cache observation only; same bounded probe
+            // in both arms. Never retain pixel arrays or strong texture refs.
+            if(publicationMetrics.Count<8)publicationMetrics.Add(spec.Id+" "+Snapshot());
         }catch{}
     }
     public static void Drawn(object __instance,bool mainMenu)
@@ -689,6 +700,7 @@ internal sealed class TexProdProbe : BaseUnityPlugin
         Write("badge",(mode=="enabled"?"6 6 ":"5 5 ")+badgeFrames);
         var plan=Plan();var spec=plan.Single(x=>x.Id=="static-background");
         var stock=GroupPlan(spec);byte[] key=File.ReadAllBytes(Path.Combine(root,"manifest-key"));
+        Write("phase-pre-load",Snapshot());
         storage.OpenSaveFile(StoryPath,null,null);
         foreach(object frame in EnterStory(1))yield return frame;
         foreach(object frame in Wait("map",()=>Map()!=null&&Map().Sprite!=null&&Map().MainAsset!=null&&SamePath(Map().MainAsset.Path,spec.Path),90f))yield return frame;
@@ -698,6 +710,8 @@ internal sealed class TexProdProbe : BaseUnityPlugin
         Write("manifest-count",all.Length.ToString(Inv));Write("manifest",manifest);
         var candidates=Resolve(loader,stock);
         Write("eligible",candidates.Count.ToString(Inv));
+        Write("publication-memory",String.Join("\n",publicationMetrics.ToArray()));
+        Write("phase-after-register",Snapshot());
         if(candidates.Count!=8)throw new InvalidOperationException("stock-count");
         bool enabled=mode=="enabled";
         float end=Time.realtimeSinceStartup+65f;
@@ -724,6 +738,24 @@ internal sealed class TexProdProbe : BaseUnityPlugin
         Write("release-count",Convert.ToInt64(StaticValue("StaticTexturePatch","Released"),Inv).ToString(Inv));
         Write("payload",Convert.ToInt64(StaticValue("StaticTexturePatch","Payload"),Inv).ToString(Inv));
         if(Convert.ToInt64(StaticValue("StaticTexturePatch","Released"),Inv)!=(enabled?8L:0L))throw new InvalidOperationException("product-counter");
+        Write("phase-after-release",Snapshot());
+        // Clean enabled/disabled A/B sanity: readbacks and UI come AFTER the window.
+        // Neither the observer nor the runtime performs GC in this interval.
+        Write("measurement-order","pre-readback-no-gc");
+        foreach(object frame in Ready("sanity",loader,candidates,!enabled,key,manifest))yield return frame;
+        var samples=new List<string>();foreach(object frame in Observe("sanity",samples,3))yield return frame;
+        Write("samples",String.Join("\n",samples.ToArray()));
+        // The raw windows remain descriptive unless plateau and focus agree.
+        string readiness=File.ReadAllText(Path.Combine(root,"ready-sanity"));
+        var rows=samples.Select(x=>x.Split(' ')).ToArray();
+        long pr=rows.Max(x=>long.Parse(x[3],Inv))-rows.Min(x=>long.Parse(x[3],Inv));
+        long wr=rows.Max(x=>long.Parse(x[4],Inv))-rows.Min(x=>long.Parse(x[4],Inv));
+        bool qualified=readiness.StartsWith("stable ",StringComparison.Ordinal)&&
+            rows.All(x=>x[8]=="1"&&x[7]==rows[0][7]&&x[9]==rows[0][9]&&x[10]==rows[0][9]&&x[11]=="0")&&
+            pr<=WindowRange&&wr<=WindowRange&&Pending()==0&&Fingerprint(Registered(loader),key)==manifest;
+        Write("memory-quality",(qualified?"qualified":"inconclusive")+" "+pr+" "+wr);
+        Write("phase-after-window",Snapshot());
+        // Quantitative result is frozen; expensive pixel/interaction assertions follow.
         // Compare exact native/half-scale pixels against previously accepted
         // fixed-stock evidence. No QA Apply, no replay of the TEX-V1 mechanism.
         var pixels=new List<string>();
@@ -739,19 +771,7 @@ internal sealed class TexProdProbe : BaseUnityPlugin
         if(alpha==null)throw new InvalidOperationException("alpha");
         var alphaSprite=alpha.Asset;var alphaTexture=alphaSprite.texture;string alphaGeometry=Geometry(alphaSprite);
         Write("alpha-before",alphaTexture.format+" 1");
-        // Short sanity measurement only, not a repeat of group A/B.
-        WarmReadback();foreach(object frame in Ready("sanity",loader,candidates,!enabled,key,manifest))yield return frame;
-        var samples=new List<string>();foreach(object frame in Observe("sanity",samples,3))yield return frame;
-        Write("samples",String.Join("\n",samples.ToArray()));
-        // The raw windows remain descriptive unless plateau and focus agree.
-        string readiness=File.ReadAllText(Path.Combine(root,"ready-sanity"));
-        var rows=samples.Select(x=>x.Split(' ')).ToArray();
-        long pr=rows.Max(x=>long.Parse(x[3],Inv))-rows.Min(x=>long.Parse(x[3],Inv));
-        long wr=rows.Max(x=>long.Parse(x[4],Inv))-rows.Min(x=>long.Parse(x[4],Inv));
-        bool qualified=readiness.StartsWith("stable ",StringComparison.Ordinal)&&
-            rows.All(x=>x[8]=="1"&&x[7]==rows[0][7]&&x[9]==rows[0][9]&&x[10]==rows[0][9]&&x[11]=="0")&&
-            pr<=WindowRange&&wr<=WindowRange&&Pending()==0&&Fingerprint(Registered(loader),key)==manifest;
-        Write("memory-quality",(qualified?"qualified":"inconclusive")+" "+pr+" "+wr);
+        Write("phase-after-readback",Snapshot());
         if(badgeHidden==0)throw new InvalidOperationException("editor-badge");
         Write("editor-badge","hidden-path "+badgeHidden);
         stage="native-panel";Find<StoryMainUI>().Single().OpenLibrary();
