@@ -93,7 +93,10 @@ try{
     if($gateLine.Count -ne 1){throw 'tex-gate-receipt'}
     $gate=$gateLine[0].Substring(12)|ConvertFrom-Json
     $r.LiveBlockers=@($gate.LiveBlockers)
-    if($gate.Status -cne 'gate-observed' -or @($gate.LiveBlockers).Count){throw 'tex-live-preflight'}
+    # Steam process count is a launch-only precondition. Do not waive it
+    # for -Live; offline owned-copy validation can run with Steam stopped.
+    $preparationBlockers=@($gate.LiveBlockers|Where-Object {$_ -cne 'steam-not-unique'})
+    if($gate.Status -cne 'gate-observed' -or $preparationBlockers.Count){throw 'tex-live-preflight'}
     }
     $i=Find-DDInstallation
     $root=$i.Root;$gameHash=$i.GameHash
