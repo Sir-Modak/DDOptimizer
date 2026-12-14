@@ -45,7 +45,11 @@ try{
  $gateLine=@(& (Join-Path $PSScriptRoot 'Windows-TexV1Preflight.ps1') -GateOnly|Where-Object {$_ -like 'TEX_RECEIPT *'})
  if($gateLine.Count -ne 1){throw 'tex-prod-gate'}
  $gate=$gateLine[0].Substring(12)|ConvertFrom-Json
- if($gate.Status -cne 'gate-observed' -or @($gate.LiveBlockers).Count){$r.LiveBlockers=@($gate.LiveBlockers);throw 'tex-prod-live-blocker'}
+ # Offline compile/config/owned-copy dry-run does not require the Steam client.
+ # Preserve every other gate and report Steam absence as a LIVE blocker.
+ $r.LiveBlockers=@($gate.LiveBlockers)
+ $preparationBlockers=if($CheckOnly){@($gate.LiveBlockers|Where-Object {$_ -cne 'steam-not-unique'})}else{@($gate.LiveBlockers)}
+ if($gate.Status -cne 'gate-observed' -or $preparationBlockers.Count){throw 'tex-prod-live-blocker'}
  $i=Find-DDInstallation;$root=$i.Root;$plugin=Get-DDSafePath $root $script:DDPlugin;$journal=Get-DDSafePath $root $script:DDJournal
  $cfg=Get-DDSafePath $root $script:DDPresetRelative
  $txn=Get-DDSafePath $root 'DDOptimizer-0.2-gui-preset/transaction.json'
