@@ -678,11 +678,22 @@ internal sealed class TexProdProbe : BaseUnityPlugin
     private bool WasReleased(Texture2D t)
     {return (bool)Core().GetType("StaticTexturePatch",true).GetMethod("WasReleased",StaticMembers).Invoke(null,new object[]{t});}
     private void AssertProduct(){AssertFive();if(ProductActive()!=(mode=="enabled"))throw new InvalidOperationException("product-active");}
+    // LoadAllFromCache may expose one native owner under more than one tag.
+    // Count distinct object identities, not repeated references to that owner.
+    // Two DIFFERENT owners of one path still fail closed.
+    private static LoadedFile[] UniqueOwners(LoadedFile[] matches)
+    {
+        var unique=new List<LoadedFile>();
+        foreach(var item in matches){
+            if(!unique.Any(x=>object.ReferenceEquals(x,item)))unique.Add(item);
+        }
+        return unique.ToArray();
+    }
     private List<Candidate> Resolve(OpenFileHandler loader,AssetSpec[] stock)
     {
         var all=Registered(loader);var result=new List<Candidate>();var seen=new HashSet<int>();
         foreach(var a in stock.OrderBy(x=>x.Id,StringComparer.Ordinal)){
-            var matches=all.Where(f=>SamePath(f.Path,a.Path)).ToArray();
+            var matches=UniqueOwners(all.Where(f=>SamePath(f.Path,a.Path)).ToArray());
             if(matches.Length!=1)continue;
             var c=Select(a,matches[0],all,seen);
             if(c!=null)result.Add(c);
@@ -693,9 +704,9 @@ internal sealed class TexProdProbe : BaseUnityPlugin
     // never user asset names, paths, raw pixels or modified content.
     private static string SelectionReason(AssetSpec a,LoadedFile[] all)
     {
-        var matches=all.Where(f=>SamePath(f.Path,a.Path)).ToArray();
+        var matches=UniqueOwners(all.Where(f=>SamePath(f.Path,a.Path)).ToArray());
         if(matches.Length==0)return "not-registered";
-        if(matches.Length!=1)return "duplicate-registered-path";
+        if(matches.Length!=1)return "distinct-registered-owners";
         if(matches[0]==null||matches[0].GetType()!=typeof(LoadedSprite))return "owner-type";
         var owner=(LoadedSprite)matches[0];
         var sprite=owner.Asset;
@@ -732,6 +743,11 @@ internal sealed class TexProdProbe : BaseUnityPlugin
         foreach(object frame in WaitFrames(3f))yield return frame;
         var all=Registered(loader);var manifest=Fingerprint(all,key);
         Write("manifest-count",all.Length.ToString(Inv));Write("manifest",manifest);
+        var duplicates=stock.OrderBy(x=>x.Id,StringComparer.Ordinal).Select(x=>{
+            var rows=all.Where(f=>SamePath(f.Path,x.Path)).ToArray();
+            return x.Id+" "+rows.Length+" "+UniqueOwners(rows).Length;
+        }).Where(x=>x.Split(' ')[1]!="1").ToArray();
+        Write("cache-multiplicity",duplicates.Length==0?"none":String.Join("\n",duplicates));
         var candidates=Resolve(loader,stock);
         Write("eligible",candidates.Count.ToString(Inv));
         Write("publication-memory",String.Join("\n",publicationMetrics.ToArray()));
