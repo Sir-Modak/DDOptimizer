@@ -62,6 +62,12 @@ try{
     $r.Stage='compile-observer'
     $source=Join-Path $PSScriptRoot 'TexProdProbe.cs';$policy=Join-Path $PSScriptRoot 'TexV1Policy.cs'
     if([IO.File]::ReadAllText($source) -match '\.Apply\s*\('){throw 'tex-prod-observer-mutates'}
+    $csc=Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+    $fixture=Join-Path $work 'TexCacheIdentityFixture.exe'
+    $fixtureDiag=@(& $csc /nologo /target:exe /optimize+ ('/out:'+$fixture) $policy 2>&1)
+    if($LASTEXITCODE -ne 0 -or -not(Test-Path -LiteralPath $fixture -PathType Leaf)){throw 'tex-prod-cache-fixture-compile'}
+    $r.CacheIdentityFixture=(& $fixture|Out-String).Trim()
+    if($LASTEXITCODE -ne 0 -or $r.CacheIdentityFixture -cne 'TEX_POLICY_PASS 31'){throw 'tex-prod-cache-fixture'}
     $refs=@('mscorlib.dll','System.dll','System.Core.dll','netstandard.dll','UnityEngine.dll','UnityEngine.CoreModule.dll','UnityEngine.IMGUIModule.dll','UnityEngine.UI.dll','UnityEngine.UIModule.dll','UnityEngine.AnimationModule.dll')|ForEach-Object{Get-DDSafePath $root ($script:DDManaged+'/'+$_)}
     $refs+=@((Get-DDSafePath $root 'BepInEx/core/BepInEx.dll'),(Get-DDSafePath $root 'BepInEx/core/0Harmony.dll'),$i.Assembly)
     $refHashes=[ordered]@{};foreach($p in $refs){$refHashes[[IO.Path]::GetFileName($p)]=Get-DDHash $p}
@@ -139,6 +145,9 @@ try{
     }
     $e=$armReceipts.enabled.Signals;$d=$armReceipts.disabled.Signals
     $r.MemoryComparable=($e.'manifest-count' -ceq $d.'manifest-count' -and $e.manifest -ceq $d.manifest -and
+       $e.'stock-owner-shape' -ceq $d.'stock-owner-shape' -and $e.'stock-stamp' -ceq $d.'stock-stamp' -and
+       $e.'native-settle' -like 'stable *' -and $d.'native-settle' -like 'stable *' -and
+       $e.'measurement-order' -ceq 'pre-readback-no-gc' -and $d.'measurement-order' -ceq 'pre-readback-no-gc' -and
        $e.'memory-quality' -like 'qualified *' -and $d.'memory-quality' -like 'qualified *' -and
        ($e.'ready-sanity' -split ' ')[-1] -ceq ($d.'ready-sanity' -split ' ')[-1] -and
        ($e.'ready-sanity' -split ' ')[-2] -ceq ($d.'ready-sanity' -split ' ')[-2])

@@ -43,10 +43,21 @@ jobs:
           $message=git -C $checkout log -1 --format=%B
           if(($message -join ' ') -match '\[tex-prod-prepare\]'){
             if($env:COMPUTERNAME -ine 'DESKTOP-CR6BKMP'){throw 'tex-authorized-host-mismatch'}
-            & (Join-Path $checkout 'tests/Windows-TexProdAcceptance.ps1') -CheckOnly
+            if(($message -join ' ') -match '\[tex-prod-build-pin:(\d{1,20}):([A-F0-9]{64})\]'){
+              & (Join-Path $checkout 'tests/Windows-TexProdAcceptance.ps1') -CandidateRun $Matches[1] -RuntimeHash $Matches[2] -CheckOnly
+            } else {
+              & (Join-Path $checkout 'tests/Windows-TexProdAcceptance.ps1') -CheckOnly
+            }
           } elseif(($message -join ' ') -match '\[tex-prod-live-authorized\]'){
             if($env:COMPUTERNAME -ine 'DESKTOP-CR6BKMP' -or ($message -join ' ') -cnotmatch '\[tex-prod-qa:(\d{1,20}):([A-F0-9]{64}):([A-F0-9]{64})\]'){throw 'tex-prod-live-pin'}
             $qa=$Matches[1];$probe=$Matches[2];$runtime=$Matches[3]
+            $candidateRun='49169340733'
+            if(($message -join ' ') -match '\[tex-prod-build-pin:(\d{1,20}):([A-F0-9]{64})\]'){
+              if($Matches[2] -cne $runtime){throw 'tex-prod-build-hash-pin'}
+              $candidateRun=$Matches[1]
+            } elseif($runtime -cne 'E3CF84257F66A8A9C603400A9712CA18F893889304644E627BB914F9124CF033'){
+              throw 'tex-prod-build-pin-required'
+            }
             # The user authorized both owned DD runs. SteamCount=0 was the
             # sole read-only preflight blocker. Restore that prerequisite
             # without changing Steam processes, user settings or the DD gate.
@@ -74,7 +85,7 @@ jobs:
               Write-Output 'TEX_STEAM_PREREQUISITE launched-silent; native live guards retained'
             } elseif($ownSteam.Count -ne 1){throw 'tex-steam-not-unique'}
             $env:DD_TEX_PROD_LIVE_AUTH='1'
-            & (Join-Path $checkout 'tests/Windows-TexProdAcceptance.ps1') -PreparedQA $qa -ProbeSHA256 $probe -RuntimeHash $runtime -Live
+            & (Join-Path $checkout 'tests/Windows-TexProdAcceptance.ps1') -CandidateRun $candidateRun -PreparedQA $qa -ProbeSHA256 $probe -RuntimeHash $runtime -Live
           } elseif(($message -join ' ') -match '\[tex-prod-build\]'){
             if($env:COMPUTERNAME -ine 'DESKTOP-CR6BKMP'){throw 'tex-authorized-host-mismatch'}
             $out=Join-Path $env:RUNNER_TEMP ('ddoptimizer-tex-product-output-'+$env:GITHUB_RUN_ID)
