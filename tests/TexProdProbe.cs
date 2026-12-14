@@ -689,6 +689,26 @@ internal sealed class TexProdProbe : BaseUnityPlugin
         }
         return result;
     }
+    // Failure-only, bounded QA diagnostics. Emits stock IDs and reasons,
+    // never user asset names, paths, raw pixels or modified content.
+    private static string SelectionReason(AssetSpec a,LoadedFile[] all)
+    {
+        var matches=all.Where(f=>SamePath(f.Path,a.Path)).ToArray();
+        if(matches.Length==0)return "not-registered";
+        if(matches.Length!=1)return "duplicate-registered-path";
+        if(matches[0]==null||matches[0].GetType()!=typeof(LoadedSprite))return "owner-type";
+        var owner=(LoadedSprite)matches[0];
+        var sprite=owner.Asset;
+        if(sprite==null||sprite.texture==null||owner.Thumbnail!=sprite)return "native-binding";
+        var t=sprite.texture;
+        if(t.width!=a.Width||t.height!=a.Height)return "dimensions";
+        if(!FullMip(t))return "mip-or-streaming";
+        if(t.format!=TextureFormat.RGB24||sprite.packed||!FullRect(sprite))return "format-or-rect";
+        if(!SafeSource(a))return "source-identity";
+        if(all.OfType<LoadedSprite>().Any(x=>!object.ReferenceEquals(x,owner)&&
+            x.Asset!=null&&x.Asset.texture==t))return "texture-alias";
+        return "selector-unclassified";
+    }
     private IEnumerator Run()
     {
         foreach(object frame in Wait("permit",()=>File.Exists(Path.Combine(root,"start")),60f))yield return frame;
@@ -706,13 +726,21 @@ internal sealed class TexProdProbe : BaseUnityPlugin
         foreach(object frame in Wait("map",()=>Map()!=null&&Map().Sprite!=null&&Map().MainAsset!=null&&SamePath(Map().MainAsset.Path,spec.Path),90f))yield return frame;
         var loader=Find<OpenFileHandler>().Single();
         foreach(object frame in Wait("registered",()=>Registered(loader).Length>=845,90f))yield return frame;
+        // The old >=845 readiness threshold can complete while the native
+        // cache still changes (855 observed on 14 Dec). Give publication a
+        // short bounded stabilization period before selecting any stock.
+        foreach(object frame in WaitFrames(3f))yield return frame;
         var all=Registered(loader);var manifest=Fingerprint(all,key);
         Write("manifest-count",all.Length.ToString(Inv));Write("manifest",manifest);
         var candidates=Resolve(loader,stock);
         Write("eligible",candidates.Count.ToString(Inv));
         Write("publication-memory",String.Join("\n",publicationMetrics.ToArray()));
         Write("phase-after-register",Snapshot());
-        if(candidates.Count!=8)throw new InvalidOperationException("stock-count");
+        if(candidates.Count!=8){
+            Write("eligibility-debug",String.Join("\n",stock.OrderBy(x=>x.Id,StringComparer.Ordinal)
+                .Select(x=>x.Id+" "+SelectionReason(x,all)).ToArray()));
+            throw new InvalidOperationException("stock-count");
+        }
         bool enabled=mode=="enabled";
         float end=Time.realtimeSinceStartup+65f;
         while(candidates.Any(c=>c.Texture.isReadable==enabled||WasReleased(c.Texture)!=enabled)){
