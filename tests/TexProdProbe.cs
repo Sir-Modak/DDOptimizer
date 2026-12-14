@@ -347,7 +347,7 @@ internal sealed class TexProdProbe : BaseUnityPlugin
         return m.PrivateUsage.ToUInt64().ToString(Inv)+" "+m.WorkingSet.ToUInt64().ToString(Inv);
     }
     private static int NativeFocused(uint own){uint pid;GetWindowThreadProcessId(GetForegroundWindow(),out pid);return pid==own?1:0;}
-    private IEnumerable Observe(string label,List<string> lines,int intervals)
+    private IEnumerable Observe(string label,List<string> lines,int intervals,int offset=0)
     {
         stage=label;
         using(var p=System.Diagnostics.Process.GetCurrentProcess()){
@@ -363,7 +363,7 @@ internal sealed class TexProdProbe : BaseUnityPlugin
                 AssertOwned();p.Refresh();double seconds=(System.Diagnostics.Stopwatch.GetTimestamp()-start)/(double)System.Diagnostics.Stopwatch.Frequency;
                 double usage=(p.TotalProcessorTime.Ticks-cpu)/10000000.0/seconds/Environment.ProcessorCount*100;
                 bool agree=focusEpoch==epoch && f==Application.isFocused && native==NativeFocused((uint)p.Id) && (native==1)==f;
-                lines.Add(label+" "+i+" "+F(seconds)+" "+Memory()+" "+F(usage)+" "+F(maxFrame)+" "+(f?1:0)+" "+(agree?1:0)+" "+native+" "+NativeFocused((uint)p.Id)+" "+(focusEpoch-epoch));
+                lines.Add(label+" "+(i+offset)+" "+F(seconds)+" "+Memory()+" "+F(usage)+" "+F(maxFrame)+" "+(f?1:0)+" "+(agree?1:0)+" "+native+" "+NativeFocused((uint)p.Id)+" "+(focusEpoch-epoch));
             }
         }
     }
@@ -462,7 +462,7 @@ internal sealed class TexProdProbe : BaseUnityPlugin
         using(var mac=new HMACSHA256(key))using(var stream=new MemoryStream()){
             using(var w=new BinaryWriter(stream,Encoding.UTF8,true)){
                 w.Write(all.Length);
-                foreach(var f in all.OrderBy(x=>x.Path,StringComparer.Ordinal).ThenBy(x=>x.GetType().FullName,StringComparer.Ordinal)){
+                foreach(var f in all.OrderBy(x=>x.Path,StringComparer.Ordinal).ThenBy(x=>x.GetType().FullName,StringComparer.Ordinal).ThenBy(x=>x.LastModifiedTime.Ticks)){
                     w.Write(f.Path??"");w.Write(f.GetType().FullName);w.Write(f.LastModifiedTime.Ticks);
                 }
             }
@@ -477,17 +477,25 @@ internal sealed class TexProdProbe : BaseUnityPlugin
         string previous=Fingerprint(Registered(loader),key);
         float start=Time.realtimeSinceStartup;
         int consecutive=0;
+        var trace=new List<string>();
         while(Time.realtimeSinceStartup-start<50f){
             foreach(object frame in WaitFrames(1f))yield return frame;
             AssertOwned();AssertProduct();
-            string current=Fingerprint(Registered(loader),key);
-            consecutive=current==previous && Pending()==0?consecutive+1:0;
+            var entries=Registered(loader);
+            string current=Fingerprint(entries,key);
+            bool same=current==previous;
+            consecutive=TexV1Policy.StableRun(consecutive,same,entries.Length>=845);
+            // Catalog pending is video work, not a native static publication barrier.
+            // Retain separate bounded evidence; require quiescence for memory only.
+            trace.Add(F(Time.realtimeSinceStartup-start)+" "+entries.Length+" "+(same?1:0)+" "+consecutive+" "+Pending()+" "+ImportsPending());
             if(consecutive>=3){
+                Write("native-settle-trace",String.Join("\n",trace.ToArray()));
                 Write("native-settle","stable "+F(Time.realtimeSinceStartup-start));
                 yield break;
             }
             previous=current;
         }
+        Write("native-settle-trace",String.Join("\n",trace.ToArray()));
         Write("native-settle","timeout");
         throw new TimeoutException("native-settle");
     }
@@ -498,6 +506,8 @@ internal sealed class TexProdProbe : BaseUnityPlugin
     }
     private static long Pending()
     {return Convert.ToInt64(StaticValue("CatalogTexturePatch","Pending"),Inv);}
+    private static long ImportsPending()
+    {return Convert.ToInt64(StaticValue("CatalogTexturePatch","ImportsPending"),Inv);}
     // Clean quantitative window: all four consecutive observations (6 s span)
     // within 8 MiB, >=20 s after completed native loading/product release,
     // before ANY QA GPU readback, forced GC or interactive UI checks.
@@ -518,20 +528,25 @@ internal sealed class TexProdProbe : BaseUnityPlugin
                 foreach(object frame in WaitFrames(2f))yield return frame;
                 foreach(var c in list)CheckIdentity(c,readable);
                 bool now=Application.isFocused;int n=NativeFocused((uint)process.Id);
-                if(epoch!=focusEpoch||now!=focus||n!=native||
-                    Fingerprint(Registered(loader),key)!=manifest||Pending()!=0){pc.Clear();ws.Clear();}
+                bool same=Fingerprint(Registered(loader),key)==manifest;
+                long pending=Pending(),imports=ImportsPending();
+                bool quiet=TexV1Policy.QuietSample(same,epoch==focusEpoch&&now==focus&&n==native&&(n==1)==now,pending,imports);
                 epoch=focusEpoch;focus=now;native=n;
-                var m=Memory().Split(' ');
-                pc.Enqueue(long.Parse(m[0],Inv));ws.Enqueue(long.Parse(m[1],Inv));
-                if(pc.Count>4){pc.Dequeue();ws.Dequeue();}
+                if(!quiet){pc.Clear();ws.Clear();}
+                else{
+                    var m=Memory().Split(' ');
+                    pc.Enqueue(long.Parse(m[0],Inv));ws.Enqueue(long.Parse(m[1],Inv));
+                    if(pc.Count>4){pc.Dequeue();ws.Dequeue();}
+                }
                 float elapsed=Time.realtimeSinceStartup-start;
-                long pr=pc.Max()-pc.Min(),wr=ws.Max()-ws.Min();
-                if(elapsed>=20f&&pc.Count==4&&pr<=ReadyRange&&wr<=ReadyRange&&Pending()==0){
+                long pr=pc.Count==0?0:pc.Max()-pc.Min(),wr=ws.Count==0?0:ws.Max()-ws.Min();
+                if(elapsed>=20f&&pc.Count==4&&pr<=ReadyRange&&wr<=ReadyRange&&quiet){
                     Write("ready-"+label,"stable "+F(elapsed)+" "+pr+" "+wr+" "+(focus?1:0)+" "+native);
                     break;
                 }
                 if(elapsed>=70f){
                     Write("ready-"+label,"timeout "+F(elapsed)+" "+pr+" "+wr+" "+(focus?1:0)+" "+native);
+                    Write("ready-diagnostics",pc.Count+" "+(same?1:0)+" "+pending+" "+imports);
                     break; // Measurement inconclusive; continue independent functional checks.
                 }
             }
@@ -773,8 +788,8 @@ internal sealed class TexProdProbe : BaseUnityPlugin
         Write("stock-owner-shape",String.Join("\n",shape));
         var candidates=Resolve(loader,stock);
         Write("eligible",candidates.Count.ToString(Inv));
-        Write("stock-stamp",ListStamp(candidates));
-        Write("publication-memory",String.Join("\n",publicationMetrics.ToArray()));
+        Write("stock-stamp",candidates.Count==0?"none":ListStamp(candidates));
+        Write("publication-memory",publicationMetrics.Count==0?"none":String.Join("\n",publicationMetrics.ToArray()));
         Write("phase-after-register",Snapshot());
         if(candidates.Count!=8){
             Write("eligibility-debug",String.Join("\n",stock.OrderBy(x=>x.Id,StringComparer.Ordinal)
@@ -811,7 +826,15 @@ internal sealed class TexProdProbe : BaseUnityPlugin
         // Neither the observer nor the runtime performs GC in this interval.
         Write("measurement-order","pre-readback-no-gc");
         foreach(object frame in Ready("sanity",loader,candidates,!enabled,key,manifest))yield return frame;
-        var samples=new List<string>();foreach(object frame in Observe("sanity",samples,3))yield return frame;
+        var samples=new List<string>();var windowQuiet=new List<bool>();
+        // Sample workload and catalog state at each interval boundary, not just at the end.
+        for(int interval=0;interval<3;interval++){
+            bool before=TexV1Policy.QuietSample(Fingerprint(Registered(loader),key)==manifest,true,Pending(),ImportsPending());
+            foreach(object frame in Observe("sanity",samples,1,interval))yield return frame;
+            foreach(var c in candidates)CheckIdentity(c,!enabled);
+            windowQuiet.Add(before&&TexV1Policy.QuietSample(Fingerprint(Registered(loader),key)==manifest,true,Pending(),ImportsPending()));
+        }
+        Write("window-quiet",String.Join(" ",windowQuiet.Select(x=>x?"1":"0").ToArray()));
         Write("samples",String.Join("\n",samples.ToArray()));
         // The raw windows remain descriptive unless plateau and focus agree.
         string readiness=File.ReadAllText(Path.Combine(root,"ready-sanity"));
@@ -820,7 +843,7 @@ internal sealed class TexProdProbe : BaseUnityPlugin
         long wr=rows.Max(x=>long.Parse(x[4],Inv))-rows.Min(x=>long.Parse(x[4],Inv));
         bool qualified=readiness.StartsWith("stable ",StringComparison.Ordinal)&&
             rows.All(x=>x[8]=="1"&&x[7]==rows[0][7]&&x[9]==rows[0][9]&&x[10]==rows[0][9]&&x[11]=="0")&&
-            pr<=WindowRange&&wr<=WindowRange&&Pending()==0&&Fingerprint(Registered(loader),key)==manifest;
+            pr<=WindowRange&&wr<=WindowRange&&windowQuiet.All(x=>x)&&Pending()==0&&ImportsPending()==0&&Fingerprint(Registered(loader),key)==manifest;
         Write("memory-quality",(qualified?"qualified":"inconclusive")+" "+pr+" "+wr);
         Write("phase-after-window",Snapshot());
         // Quantitative result is frozen; expensive pixel/interaction assertions follow.

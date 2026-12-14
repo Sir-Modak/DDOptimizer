@@ -41,6 +41,11 @@ internal static class TexV1Policy
         }
         return unique.ToArray();
     }
+    // Native publication and memory quiescence are separate gates.
+    internal static int StableRun(int previous,bool unchanged,bool qualified)
+    {return unchanged&&qualified?previous+1:0;}
+    internal static bool QuietSample(bool manifestSame,bool focusSame,long pending,long importsPending)
+    {return manifestSame&&focusSame&&pending==0&&importsPending==0;}
     internal static bool Take(HashSet<int> seen,int id){return id!=0 && seen.Add(id);}
 }
 internal static class TexV1PolicyFixture
@@ -75,6 +80,14 @@ internal static class TexV1PolicyFixture
         Check(TexV1Policy.UniqueReferences(new[]{equal1,equal2}).Length==2);
         Check(Object.ReferenceEquals(TexV1Policy.UniqueReferences(new[]{first,first,second})[0],first));
         Check(TexV1Policy.UniqueReferences(new object[0]).Length==0);
+        Check(TexV1Policy.StableRun(2,true,true)==3);
+        Check(TexV1Policy.StableRun(2,false,true)==0);
+        Check(TexV1Policy.StableRun(2,true,false)==0);
+        Check(TexV1Policy.QuietSample(true,true,0,0));
+        Check(!TexV1Policy.QuietSample(false,true,0,0));
+        Check(!TexV1Policy.QuietSample(true,false,0,0));
+        Check(!TexV1Policy.QuietSample(true,true,1,0));
+        Check(!TexV1Policy.QuietSample(true,true,0,1));
         Console.WriteLine("TEX_POLICY_PASS "+n);
         return 0;
     }

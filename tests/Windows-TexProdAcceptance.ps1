@@ -67,7 +67,7 @@ try{
     $fixtureDiag=@(& $csc /nologo /target:exe /optimize+ ('/out:'+$fixture) $policy 2>&1)
     if($LASTEXITCODE -ne 0 -or -not(Test-Path -LiteralPath $fixture -PathType Leaf)){throw 'tex-prod-cache-fixture-compile'}
     $r.CacheIdentityFixture=(& $fixture|Out-String).Trim()
-    if($LASTEXITCODE -ne 0 -or $r.CacheIdentityFixture -cne 'TEX_POLICY_PASS 31'){throw 'tex-prod-cache-fixture'}
+    if($LASTEXITCODE -ne 0 -or $r.CacheIdentityFixture -cne 'TEX_POLICY_PASS 39'){throw 'tex-prod-cache-fixture'}
     $refs=@('mscorlib.dll','System.dll','System.Core.dll','netstandard.dll','UnityEngine.dll','UnityEngine.CoreModule.dll','UnityEngine.IMGUIModule.dll','UnityEngine.UI.dll','UnityEngine.UIModule.dll','UnityEngine.AnimationModule.dll')|ForEach-Object{Get-DDSafePath $root ($script:DDManaged+'/'+$_)}
     $refs+=@((Get-DDSafePath $root 'BepInEx/core/BepInEx.dll'),(Get-DDSafePath $root 'BepInEx/core/0Harmony.dll'),$i.Assembly)
     $refHashes=[ordered]@{};foreach($p in $refs){$refHashes[[IO.Path]::GetFileName($p)]=Get-DDHash $p}
@@ -149,6 +149,7 @@ try{
        $e.'native-settle' -like 'stable *' -and $d.'native-settle' -like 'stable *' -and
        $e.'measurement-order' -ceq 'pre-readback-no-gc' -and $d.'measurement-order' -ceq 'pre-readback-no-gc' -and
        $e.'memory-quality' -like 'qualified *' -and $d.'memory-quality' -like 'qualified *' -and
+       $e.'window-quiet' -ceq '1 1 1' -and $d.'window-quiet' -ceq '1 1 1' -and
        ($e.'ready-sanity' -split ' ')[-1] -ceq ($d.'ready-sanity' -split ' ')[-1] -and
        ($e.'ready-sanity' -split ' ')[-2] -ceq ($d.'ready-sanity' -split ' ')[-2])
     $r.Status='observed';$r.Stage='complete'
