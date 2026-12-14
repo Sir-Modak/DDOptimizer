@@ -469,6 +469,28 @@ internal sealed class TexProdProbe : BaseUnityPlugin
             return BitConverter.ToString(mac.ComputeHash(stream.ToArray())).Replace("-","");
         }
     }
+    // Native count >=845 is a minimum, never a completion signal.
+    // Qualify publication stability before pinning source identities.
+    private IEnumerable NativeSettled(OpenFileHandler loader,byte[] key)
+    {
+        stage="native-settle";
+        string previous=Fingerprint(Registered(loader),key);
+        float start=Time.realtimeSinceStartup;
+        int consecutive=0;
+        while(Time.realtimeSinceStartup-start<50f){
+            foreach(object frame in WaitFrames(1f))yield return frame;
+            AssertOwned();AssertProduct();
+            string current=Fingerprint(Registered(loader),key);
+            consecutive=current==previous && Pending()==0?consecutive+1:0;
+            if(consecutive>=3){
+                Write("native-settle","stable "+F(Time.realtimeSinceStartup-start));
+                yield break;
+            }
+            previous=current;
+        }
+        Write("native-settle","timeout");
+        throw new TimeoutException("native-settle");
+    }
     private static string ListStamp(List<Candidate> list)
     {
         return String.Join("\n",list.Select(c=>c.Spec.Id+" "+c.Texture.width+" "+c.Texture.height+" "+
@@ -682,13 +704,7 @@ internal sealed class TexProdProbe : BaseUnityPlugin
     // Count distinct object identities, not repeated references to that owner.
     // Two DIFFERENT owners of one path still fail closed.
     private static LoadedFile[] UniqueOwners(LoadedFile[] matches)
-    {
-        var unique=new List<LoadedFile>();
-        foreach(var item in matches){
-            if(!unique.Any(x=>object.ReferenceEquals(x,item)))unique.Add(item);
-        }
-        return unique.ToArray();
-    }
+    {return TexV1Policy.UniqueReferences(matches);}
     private List<Candidate> Resolve(OpenFileHandler loader,AssetSpec[] stock)
     {
         var all=Registered(loader);var result=new List<Candidate>();var seen=new HashSet<int>();
@@ -737,10 +753,8 @@ internal sealed class TexProdProbe : BaseUnityPlugin
         foreach(object frame in Wait("map",()=>Map()!=null&&Map().Sprite!=null&&Map().MainAsset!=null&&SamePath(Map().MainAsset.Path,spec.Path),90f))yield return frame;
         var loader=Find<OpenFileHandler>().Single();
         foreach(object frame in Wait("registered",()=>Registered(loader).Length>=845,90f))yield return frame;
-        // The old >=845 readiness threshold can complete while the native
-        // cache still changes (855 observed on 14 Dec). Give publication a
-        // short bounded stabilization period before selecting any stock.
-        foreach(object frame in WaitFrames(3f))yield return frame;
+        // No exact native cache size assumption (845/855).
+        foreach(object frame in NativeSettled(loader,key))yield return frame;
         var all=Registered(loader);var manifest=Fingerprint(all,key);
         Write("manifest-count",all.Length.ToString(Inv));Write("manifest",manifest);
         var duplicates=stock.OrderBy(x=>x.Id,StringComparer.Ordinal).Select(x=>{
@@ -748,8 +762,18 @@ internal sealed class TexProdProbe : BaseUnityPlugin
             return x.Id+" "+repeatedEntries.Length+" "+UniqueOwners(repeatedEntries).Length;
         }).Where(x=>x.Split(' ')[1]!="1").ToArray();
         Write("cache-multiplicity",duplicates.Length==0?"none":String.Join("\n",duplicates));
+        // HMAC path/type/timestamp cannot distinguish duplicate owner identities.
+        // Store bounded per-stock entry/owner/texture counts, never paths.
+        var shape=stock.OrderBy(x=>x.Id,StringComparer.Ordinal).Select(x=>{
+            var entries=all.OfType<LoadedSprite>().Where(f=>SamePath(f.Path,x.Path)).ToArray();
+            var owners=UniqueOwners(entries);
+            var textures=TexV1Policy.UniqueReferences(owners.Select(o=>o.Asset==null?null:o.Asset.texture));
+            return x.Id+" "+entries.Length+" "+owners.Length+" "+textures.Length;
+        }).ToArray();
+        Write("stock-owner-shape",String.Join("\n",shape));
         var candidates=Resolve(loader,stock);
         Write("eligible",candidates.Count.ToString(Inv));
+        Write("stock-stamp",ListStamp(candidates));
         Write("publication-memory",String.Join("\n",publicationMetrics.ToArray()));
         Write("phase-after-register",Snapshot());
         if(candidates.Count!=8){

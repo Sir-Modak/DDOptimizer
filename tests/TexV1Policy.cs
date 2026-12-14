@@ -31,6 +31,16 @@ internal static class TexV1Policy
         return bytes;
     }
     internal static bool Same(object expected,object actual) {return expected!=null && Object.ReferenceEquals(expected,actual);}
+    // Native cache may repeat one owner under multiple tags; CLR identity,
+    // not Equals/GetInstanceID, determines the number of owners.
+    internal static T[] UniqueReferences<T>(IEnumerable<T> values) where T:class
+    {
+        var unique=new List<T>();
+        foreach(var value in values){
+            if(value!=null && !unique.Exists(x=>Object.ReferenceEquals(x,value)))unique.Add(value);
+        }
+        return unique.ToArray();
+    }
     internal static bool Take(HashSet<int> seen,int id){return id!=0 && seen.Add(id);}
 }
 internal static class TexV1PolicyFixture
@@ -58,6 +68,13 @@ internal static class TexV1PolicyFixture
         object a=new object(),b=new object();Check(TexV1Policy.Same(a,a));Check(!TexV1Policy.Same(a,b));Check(!TexV1Policy.Same(null,null));
         var seen=new HashSet<int>();Check(TexV1Policy.Take(seen,1));Check(!TexV1Policy.Take(seen,1));Check(!TexV1Policy.Take(seen,0));
         Check(TexV1Policy.ShouldRelease("group-apply"));Check(!TexV1Policy.ShouldRelease("control"));Check(!TexV1Policy.ShouldRelease(null));Check(!TexV1Policy.ShouldRelease("tex-v1-apply"));
+        object first=new object(),second=new object();
+        Check(TexV1Policy.UniqueReferences(new[]{first,first}).Length==1);
+        Check(TexV1Policy.UniqueReferences(new[]{first,second}).Length==2);
+        var equal1=new string(new[]{'x'});var equal2=new string(new[]{'x'});
+        Check(TexV1Policy.UniqueReferences(new[]{equal1,equal2}).Length==2);
+        Check(Object.ReferenceEquals(TexV1Policy.UniqueReferences(new[]{first,first,second})[0],first));
+        Check(TexV1Policy.UniqueReferences(new object[0]).Length==0);
         Console.WriteLine("TEX_POLICY_PASS "+n);
         return 0;
     }
