@@ -89,3 +89,47 @@ CPU medians 7.9716 vs 7.9447%; причинный эффект не устано
 В исходнике QA устранено ложное равенство *одна запись каталога = один владелец*: `UniqueOwners` сворачивает **только побайтово ту же object reference**, но если путь относится к двум разным владельцам, остаётся `eligible<8` и fail-closed; runtime 0.2.6 **не менялся**. В receipts добавлен bounded `cache-multiplicity` (ID, число записей, число разных object reference), без логирования личных путей. Добавлены диагностические причины при полном отказе. **[Dry-run 49271331974](https://github.com/Sir-Modak/DDOptimizer/actions/runs/49271331974)**: compile probe PASS без ошибок, 5 исторических CS0618 warnings; `TEX_PRODUCT_ACCEPTANCE=prepared`, `EditorLaunched=false`, `InstallationModified=false`, Issues=[], exact original 0.2.5 intact. Новый observer SHA256 `4F02EB5674ECF7E698442100175BBAE7C8FC2C7754EE7043D65665887252DB7D`, source SHA256 `A15E9598D3E8935D06DF6999DECC0B77C17CDA70CA24CD5A6B4D527747707911`, PreparedQA `49271331974`; runtime candidate SHA остаётся `E3CF84257F66A8A9C603400A9712CA18F893889304644E627BB914F9124CF033`.
 
 Согласованные владельцем два owned запуска из этой серии **исчерпаны двумя enabled попытками, один из них адресный повтор**, оба остановлены штатным guard. **Никаких следующих live запусков до отдельного допуска на полноценный новый A/B.** Подготовленный pin `[tex-prod-qa:49271331974:4F02EB5674ECF7E698442100175BBAE7C8FC2C7754EE7043D65665887252DB7D:E3CF84257F66A8A9C603400A9712CA18F893889304644E627BB914F9124CF033]`. Для следующего допуска тот же controlled enabled/disabled сценарий, safety preflight и rollback 0.2.5; прежние memory/functional и save/reopen gates не изменены. 0.2.6 не выпускать.
+
+
+## Подготовка после §0А — 15.12.2026 (без нового live допуска)
+
+**Итог: BUILD / OFFLINE FIXTURES / CHECK-ONLY PASS; LIVE NOT RUN; MEMORY INCONCLUSIVE; RELEASE NOT ACCEPTED.** Ветка `experiment/static-texture-memory`. Исходный checkpoint `bbba61504fd85ea2c5aa230c3cd235a224169a3b`; компиляция на исходниках `55b21461d400785030d387859cc1c6a7e17c175c`, безопасная подготовка observer на `32ce6a598ce59feb5c73451ada502023224fb603`. Новую публичную версию, merge и изменение принятой 0.2.5 не выполняли.
+
+### Причина и адресные изменения
+
+- Сверены сохранённые первичные native IL/метаданные `OpenFileHandler.LoadAllFromCache` и `CreateOrUpdateLoadedSprite` из [binding run 49168852744](https://github.com/Sir-Modak/DDOptimizer/actions/runs/49168852744) с `tests/TexProdProbe.cs` и `src/StaticTexturePatch.cs`. Native cache перечисляет значения `loadedSprites` (словарь `tag → LoadedSprite`) наряду с другими категориями. Две записи одного пути могут оказаться **одной** ссылкой на owner под двумя тегами либо **разными** owner: предыдущее live доказало только совпадение пути, не object identity.
+- QA селектор оставлен fail-closed: повтор одной и той же CLR-ссылки считается одним owner; два различных owner с одинаковым stock path не дают 8/8. `UniqueReferences` покрыт отдельными identity-regressions. Отбор начинается после стабильного native fingerprint (три последовательные секундные проверки) и отсутствия pending catalog work; числа 845 и 855 не считаются точным инвариантом. Добавлены bounded сигналы `native-settle`, `stock-owner-shape` (entries/distinct owners/distinct Texture2D references для всех восьми ID), `stock-stamp`. Они читаются в обеих arms, но не публикуют пути или пиксели. Для сопоставимости требуются совпадающие manifest, count, shape, stock stamp, готовность и чистое окно перед GPU readback/GC; прежние memory plateau/focus guards сохранены.
+- Выявлен и закрыт конкретный **product runtime** пробел безопасности: `StaticTexturePatch.Apply` уже отклонял alias того же `Texture2D`, но не исключал **два различных native owner одного stock path с разными Texture2D**. Теперь через `StaticTexturePolicy.DifferentOwnerSameSource` этот случай приводит к `CountSkip` без `Apply`; дублирование той же owner reference не блокируется. Добавлены адресные regressions (same-reference, distinct-owner, регистронезависимый путь, другие пути, null). Результат подтверждён fixtures/компиляцией, **не новым live наблюдением**.
+- Подготовка exact new candidate разрешает отдельный `[tex-prod-build-pin:RUN:SHA]` в существующем workflow для `-CheckOnly` и будущего отдельно разрешённого `-Live`. Старые pin для прежней DLL не используются как подтверждение нового runtime. Самопроизвольных live вызовов не было.
+
+### Первичные evidence — Windows self-hosted runner `ddoptimizer`
+
+**Build [49405735535](https://github.com/Sir-Modak/DDOptimizer/actions/runs/49405735535), job `152067300737`: success.** Фактическая строка `TEX_PRODUCT_BUILD`:
+
+```json
+{"Revision":"55b21461d400785030d387859cc1c6a7e17c175c","Status":"candidate-built","EditorLaunched":false,"InstallationModified":false,"Stage":"complete","Fixture":"TEX_PRODUCT_FIXTURE_PASS 84","RuntimeSHA256":"E002ECCA5B995FE05C6A2DA83052497C95A487DD83087F29786E97EE50099E7D","SetupSHA256":"EA914DE557AB1BCE61593BF8EEA96BCACD188DBC196FA91D1B894C18FE70AC57","FixtureInstall":"PASS","PackageSHA256":"91377BFC08412FE9F0E7AE208BBF52B829F31FBBD19E2916D7CCA761F64D150B","PreparedRun":"49405735535"}
+```
+
+Также в том же job: `DDO026_CLEAN_INSTALL_UNINSTALL=PASS`, `DDO026_PUBLIC_PREDECESSOR_UPGRADE=PASS`. Внутренний кандидат собран заново из исправленного source, поэтому его SHA **отличается** от исторического 0.2.6. Артефакт workflow имеет ограниченное GitHub retention; исходники и описанные SHA сохранены в ветке.
+
+**Первый compile observer [49405964817](https://github.com/Sir-Modak/DDOptimizer/actions/runs/49405964817), job `152068116340`: failure** `CS0411/CS1061`: QA-выражение вызывало `Asset` на `LoadedFile`. Исправлено адресно через `owners.OfType<LoadedSprite>()`, без смены product runtime и без ослабления тестов.
+
+**Повторная безопасная подготовка [49406109125](https://github.com/Sir-Modak/DDOptimizer/actions/runs/49406109125), job `152068620930`: success**, revision `32ce6a598ce59feb5c73451ada502023224fb603`. Фактические receipts (сокращены исключительно до неперсональных значений):
+
+```text
+TEX_LIVE_RECEIPT Status=prepared; Stage=complete; PreparedRun=49406109125; Mode=enabled; Requested=false; ProbeInstalled=false; OwnedProcess=false; RuntimeChanged=false; OwnedCopyVerified=true; ScratchRemoved=true; Issues=[]; LiveBlockers=[steam-not-unique]
+TEX_PRODUCT_ACCEPTANCE Status=prepared; Stage=complete; CandidateRun=49405735535; RuntimeSHA256=E002ECCA5B995FE05C6A2DA83052497C95A487DD83087F29786E97EE50099E7D; EditorLaunched=false; InstallationModified=false; Rollback=not-required; Issues=[]; CacheIdentityFixture=TEX_POLICY_PASS 31; PreparedQA=49406109125
+```
+
+Compiled observer: SHA256 `235A94E7572118401492FE3BD48872863B6BB0939E0B3935C6E5A11F53E3A122`, source SHA256 `BCE48B0B076D28371E4A4E9CD32A888542AE134DBE443CA7B68B4D9C6EC950F6`, policy SHA256 `EEF1258F6ECA838840C6BBF55992CC79057AF62B99F09BFCF579BC9D6498010C`. Compiler: 0 errors, 5 исторических `CS0618` warnings. Prepared enabled/disabled config hashes не менялись: `759753A346DB183D29D76951903BCEA955EE7EA2D0DD40B694D5799ED812A5B2` / `539F8B1AFCADEB3D4124FFFC6B5256C1C60FF5422FDEED4A7D54AB1240460C2A`. Служебная owned reference copy проверена и удалена; личная установка не менялась. `steam-not-unique` — live-preflight blocker, допускаемый только в offline подготовке; его не обходить в live.
+
+### Точный следующий live gate — НЕ РАЗРЕШЁН
+
+Для *новой* пары owned enabled/disabled необходимо **отдельное явное разрешение владельца** с двумя независимыми pin:
+
+```text
+[tex-prod-qa:49406109125:235A94E7572118401492FE3BD48872863B6BB0939E0B3935C6E5A11F53E3A122:E002ECCA5B995FE05C6A2DA83052497C95A487DD83087F29786E97EE50099E7D]
+[tex-prod-build-pin:49405735535:E002ECCA5B995FE05C6A2DA83052497C95A487DD83087F29786E97EE50099E7D]
+```
+
+При разрешении — только `DESKTOP-CR6BKMP`, native preflight, owned reference, временная собственная DLL/config, **два** controlled запуска, без forced focus/закрытия чужих процессов; затем штатный rollback 0.2.5. Разделить functional PASS, сопоставимый quantitative A/B и исторический PoC. До такого испытания не подтверждены runtime-эффект в MiB, новая корректность работы при `stock-01` duplicate, полный save/reopen, native source refresh/replacement/duplicate. **RELEASE NO-GO.**
