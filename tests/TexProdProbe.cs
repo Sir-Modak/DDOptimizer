@@ -767,7 +767,7 @@ internal sealed class TexProdProbe : BaseUnityPlugin
         var shape=stock.OrderBy(x=>x.Id,StringComparer.Ordinal).Select(x=>{
             var entries=all.OfType<LoadedSprite>().Where(f=>SamePath(f.Path,x.Path)).ToArray();
             var owners=UniqueOwners(entries);
-            var textures=TexV1Policy.UniqueReferences(owners.Select(o=>o.Asset==null?null:o.Asset.texture));
+            var textures=TexV1Policy.UniqueReferences(owners.OfType<LoadedSprite>().Select(o=>o.Asset==null?null:o.Asset.texture));
             return x.Id+" "+entries.Length+" "+owners.Length+" "+textures.Length;
         }).ToArray();
         Write("stock-owner-shape",String.Join("\n",shape));
