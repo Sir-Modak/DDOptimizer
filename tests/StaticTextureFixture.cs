@@ -10,10 +10,12 @@ internal static class StaticTextureFixture
  {
   var rows=File.ReadAllLines(args[0]);string root=args[1];
   Check(rows.Length==8);Check(StaticTexturePolicy.Allowed.Length==8);Check(StaticTexturePolicy.Allowed.Select(x=>x.Hash).Distinct().Count()==8);
+  Check(StaticTexturePolicy.Allowed.Count(StaticTexturePolicy.InScope)==7);
+  Check(!StaticTexturePolicy.InScope(StaticTexturePolicy.Allowed.Single(x=>x.Id=="stock-01")));
   foreach(var line in rows){
     var a=line.Split('\t');string p=Encoding.UTF8.GetString(Convert.FromBase64String(a[3]));
     var s=StaticTexturePolicy.Allowed.Single(x=>x.Id==a[0]);
-    Check(StaticTexturePolicy.Match(root,p,s.Width,s.Height,s.Mips)==s);
+    Check(StaticTexturePolicy.Match(root,p,s.Width,s.Height,s.Mips)==(s.Id=="stock-01"?null:s));
     Check(s.Hash==a[10]&&s.Length==long.Parse(a[9])&&s.Width==int.Parse(a[4])&&s.Height==int.Parse(a[5]));
     Check(StaticTexturePolicy.Match(root,p,s.Width,s.Height,s.Mips-1)==null);
     Check(StaticTexturePolicy.Match(root,Path.Combine(root,"Assets",Path.GetFileName(p)),s.Width,s.Height,s.Mips)==null);

@@ -57,7 +57,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
         requestedDirect = direct;
         requestedLayout = layout;
         requestedLazy = lazy;
-        staticConfig = Config.Bind("StaticTextures", "ReleaseStockCpuCopy", false, "Release CPU copies of eight verified stock backgrounds. Disable stops future releases; restart restores CPU copies and is required to enable.");
+        staticConfig = Config.Bind("StaticTextures", "ReleaseStockCpuCopy", false, "Release CPU copies of seven verified stock backgrounds. Disable stops future releases; restart restores CPU copies and is required to enable.");
         requestedStatic = staticConfig.Value && !trial;
         int edge = Math.Max(128, Math.Min(4096, Config.Bind("Thumbnails", "MinimumEdgeToReleaseCpuCopy", 512,
             "Minimum long edge of a video preview eligible for CPU-copy release.").Value));

@@ -16,7 +16,7 @@ function NativeConfig([string]$mode,[string]$dir,[byte[]]$bytes){
     $want=if($mode -ceq 'enabled'){'true'}else{'false'}
     $line='            foreach (object[] spec in specs)'
     if(-not $source.Contains($line)){throw 'tex-prod-parser-contract'}
-    $desc='Release CPU copies of eight verified stock backgrounds. Disable stops future releases; restart restores CPU copies and is required to enable.'
+    $desc='Release CPU copies of seven verified stock backgrounds. Disable stops future releases; restart restores CPU copies and is required to enable.'
     $source=$source.Replace('"0.2.1"','"0.2.6"').Replace($line,('            specs = specs.Concat(new[] { new object[] { "StaticTextures", "ReleaseStockCpuCopy", false, "'+$desc+'", '+$want+' } }).ToArray();'+[Environment]::NewLine+$line))
     [IO.File]::WriteAllText((Join-Path $parser 'Test-PresetParser.ps1'),$source,[Text.UTF8Encoding]::new($true))
     $input=Join-Path $parser 'input.cfg'

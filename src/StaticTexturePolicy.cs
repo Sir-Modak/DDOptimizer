@@ -4,7 +4,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 
-// Exact eight stock DLC identities from frozen TEX-V1 allowlist, depot 1695440.
+// Frozen stock identities, depot 1695440. stock-01 is a negative control, never eligible.
 internal static class StaticTexturePolicy
 {
     internal sealed class Stock
@@ -25,6 +25,8 @@ internal static class StaticTexturePolicy
         new Stock("stock-07",3840,2160,12,1824840,".jpg","BA5CD46A26C8AF2077422211608587C0733E6F86","8B95D469B62157880830F9D3629D944CED493CE81C440EC5973521D349F897C5"),
         new Stock("stock-08",3840,2160,12,6100414,".jpg","F36337DF9CEB4A872B2F0FED9E613F78D46BEB61","A269D97C01DAFBBEF3F23D42C434EA060443FCA39A7ACF6749C9EDF375CE85EB")
     };
+    // Exclude the source at first publication, irrespective of later native owners.
+    internal static bool InScope(Stock stock){return stock!=null&&stock.Id!="stock-01";}
     private static string NameHash(string s)
     {using(var sha=SHA1.Create())return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(s.ToLowerInvariant()))).Replace("-","");}
     internal static Stock Match(string root,string path,int width,int height,int mips)
@@ -34,7 +36,7 @@ internal static class StaticTexturePolicy
         if(!full.StartsWith(prefix,StringComparison.OrdinalIgnoreCase))return null;
         string name=full.Substring(prefix.Length);
         if(name.Length==0||name.IndexOfAny(new[]{'\\','/',':'})>=0)return null;
-        string ext=Path.GetExtension(name);var possible=Allowed.Where(x=>x.Width==width&&x.Height==height&&x.Mips==mips&&String.Equals(x.Extension,ext,StringComparison.OrdinalIgnoreCase)).ToArray();
+        string ext=Path.GetExtension(name);var possible=Allowed.Where(x=>InScope(x)&&x.Width==width&&x.Height==height&&x.Mips==mips&&String.Equals(x.Extension,ext,StringComparison.OrdinalIgnoreCase)).ToArray();
         if(possible.Length==0)return null;
         string rel="Default - Backgrounds\\"+name;
         var hashes=new[]{NameHash(rel),NameHash("1695440\\"+rel),NameHash("dlc\\1695440\\"+rel)};
