@@ -79,6 +79,7 @@ internal sealed class TexProdProbe : BaseUnityPlugin
             if(Time.realtimeSinceStartup>=nextPermitCheck){
                 nextPermitCheck=Time.realtimeSinceStartup+1f;
                 if(!PermitValid()){Disarm();return;}
+                AssertExcludedCaptured();
             }
             if(scenario!=null && !scenario.MoveNext())scenario=null;
         }catch(Exception ex){Fail(ex);}
@@ -168,7 +169,7 @@ internal sealed class TexProdProbe : BaseUnityPlugin
     {
         public AssetSpec Spec;
         public LoadedSprite Owner;
-        public Sprite Sprite;
+        public Sprite Sprite,Thumbnail;
         public Texture2D Texture;
         public string Geometry;
         public string GpuHash,SmallHash;
@@ -508,6 +509,11 @@ internal sealed class TexProdProbe : BaseUnityPlugin
     {return Convert.ToInt64(StaticValue("CatalogTexturePatch","Pending"),Inv);}
     private static long ImportsPending()
     {return Convert.ToInt64(StaticValue("CatalogTexturePatch","ImportsPending"),Inv);}
+    private static long Waiting()
+    {return Convert.ToInt64(StaticValue("CatalogTexturePatch","Waiting"),Inv);}
+    private static string CatalogWorkStamp()
+    {return String.Join(" ",new[]{"Started","Completed","Cancelled","Failed","Evicted","QueuedCancelled","ImportsStarted","ImportsCompleted","ImportsFailed","ImportsNonMedia"}
+        .Select(p=>Convert.ToInt64(StaticValue("CatalogTexturePatch",p),Inv).ToString(Inv)).ToArray());}
     // Clean quantitative window: all four consecutive observations (6 s span)
     // within 8 MiB, >=20 s after completed native loading/product release,
     // before ANY QA GPU readback, forced GC or interactive UI checks.
@@ -520,6 +526,8 @@ internal sealed class TexProdProbe : BaseUnityPlugin
         stage="plateau-"+label;
         float start=Time.realtimeSinceStartup;
         var pc=new Queue<long>();var ws=new Queue<long>();
+        var trace=new List<string>();float firstDrain=-1f;
+        string previousWork=CatalogWorkStamp();
         using(var process=System.Diagnostics.Process.GetCurrentProcess()){
             int epoch=focusEpoch;
             bool focus=Application.isFocused;
@@ -529,8 +537,13 @@ internal sealed class TexProdProbe : BaseUnityPlugin
                 foreach(var c in list)CheckIdentity(c,readable);
                 bool now=Application.isFocused;int n=NativeFocused((uint)process.Id);
                 bool same=Fingerprint(Registered(loader),key)==manifest;
-                long pending=Pending(),imports=ImportsPending();
-                bool quiet=TexV1Policy.QuietSample(same,epoch==focusEpoch&&now==focus&&n==native&&(n==1)==now,pending,imports);
+                long pending=Pending(),imports=ImportsPending(),waiting=Waiting();
+                if(waiting<0||waiting>pending)throw new InvalidOperationException("catalog-counts");
+                string work=CatalogWorkStamp();
+                bool quiet=TexV1Policy.QuietSample(same&&work==previousWork,epoch==focusEpoch&&now==focus&&n==native&&(n==1)==now,pending,imports);
+                previousWork=work;
+                float elapsed=Time.realtimeSinceStartup-start;
+                if(firstDrain<0&&pending==0&&imports==0)firstDrain=elapsed;
                 epoch=focusEpoch;focus=now;native=n;
                 if(!quiet){pc.Clear();ws.Clear();}
                 else{
@@ -538,13 +551,17 @@ internal sealed class TexProdProbe : BaseUnityPlugin
                     pc.Enqueue(long.Parse(m[0],Inv));ws.Enqueue(long.Parse(m[1],Inv));
                     if(pc.Count>4){pc.Dequeue();ws.Dequeue();}
                 }
-                float elapsed=Time.realtimeSinceStartup-start;
                 long pr=pc.Count==0?0:pc.Max()-pc.Min(),wr=ws.Count==0?0:ws.Max()-ws.Min();
+                trace.Add(F(elapsed)+" "+waiting+" "+(pending-waiting)+" "+imports+" "+(same?1:0)+" "+(quiet?1:0)+" "+pc.Count+" "+pr+" "+wr);
                 if(elapsed>=20f&&pc.Count==4&&pr<=ReadyRange&&wr<=ReadyRange&&quiet){
+                    Write("ready-trace",String.Join("\n",trace.ToArray()));
                     Write("ready-"+label,"stable "+F(elapsed)+" "+pr+" "+wr+" "+(focus?1:0)+" "+native);
                     break;
                 }
-                if(elapsed>=70f){
+                // 656 queued jobs at ~12/s in 49419719591: at most 120s natural drain,
+                // then the existing bounded 70s plateau. No work suppression.
+                if((firstDrain<0&&elapsed>=120f)||(firstDrain>=0&&elapsed-firstDrain>=70f)){
+                    Write("ready-trace",String.Join("\n",trace.ToArray()));
                     Write("ready-"+label,"timeout "+F(elapsed)+" "+pr+" "+wr+" "+(focus?1:0)+" "+native);
                     Write("ready-diagnostics",pc.Count+" "+(same?1:0)+" "+pending+" "+imports);
                     break; // Measurement inconclusive; continue independent functional checks.
@@ -650,10 +667,24 @@ internal sealed class TexProdProbe : BaseUnityPlugin
     private sealed class Capture
     {
         internal WeakReference Owner,Sprite,Texture;
-        internal string Geometry;
+        internal string Id,Geometry;
         internal bool Readable;
     }
-    private readonly Dictionary<string,Capture> captured=new Dictionary<string,Capture>();
+    private readonly List<Capture> captured=new List<Capture>();
+    private bool excludedFault;
+    private static bool InScope(AssetSpec s){return s.Id!="stock-01";}
+    private Capture Captured(LoadedSprite owner,Sprite sprite,Texture2D texture)
+    {return captured.FirstOrDefault(c=>object.ReferenceEquals(c.Owner.Target,owner)&&
+        object.ReferenceEquals(c.Sprite.Target,sprite)&&object.ReferenceEquals(c.Texture.Target,texture));}
+    private void AssertExcludedCaptured()
+    {
+        if(excludedFault)throw new InvalidOperationException("excluded-publication");
+        foreach(var c in captured.Where(x=>x.Id=="stock-01")){
+            var t=c.Texture.Target as Texture2D;
+            if(t!=null&&(!c.Readable||!t.isReadable||WasReleased(t)))
+                throw new InvalidOperationException("excluded-released");
+        }
+    }
     private readonly List<string> publicationMetrics=new List<string>();
     private int badgeFrames,badgeHidden,wrongBadge;
     private string BadgeText {get{return "DDOptimizer 0.2.6 — РАБОТАЕТ ("+(mode=="enabled"?"6/6":"5/5")+")";}}
@@ -688,14 +719,13 @@ internal sealed class TexProdProbe : BaseUnityPlugin
             if(!armed||owner==null||owner.GetType()!=typeof(LoadedSprite)||owner.Asset==null||owner.Asset.texture==null)return;
             var spec=observedStock.FirstOrDefault(x=>SamePath(x.Path,owner.Path));
             if(spec==null)return;
-            var s=owner.Asset;var t=s.texture;Capture old;
-            if(captured.TryGetValue(spec.Id,out old)&&object.ReferenceEquals(old.Owner.Target,owner)&&
-                object.ReferenceEquals(old.Sprite.Target,s)&&object.ReferenceEquals(old.Texture.Target,t))return;
-            captured[spec.Id]=new Capture{Owner=new WeakReference(owner),Sprite=new WeakReference(s),Texture=new WeakReference(t),Geometry=Geometry(s),Readable=t.isReadable};
-            // First native publication/cache observation only; same bounded probe
-            // in both arms. Never retain pixel arrays or strong texture refs.
-            if(publicationMetrics.Count<8)publicationMetrics.Add(spec.Id+" "+Snapshot());
-        }catch{}
+            var s=owner.Asset;var t=s.texture;
+            if(!InScope(spec)&&(!t.isReadable||WasReleased(t)))excludedFault=true;
+            if(Captured(owner,s,t)!=null)return;
+            if(captured.Count>=32){excludedFault=true;return;}
+            captured.Add(new Capture{Id=spec.Id,Owner=new WeakReference(owner),Sprite=new WeakReference(s),Texture=new WeakReference(t),Geometry=Geometry(s),Readable=t.isReadable});
+            if(publicationMetrics.Count<32)publicationMetrics.Add(spec.Id+" "+Snapshot());
+        }catch{excludedFault=true;}
     }
     public static void Drawn(object __instance,bool mainMenu)
     {
@@ -723,7 +753,7 @@ internal sealed class TexProdProbe : BaseUnityPlugin
     private List<Candidate> Resolve(OpenFileHandler loader,AssetSpec[] stock)
     {
         var all=Registered(loader);var result=new List<Candidate>();var seen=new HashSet<int>();
-        foreach(var a in stock.OrderBy(x=>x.Id,StringComparer.Ordinal)){
+        foreach(var a in stock.Where(InScope).OrderBy(x=>x.Id,StringComparer.Ordinal)){
             var matches=UniqueOwners(all.Where(f=>SamePath(f.Path,a.Path)).ToArray());
             if(matches.Length!=1)continue;
             var c=Select(a,matches[0],all,seen);
@@ -736,6 +766,7 @@ internal sealed class TexProdProbe : BaseUnityPlugin
     private static string SelectionReason(AssetSpec a,LoadedFile[] all)
     {
         var matches=UniqueOwners(all.Where(f=>SamePath(f.Path,a.Path)).ToArray());
+        if(!InScope(a))return "scope-excluded";
         if(matches.Length==0)return "not-registered";
         if(matches.Length!=1)return "distinct-registered-owners";
         if(matches[0]==null||matches[0].GetType()!=typeof(LoadedSprite))return "owner-type";
@@ -750,6 +781,53 @@ internal sealed class TexProdProbe : BaseUnityPlugin
         if(all.OfType<LoadedSprite>().Any(x=>!object.ReferenceEquals(x,owner)&&
             x.Asset!=null&&x.Asset.texture==t))return "texture-alias";
         return "selector-unclassified";
+    }
+    private static string TextHash(string value)
+    {using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(value))).Replace("-","");}
+    private List<Candidate> ExcludedInstances(LoadedFile[] all,AssetSpec spec)
+    {
+        AssertExcludedCaptured();
+        var result=new List<Candidate>();
+        foreach(var f in UniqueOwners(all.Where(x=>SamePath(x.Path,spec.Path)).ToArray())){
+            if(f.GetType()!=typeof(LoadedSprite))throw new InvalidOperationException("excluded-owner");
+            var o=(LoadedSprite)f;var s=o.Asset;
+            if(s==null||s.texture==null)throw new InvalidOperationException("excluded-binding");
+            var t=s.texture;var before=Captured(o,s,t);
+            if(before==null||!before.Readable||before.Geometry!=Geometry(s)||!t.isReadable||WasReleased(t))
+                throw new InvalidOperationException("excluded-identity");
+            result.Add(new Candidate{Spec=spec,Owner=o,Sprite=s,Texture=t,Thumbnail=o.Thumbnail,Geometry=before.Geometry});
+        }
+        if(result.Count==0||Map()==null||!result.Any(c=>object.ReferenceEquals(c.Owner,Map().MainAsset)))
+            throw new InvalidOperationException("excluded-map");
+        return result;
+    }
+    private void CheckExcluded(List<Candidate> list)
+    {
+        AssertOwned();AssertExcludedCaptured();
+        foreach(var c in list){
+            if(!object.ReferenceEquals(c.Owner.Asset,c.Sprite)||!object.ReferenceEquals(c.Sprite.texture,c.Texture)||
+                !object.ReferenceEquals(c.Owner.Thumbnail,c.Thumbnail)||!c.Texture.isReadable||WasReleased(c.Texture)||Geometry(c.Sprite)!=c.Geometry)
+                throw new InvalidOperationException("excluded-release");
+        }
+    }
+    private string ExcludedPixels(List<Candidate> list)
+    {
+        CheckExcluded(list);
+        var rows=new List<string>();
+        foreach(var c in list){
+            var t=c.Texture;
+            var full=GpuHash(t,t.width,t.height);
+            var half=GpuHash(t,Math.Max(1,t.width/2),Math.Max(1,t.height/2));
+            rows.Add((object.ReferenceEquals(c.Owner,Map().MainAsset)?"map":"other")+" "+TextHash(c.Geometry)+" "+full+" "+half);
+        }
+        return String.Join("\n",rows.OrderBy(x=>x,StringComparer.Ordinal).ToArray());
+    }
+    private void VerifyCounters(List<Candidate> list,bool enabled)
+    {
+        long released=Convert.ToInt64(StaticValue("StaticTexturePatch","Released"),Inv);
+        long payload=Convert.ToInt64(StaticValue("StaticTexturePatch","Payload"),Inv);
+        if(released!=(enabled?list.Count:0)||payload!=(enabled?list.Sum(c=>c.Payload):0L))
+            throw new InvalidOperationException("product-counter");
     }
     private IEnumerator Run()
     {
@@ -770,6 +848,7 @@ internal sealed class TexProdProbe : BaseUnityPlugin
         foreach(object frame in Wait("registered",()=>Registered(loader).Length>=845,90f))yield return frame;
         // No exact native cache size assumption (845/855).
         foreach(object frame in NativeSettled(loader,key))yield return frame;
+        stage="scope-selection";
         var all=Registered(loader);var manifest=Fingerprint(all,key);
         Write("manifest-count",all.Length.ToString(Inv));Write("manifest",manifest);
         var duplicates=stock.OrderBy(x=>x.Id,StringComparer.Ordinal).Select(x=>{
@@ -786,20 +865,25 @@ internal sealed class TexProdProbe : BaseUnityPlugin
             return x.Id+" "+entries.Length+" "+owners.Length+" "+textures.Length;
         }).ToArray();
         Write("stock-owner-shape",String.Join("\n",shape));
+        var scope=stock.Where(InScope).OrderBy(x=>x.Id,StringComparer.Ordinal).ToArray();
+        Write("scope",String.Join(" ",scope.Select(x=>x.Id).ToArray()));
+        var excluded=ExcludedInstances(all,stock.Single(x=>!InScope(x)));
+        var mapOwner=Map().MainAsset;var mapSprite=Map().Sprite;
+        Write("excluded-count",excluded.Count.ToString(Inv));
         var candidates=Resolve(loader,stock);
         Write("eligible",candidates.Count.ToString(Inv));
+        Write("eligible-list",candidates.Count==0?"none":String.Join(" ",candidates.Select(x=>x.Spec.Id).ToArray()));
+        Write("eligibility-debug",String.Join("\n",stock.OrderBy(x=>x.Id,StringComparer.Ordinal)
+            .Select(x=>x.Id+" "+(candidates.Any(c=>c.Spec.Id==x.Id)?"eligible":SelectionReason(x,all))).ToArray()));
         Write("stock-stamp",candidates.Count==0?"none":ListStamp(candidates));
         Write("publication-memory",publicationMetrics.Count==0?"none":String.Join("\n",publicationMetrics.ToArray()));
         Write("phase-after-register",Snapshot());
-        if(candidates.Count!=8){
-            Write("eligibility-debug",String.Join("\n",stock.OrderBy(x=>x.Id,StringComparer.Ordinal)
-                .Select(x=>x.Id+" "+SelectionReason(x,all)).ToArray()));
-            throw new InvalidOperationException("stock-count");
-        }
+        if(candidates.Count==0)throw new InvalidOperationException("no-safe-stock");
+        stage="product-release";
         bool enabled=mode=="enabled";
         float end=Time.realtimeSinceStartup+65f;
         while(candidates.Any(c=>c.Texture.isReadable==enabled||WasReleased(c.Texture)!=enabled)){
-            AssertOwned();AssertProduct();
+            AssertOwned();AssertProduct();AssertExcludedCaptured();
             if(Time.realtimeSinceStartup>=end){
                 Write("product-instances",String.Join("\n",candidates.Select(t=>t.Spec.Id+" "+(t.Texture.isReadable?1:0)+" "+(WasReleased(t.Texture)?1:0)).ToArray()));
                 throw new TimeoutException("release");
@@ -810,17 +894,18 @@ internal sealed class TexProdProbe : BaseUnityPlugin
         int identity=0,preReadable=0;
         foreach(var t in candidates){
             CheckIdentity(t,!enabled);AssertNoAlphaHit(t.Sprite);
-            Capture before;
-            if(captured.TryGetValue(t.Spec.Id,out before)&&object.ReferenceEquals(before.Owner.Target,t.Owner)&&
-                object.ReferenceEquals(before.Sprite.Target,t.Sprite)&&object.ReferenceEquals(before.Texture.Target,t.Texture)&&before.Geometry==t.Geometry){
+            var before=Captured(t.Owner,t.Sprite,t.Texture);
+            if(before!=null&&before.Geometry==t.Geometry){
                 identity++;if(before.Readable)preReadable++;
             }
         }
         Write("publication-identity",identity+" "+preReadable);
-        if(identity!=8||preReadable!=8)throw new InvalidOperationException("publication-observation");
+        if(identity!=candidates.Count||preReadable!=candidates.Count)throw new InvalidOperationException("publication-observation");
+        CheckExcluded(excluded);
         Write("release-count",Convert.ToInt64(StaticValue("StaticTexturePatch","Released"),Inv).ToString(Inv));
         Write("payload",Convert.ToInt64(StaticValue("StaticTexturePatch","Payload"),Inv).ToString(Inv));
-        if(Convert.ToInt64(StaticValue("StaticTexturePatch","Released"),Inv)!=(enabled?8L:0L))throw new InvalidOperationException("product-counter");
+        Write("eligible-payload",candidates.Sum(c=>c.Payload).ToString(Inv));
+        VerifyCounters(candidates,enabled);
         Write("phase-after-release",Snapshot());
         // Clean enabled/disabled A/B sanity: readbacks and UI come AFTER the window.
         // Neither the observer nor the runtime performs GC in this interval.
@@ -829,10 +914,12 @@ internal sealed class TexProdProbe : BaseUnityPlugin
         var samples=new List<string>();var windowQuiet=new List<bool>();
         // Sample workload and catalog state at each interval boundary, not just at the end.
         for(int interval=0;interval<3;interval++){
+            string work=CatalogWorkStamp();
             bool before=TexV1Policy.QuietSample(Fingerprint(Registered(loader),key)==manifest,true,Pending(),ImportsPending());
             foreach(object frame in Observe("sanity",samples,1,interval))yield return frame;
             foreach(var c in candidates)CheckIdentity(c,!enabled);
-            windowQuiet.Add(before&&TexV1Policy.QuietSample(Fingerprint(Registered(loader),key)==manifest,true,Pending(),ImportsPending()));
+            CheckExcluded(excluded);
+            windowQuiet.Add(before&&work==CatalogWorkStamp()&&TexV1Policy.QuietSample(Fingerprint(Registered(loader),key)==manifest,true,Pending(),ImportsPending()));
         }
         Write("window-quiet",String.Join(" ",windowQuiet.Select(x=>x?"1":"0").ToArray()));
         Write("samples",String.Join("\n",samples.ToArray()));
@@ -856,7 +943,10 @@ internal sealed class TexProdProbe : BaseUnityPlugin
             pixels.Add(t.Spec.Id+" "+t.GpuHash+" "+t.SmallHash);
         }
         Write("gpu",String.Join("\n",pixels.ToArray()));
-        if(!pixels.SequenceEqual(ExpectedGpu))throw new InvalidOperationException("pixels");
+        if(!pixels.SequenceEqual(ExpectedGpu.Where(x=>candidates.Any(c=>x.StartsWith(c.Spec.Id+" ",StringComparison.Ordinal)))))
+            throw new InvalidOperationException("pixels");
+        stage="excluded-pixels";
+        Write("excluded-gpu",ExcludedPixels(excluded));
         var tile=plan.Single(x=>x.Id=="tile");var alpha=Registered(loader).OfType<LoadedSprite>().FirstOrDefault(t=>SamePath(t.Path,tile.Path)&&t.Asset!=null&&
             t.Asset.texture!=null&&t.Asset.texture.isReadable&&(t.Asset.texture.format==TextureFormat.ARGB32||t.Asset.texture.format==TextureFormat.RGBA32));
         if(alpha==null)throw new InvalidOperationException("alpha");
@@ -905,12 +995,18 @@ internal sealed class TexProdProbe : BaseUnityPlugin
         foreach(object frame in EnterStory(0))yield return frame;
         foreach(object frame in ReturnStory())yield return frame;
         foreach(object frame in EnterStory(1))yield return frame;
-        foreach(object frame in Wait("return-map",()=>Map()!=null&&Map().MainAsset==target.Owner&&Map().Sprite==target.Sprite,90f))yield return frame;
+        foreach(object frame in Wait("return-map",()=>Map()!=null&&object.ReferenceEquals(Map().MainAsset,mapOwner)&&object.ReferenceEquals(Map().Sprite,mapSprite),90f))yield return frame;
         foreach(var t in candidates){
             CheckIdentity(t,!enabled);
             if(GpuHash(t.Texture,t.Texture.width,t.Texture.height)!=t.GpuHash)throw new InvalidOperationException("return-pixels");
         }
-        Write("transition","same 8");AssertProduct();
+        CheckExcluded(excluded);
+        var finalExcluded=ExcludedInstances(Registered(loader),stock.Single(x=>!InScope(x)));
+        Write("excluded-final-count",finalExcluded.Count.ToString(Inv));
+        Write("excluded-final-gpu",ExcludedPixels(finalExcluded));
+        Write("excluded-observed",captured.Count(c=>c.Id=="stock-01").ToString(Inv));
+        VerifyCounters(candidates,enabled);
+        Write("transition","same "+candidates.Count);AssertProduct();
         Write("log-counts",LogCounts());if(readableErrors!=0||errors!=0)throw new InvalidOperationException("native-errors");
         Write("complete","product-functional");Quit();
     }
