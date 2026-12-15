@@ -355,16 +355,19 @@ internal sealed class TexProdProbe : BaseUnityPlugin
             for(int i=0;i<intervals;i++){
                 AssertOwned();AssertFive();int epoch=focusEpoch;bool f=Application.isFocused;int native=NativeFocused((uint)p.Id);
                 p.Refresh();long cpu=p.TotalProcessorTime.Ticks,start=System.Diagnostics.Stopwatch.GetTimestamp();
-                double maxFrame=0;long prev=start;
+                double maxFrame=0;long prev=start;bool focusStable=true;
                 while((prev-start)/(double)System.Diagnostics.Stopwatch.Frequency<2.0){
                     yield return null;
                     long next=System.Diagnostics.Stopwatch.GetTimestamp();
+                    if(!TexV1Policy.SameFocus(epoch==focusEpoch,Application.isFocused,NativeFocused((uint)p.Id),f,native))focusStable=false;
                     maxFrame=Math.Max(maxFrame,(next-prev)*1000.0/System.Diagnostics.Stopwatch.Frequency);prev=next;
                 }
                 AssertOwned();p.Refresh();double seconds=(System.Diagnostics.Stopwatch.GetTimestamp()-start)/(double)System.Diagnostics.Stopwatch.Frequency;
                 double usage=(p.TotalProcessorTime.Ticks-cpu)/10000000.0/seconds/Environment.ProcessorCount*100;
-                bool agree=focusEpoch==epoch && f==Application.isFocused && native==NativeFocused((uint)p.Id) && (native==1)==f;
-                lines.Add(label+" "+(i+offset)+" "+F(seconds)+" "+Memory()+" "+F(usage)+" "+F(maxFrame)+" "+(f?1:0)+" "+(agree?1:0)+" "+native+" "+NativeFocused((uint)p.Id)+" "+(focusEpoch-epoch));
+                int lastNative=NativeFocused((uint)p.Id);
+                focusStable=focusStable&&TexV1Policy.SameFocus(epoch==focusEpoch,Application.isFocused,lastNative,f,native);
+                bool agree=focusStable&&(native==1)==f;
+                lines.Add(label+" "+(i+offset)+" "+F(seconds)+" "+Memory()+" "+F(usage)+" "+F(maxFrame)+" "+(f?1:0)+" "+(agree?1:0)+" "+native+" "+lastNative+" "+(focusEpoch-epoch)+" "+(focusStable?1:0));
             }
         }
     }
@@ -533,14 +536,19 @@ internal sealed class TexProdProbe : BaseUnityPlugin
             bool focus=Application.isFocused;
             int native=NativeFocused((uint)process.Id);
             while(true){
-                foreach(object frame in WaitFrames(2f))yield return frame;
+                bool stayed=true;
+                foreach(object frame in WaitFrames(2f)){
+                    if(!TexV1Policy.SameFocus(epoch==focusEpoch,Application.isFocused,NativeFocused((uint)process.Id),focus,native))stayed=false;
+                    yield return frame;
+                }
                 foreach(var c in list)CheckIdentity(c,readable);
                 bool now=Application.isFocused;int n=NativeFocused((uint)process.Id);
                 bool same=Fingerprint(Registered(loader),key)==manifest;
                 long pending=Pending(),imports=ImportsPending(),waiting=Waiting();
                 if(waiting<0||waiting>pending)throw new InvalidOperationException("catalog-counts");
                 string work=CatalogWorkStamp();
-                bool quiet=TexV1Policy.QuietSample(same&&work==previousWork,epoch==focusEpoch&&now==focus&&n==native&&(n==1)==now,pending,imports);
+                bool focusStable=TexV1Policy.SameFocus(stayed&&epoch==focusEpoch,now,n,focus,native);
+                bool quiet=TexV1Policy.QuietSample(same&&work==previousWork,focusStable,pending,imports);
                 previousWork=work;
                 float elapsed=Time.realtimeSinceStartup-start;
                 if(firstDrain<0&&pending==0&&imports==0)firstDrain=elapsed;
@@ -552,7 +560,7 @@ internal sealed class TexProdProbe : BaseUnityPlugin
                     if(pc.Count>4){pc.Dequeue();ws.Dequeue();}
                 }
                 long pr=pc.Count==0?0:pc.Max()-pc.Min(),wr=ws.Count==0?0:ws.Max()-ws.Min();
-                trace.Add(F(elapsed)+" "+waiting+" "+(pending-waiting)+" "+imports+" "+(same?1:0)+" "+(quiet?1:0)+" "+pc.Count+" "+pr+" "+wr);
+                trace.Add(F(elapsed)+" "+waiting+" "+(pending-waiting)+" "+imports+" "+(same?1:0)+" "+(quiet?1:0)+" "+pc.Count+" "+pr+" "+wr+" "+(now?1:0)+" "+n+" "+((n==1)==now?1:0)+" "+(focusStable?1:0));
                 if(elapsed>=20f&&pc.Count==4&&pr<=ReadyRange&&wr<=ReadyRange&&quiet){
                     Write("ready-trace",String.Join("\n",trace.ToArray()));
                     Write("ready-"+label,"stable "+F(elapsed)+" "+pr+" "+wr+" "+(focus?1:0)+" "+native);
@@ -840,6 +848,7 @@ internal sealed class TexProdProbe : BaseUnityPlugin
         Write("badge",(mode=="enabled"?"6 6 ":"5 5 ")+badgeFrames);
         var plan=Plan();var spec=plan.Single(x=>x.Id=="static-background");
         var stock=GroupPlan(spec);byte[] key=File.ReadAllBytes(Path.Combine(root,"manifest-key"));
+        Write("catalog-work-menu",CatalogWorkStamp());
         Write("phase-pre-load",Snapshot());
         storage.OpenSaveFile(StoryPath,null,null);
         foreach(object frame in EnterStory(1))yield return frame;
@@ -906,12 +915,14 @@ internal sealed class TexProdProbe : BaseUnityPlugin
         Write("payload",Convert.ToInt64(StaticValue("StaticTexturePatch","Payload"),Inv).ToString(Inv));
         Write("eligible-payload",candidates.Sum(c=>c.Payload).ToString(Inv));
         VerifyCounters(candidates,enabled);
+        Write("catalog-work-registration",CatalogWorkStamp());
         Write("phase-after-release",Snapshot());
         // Clean enabled/disabled A/B sanity: readbacks and UI come AFTER the window.
         // Neither the observer nor the runtime performs GC in this interval.
         Write("measurement-order","pre-readback-no-gc");
         foreach(object frame in Ready("sanity",loader,candidates,!enabled,key,manifest))yield return frame;
         var samples=new List<string>();var windowQuiet=new List<bool>();
+        int windowEpoch=focusEpoch;
         // Sample workload and catalog state at each interval boundary, not just at the end.
         for(int interval=0;interval<3;interval++){
             string work=CatalogWorkStamp();
@@ -928,8 +939,14 @@ internal sealed class TexProdProbe : BaseUnityPlugin
         var rows=samples.Select(x=>x.Split(' ')).ToArray();
         long pr=rows.Max(x=>long.Parse(x[3],Inv))-rows.Min(x=>long.Parse(x[3],Inv));
         long wr=rows.Max(x=>long.Parse(x[4],Inv))-rows.Min(x=>long.Parse(x[4],Inv));
-        bool qualified=readiness.StartsWith("stable ",StringComparison.Ordinal)&&
-            rows.All(x=>x[8]=="1"&&x[7]==rows[0][7]&&x[9]==rows[0][9]&&x[10]==rows[0][9]&&x[11]=="0")&&
+        var readyFields=readiness.Split(' ');
+        // Focus agreement is still recorded, but only identical, independently
+        // stable (Unity, OS) pairs may be compared, including the mismatch stratum.
+        bool stableDual=focusEpoch==windowEpoch&&rows.All(x=>x[12]=="1"&&x[7]==readyFields[4]&&x[9]==readyFields[5]&&
+            x[10]==readyFields[5]&&x[11]=="0");
+        Write("focus-state",rows[0][7]+" "+rows[0][9]+" "+rows[0][8]+" "+(stableDual?1:0));
+        Write("catalog-work-window",CatalogWorkStamp());
+        bool qualified=readiness.StartsWith("stable ",StringComparison.Ordinal)&&stableDual&&
             pr<=WindowRange&&wr<=WindowRange&&windowQuiet.All(x=>x)&&Pending()==0&&ImportsPending()==0&&Fingerprint(Registered(loader),key)==manifest;
         Write("memory-quality",(qualified?"qualified":"inconclusive")+" "+pr+" "+wr);
         Write("phase-after-window",Snapshot());

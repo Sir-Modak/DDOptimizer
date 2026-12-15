@@ -48,9 +48,13 @@ jobs:
             } else {
               & (Join-Path $checkout 'tests/Windows-TexProdAcceptance.ps1') -CheckOnly
             }
-          } elseif(($message -join ' ') -match '\[tex-prod-live-authorized\]|\[tex-prod-subset-authorized\]'){
+          } elseif(($message -join ' ') -match '\[tex-prod-live-authorized\]|\[tex-prod-subset-authorized\]|\[tex-prod-measure-authorized\]'){
             if($env:COMPUTERNAME -ine 'DESKTOP-CR6BKMP'){throw 'tex-authorized-host-mismatch'}
-            if(($message -join ' ') -match '\[tex-prod-subset-authorized\]'){
+            if(($message -join ' ') -match '\[tex-prod-subset-authorized\]|\[tex-prod-measure-authorized\]'){
+              if(($message -join ' ') -match '\[tex-prod-measure-authorized\]'){
+                if(($message -join ' ') -cnotmatch '\[tex-prod-build-pin:(\d{1,20}):([A-F0-9]{64})\]'){throw 'tex-prod-build-pin-required'}
+                $candidateRun=$Matches[1];$runtime=$Matches[2]
+              }else{
               # Same checked-out commit and dedicated host, exact generated pins.
               # No editor launch until package fixtures AND offline acceptance pass.
               $out=Join-Path $env:RUNNER_TEMP ('ddoptimizer-tex-product-output-'+$env:GITHUB_RUN_ID)
@@ -62,6 +66,7 @@ jobs:
               if($br.Status -cne 'candidate-built' -or $br.Revision -cne $env:GITHUB_SHA -or $br.PreparedRun -cne $env:GITHUB_RUN_ID -or $br.RuntimeSHA256 -cnotmatch '^[A-F0-9]{64}$' -or $br.EditorLaunched -or $br.InstallationModified -or $br.FixtureInstall -cne 'PASS'){throw 'tex-prod-build-receipt'}
               Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_TEX_PRODUCT_OUT='+$out) -Encoding UTF8
               $candidateRun=$br.PreparedRun;$runtime=$br.RuntimeSHA256
+              }
               $a=@(& (Join-Path $checkout 'tests/Windows-TexProdAcceptance.ps1') -CandidateRun $candidateRun -RuntimeHash $runtime -CheckOnly | ForEach-Object { Write-Host $_; $_ })
               $al=@($a|Where-Object {$_ -like 'TEX_PRODUCT_ACCEPTANCE *'})
               if($al.Count -ne 1){throw 'tex-prod-prepare-receipt'}

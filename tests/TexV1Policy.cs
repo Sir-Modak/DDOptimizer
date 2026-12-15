@@ -44,6 +44,10 @@ internal static class TexV1Policy
     // Native publication and memory quiescence are separate gates.
     internal static int StableRun(int previous,bool unchanged,bool qualified)
     {return unchanged&&qualified?previous+1:0;}
+    // Control both observable focus states independently; a disagreement is
+    // a separate stratum, not proof of OS focus or a reason to force focus.
+    internal static bool SameFocus(bool stable,bool unity,int native,bool expectedUnity,int expectedNative)
+    {return stable&&(native==0||native==1)&&unity==expectedUnity&&native==expectedNative;}
     internal static bool QuietSample(bool manifestSame,bool focusSame,long pending,long importsPending)
     {return manifestSame&&focusSame&&pending==0&&importsPending==0;}
     internal static bool Take(HashSet<int> seen,int id){return id!=0 && seen.Add(id);}
@@ -88,6 +92,12 @@ internal static class TexV1PolicyFixture
         Check(!TexV1Policy.QuietSample(true,false,0,0));
         Check(!TexV1Policy.QuietSample(true,true,1,0));
         Check(!TexV1Policy.QuietSample(true,true,0,1));
+        Check(TexV1Policy.SameFocus(true,true,1,true,1));
+        Check(TexV1Policy.SameFocus(true,false,0,false,0));
+        Check(TexV1Policy.SameFocus(true,true,0,true,0));
+        Check(!TexV1Policy.SameFocus(false,true,0,true,0));
+        Check(!TexV1Policy.SameFocus(true,true,0,false,0));
+        Check(!TexV1Policy.SameFocus(true,true,0,true,1));
         Console.WriteLine("TEX_POLICY_PASS "+n);
         return 0;
     }

@@ -67,7 +67,7 @@ try{
     $fixtureDiag=@(& $csc /nologo /target:exe /optimize+ ('/out:'+$fixture) $policy 2>&1)
     if($LASTEXITCODE -ne 0 -or -not(Test-Path -LiteralPath $fixture -PathType Leaf)){throw 'tex-prod-cache-fixture-compile'}
     $r.CacheIdentityFixture=(& $fixture|Out-String).Trim()
-    if($LASTEXITCODE -ne 0 -or $r.CacheIdentityFixture -cne 'TEX_POLICY_PASS 39'){throw 'tex-prod-cache-fixture'}
+    if($LASTEXITCODE -ne 0 -or $r.CacheIdentityFixture -cne 'TEX_POLICY_PASS 45'){throw 'tex-prod-cache-fixture'}
     $refs=@('mscorlib.dll','System.dll','System.Core.dll','netstandard.dll','UnityEngine.dll','UnityEngine.CoreModule.dll','UnityEngine.IMGUIModule.dll','UnityEngine.UI.dll','UnityEngine.UIModule.dll','UnityEngine.AnimationModule.dll')|ForEach-Object{Get-DDSafePath $root ($script:DDManaged+'/'+$_)}
     $refs+=@((Get-DDSafePath $root 'BepInEx/core/BepInEx.dll'),(Get-DDSafePath $root 'BepInEx/core/0Harmony.dll'),$i.Assembly)
     $refHashes=[ordered]@{};foreach($p in $refs){$refHashes[[IO.Path]::GetFileName($p)]=Get-DDHash $p}
@@ -149,7 +149,10 @@ try{
         if(-not $e.$key -or $e.$key -cne $d.$key){$r.FunctionalComparable=$false;$r.Mismatch=$key;break}
     }
     if(-not $r.FunctionalComparable){throw 'tex-prod-functional-pair-mismatch'}
-    $r.MemoryComparable=($e.'manifest-count' -ceq $d.'manifest-count' -and $e.manifest -ceq $d.manifest -and
+    $r.CatalogWorkComparable=($e.'catalog-work-menu' -and $e.'catalog-work-window' -and
+       $e.'catalog-work-menu' -ceq $d.'catalog-work-menu' -and $e.'catalog-work-window' -ceq $d.'catalog-work-window')
+    $r.FocusComparable=($e.'focus-state' -cmatch '^[01] [01] [01] 1$' -and $e.'focus-state' -ceq $d.'focus-state')
+    $r.MemoryComparable=($r.CatalogWorkComparable -and $r.FocusComparable -and $e.'manifest-count' -ceq $d.'manifest-count' -and $e.manifest -ceq $d.manifest -and
        $e.'stock-owner-shape' -ceq $d.'stock-owner-shape' -and $e.'stock-stamp' -ceq $d.'stock-stamp' -and
        $e.'native-settle' -like 'stable *' -and $d.'native-settle' -like 'stable *' -and
        $e.'measurement-order' -ceq 'pre-readback-no-gc' -and $d.'measurement-order' -ceq 'pre-readback-no-gc' -and
