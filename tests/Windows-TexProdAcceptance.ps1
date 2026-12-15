@@ -144,6 +144,11 @@ try{
         $armReceipts[$mode]=$line[0].Substring(17)|ConvertFrom-Json
     }
     $e=$armReceipts.enabled.Signals;$d=$armReceipts.disabled.Signals
+    $r.FunctionalComparable=$true
+    foreach($key in @('scope','eligible','eligible-list','eligible-payload','eligibility-debug','stock-owner-shape','stock-stamp','gpu','excluded-count','excluded-gpu','excluded-final-count','excluded-final-gpu','excluded-observed','transition')){
+        if(-not $e.$key -or $e.$key -cne $d.$key){$r.FunctionalComparable=$false;$r.Mismatch=$key;break}
+    }
+    if(-not $r.FunctionalComparable){throw 'tex-prod-functional-pair-mismatch'}
     $r.MemoryComparable=($e.'manifest-count' -ceq $d.'manifest-count' -and $e.manifest -ceq $d.manifest -and
        $e.'stock-owner-shape' -ceq $d.'stock-owner-shape' -and $e.'stock-stamp' -ceq $d.'stock-stamp' -and
        $e.'native-settle' -like 'stable *' -and $d.'native-settle' -like 'stable *' -and

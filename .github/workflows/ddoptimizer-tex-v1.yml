@@ -48,15 +48,37 @@ jobs:
             } else {
               & (Join-Path $checkout 'tests/Windows-TexProdAcceptance.ps1') -CheckOnly
             }
-          } elseif(($message -join ' ') -match '\[tex-prod-live-authorized\]'){
-            if($env:COMPUTERNAME -ine 'DESKTOP-CR6BKMP' -or ($message -join ' ') -cnotmatch '\[tex-prod-qa:(\d{1,20}):([A-F0-9]{64}):([A-F0-9]{64})\]'){throw 'tex-prod-live-pin'}
-            $qa=$Matches[1];$probe=$Matches[2];$runtime=$Matches[3]
-            $candidateRun='49169340733'
-            if(($message -join ' ') -match '\[tex-prod-build-pin:(\d{1,20}):([A-F0-9]{64})\]'){
-              if($Matches[2] -cne $runtime){throw 'tex-prod-build-hash-pin'}
-              $candidateRun=$Matches[1]
-            } elseif($runtime -cne 'E3CF84257F66A8A9C603400A9712CA18F893889304644E627BB914F9124CF033'){
-              throw 'tex-prod-build-pin-required'
+          } elseif(($message -join ' ') -match '\[tex-prod-live-authorized\]|\[tex-prod-subset-authorized\]'){
+            if($env:COMPUTERNAME -ine 'DESKTOP-CR6BKMP'){throw 'tex-authorized-host-mismatch'}
+            if(($message -join ' ') -match '\[tex-prod-subset-authorized\]'){
+              # Same checked-out commit and dedicated host, exact generated pins.
+              # No editor launch until package fixtures AND offline acceptance pass.
+              $out=Join-Path $env:RUNNER_TEMP ('ddoptimizer-tex-product-output-'+$env:GITHUB_RUN_ID)
+              if(Test-Path -LiteralPath $out){throw 'tex-prod-output-conflict'}
+              $b=@(& (Join-Path $checkout 'tests/Windows-TexProdBuild.ps1') -OutputDirectory $out | ForEach-Object { Write-Host $_; $_ })
+              $bl=@($b|Where-Object {$_ -like 'TEX_PRODUCT_BUILD *'})
+              if($bl.Count -ne 1){throw 'tex-prod-build-receipt'}
+              $br=$bl[0].Substring(18)|ConvertFrom-Json
+              if($br.Status -cne 'candidate-built' -or $br.Revision -cne $env:GITHUB_SHA -or $br.PreparedRun -cne $env:GITHUB_RUN_ID -or $br.RuntimeSHA256 -cnotmatch '^[A-F0-9]{64}$' -or $br.EditorLaunched -or $br.InstallationModified -or $br.FixtureInstall -cne 'PASS'){throw 'tex-prod-build-receipt'}
+              Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DD_TEX_PRODUCT_OUT='+$out) -Encoding UTF8
+              $candidateRun=$br.PreparedRun;$runtime=$br.RuntimeSHA256
+              $a=@(& (Join-Path $checkout 'tests/Windows-TexProdAcceptance.ps1') -CandidateRun $candidateRun -RuntimeHash $runtime -CheckOnly | ForEach-Object { Write-Host $_; $_ })
+              $al=@($a|Where-Object {$_ -like 'TEX_PRODUCT_ACCEPTANCE *'})
+              if($al.Count -ne 1){throw 'tex-prod-prepare-receipt'}
+              $ar=$al[0].Substring(23)|ConvertFrom-Json
+              if($ar.Status -cne 'prepared' -or $ar.Revision -cne $env:GITHUB_SHA -or $ar.CandidateRun -cne $candidateRun -or $ar.PreparedQA -cne $env:GITHUB_RUN_ID -or $ar.RuntimeSHA256 -cne $runtime -or $ar.ProbeSHA256 -cnotmatch '^[A-F0-9]{64}$' -or $ar.EditorLaunched -or $ar.InstallationModified -or @($ar.Issues).Count){throw 'tex-prod-prepare-receipt'}
+              $qa=$ar.PreparedQA;$probe=$ar.ProbeSHA256
+              Write-Output ("TEX_SUBSET_PINS "+$candidateRun+" "+$runtime+" "+$qa+" "+$probe)
+            }else{
+              if($env:COMPUTERNAME -ine 'DESKTOP-CR6BKMP' -or ($message -join ' ') -cnotmatch '\[tex-prod-qa:(\d{1,20}):([A-F0-9]{64}):([A-F0-9]{64})\]'){throw 'tex-prod-live-pin'}
+              $qa=$Matches[1];$probe=$Matches[2];$runtime=$Matches[3]
+              $candidateRun='49169340733'
+              if(($message -join ' ') -match '\[tex-prod-build-pin:(\d{1,20}):([A-F0-9]{64})\]'){
+                if($Matches[2] -cne $runtime){throw 'tex-prod-build-hash-pin'}
+                $candidateRun=$Matches[1]
+              } elseif($runtime -cne 'E3CF84257F66A8A9C603400A9712CA18F893889304644E627BB914F9124CF033'){
+                throw 'tex-prod-build-pin-required'
+              }
             }
             # The user authorized both owned DD runs. SteamCount=0 was the
             # sole read-only preflight blocker. Restore that prerequisite
@@ -141,7 +163,7 @@ jobs:
             & (Join-Path $checkout 'tests/Windows-TexV1Preflight.ps1') -GateOnly
           }
       - name: Retain internal candidate artifact
-        if: success() && env.DD_TEX_PRODUCT_OUT != ''
+        if: always() && !cancelled() && env.DD_TEX_PRODUCT_OUT != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: DDOptimizer-0.2.6-TEX-PROD-Candidate

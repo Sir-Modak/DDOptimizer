@@ -49,7 +49,7 @@ function Read-Marker([string]$Name,[int]$Max=20000){
     $v
 }
 function Read-Signals {
-    foreach($name in @('features','badge','editor-badge','manifest-count','manifest','eligible','eligibility-debug','cache-multiplicity','native-settle','native-settle-trace','stock-owner-shape','stock-stamp','product-instances','publication-identity','release-count','payload','phase-pre-load','publication-memory','phase-after-register','phase-after-release','measurement-order','phase-after-window','phase-after-readback','gpu','alpha-before','alpha-after','ready-sanity','ready-diagnostics','samples','window-quiet','memory-quality','preview','drag','inspector','transition','log-counts','complete','error','quit-accepted','quit-refused')){
+    foreach($name in @('features','badge','editor-badge','manifest-count','manifest','scope','eligible','eligible-list','eligible-payload','eligibility-debug','excluded-count','excluded-gpu','excluded-final-count','excluded-final-gpu','excluded-observed','cache-multiplicity','native-settle','native-settle-trace','stock-owner-shape','stock-stamp','product-instances','publication-identity','release-count','payload','phase-pre-load','publication-memory','phase-after-register','phase-after-release','measurement-order','phase-after-window','phase-after-readback','gpu','alpha-before','alpha-after','ready-sanity','ready-diagnostics','ready-trace','samples','window-quiet','memory-quality','preview','drag','inspector','transition','log-counts','complete','error','quit-accepted','quit-refused')){
         $v=Read-Marker $name
         if($null -ne $v){$r.Signals[$name]=$v}
     }
@@ -209,11 +209,20 @@ try{
         Start-Sleep -Milliseconds 500
     }
     Read-Signals
-    $expected=if($Mode -ceq 'enabled'){'8'}else{'0'}
+    $count=0
+    if(-not [int]::TryParse([string]$r.Signals['eligible'],[ref]$count) -or $count -lt 1 -or $count -gt 7){throw 'tex-product-scope-count'}
+    $expected=if($Mode -ceq 'enabled'){[string]$count}else{'0'}
+    $logical=0L
+    if(-not [long]::TryParse([string]$r.Signals['eligible-payload'],[ref]$logical) -or $logical -le 0){throw 'tex-product-scope-payload'}
+    $expectedPayload=if($Mode -ceq 'enabled'){[string]$logical}else{'0'}
+    $ids=@($r.Signals['eligible-list'] -split ' ')
+    if($ids.Count -ne $count -or @($ids|Sort-Object -Unique).Count -ne $count -or @($ids|Where-Object {$_ -cnotmatch '^stock-0[2-8]$'}).Count){throw 'tex-product-scope-ids'}
     $features=if($Mode -ceq 'enabled'){'1 1 1 1 1 1'}else{'1 1 1 1 1 0'}
     if(-not $r.OwnedProcess -or $r.Signals['complete'] -cne 'product-functional' -or $r.Signals.Contains('error') -or
        $r.Signals['features'] -cne $features -or $r.Signals['release-count'] -cne $expected -or
-       $r.Signals['publication-identity'] -cne '8 8' -or $r.Signals['eligible'] -cne '8' -or
+       $r.Signals['publication-identity'] -cne "$count $count" -or $r.Signals['payload'] -cne $expectedPayload -or
+       $r.Signals['scope'] -cne 'stock-02 stock-03 stock-04 stock-05 stock-06 stock-07 stock-08' -or
+       $r.Signals['transition'] -cne "same $count" -or -not $r.Signals['excluded-gpu'] -or -not $r.Signals['excluded-final-gpu'] -or
        $r.Signals['inspector'] -cne 'native-selection-bound'){throw 'tex-product-functional-incomplete'}
     $r.Scope='product-native-acceptance'
     $r.Status='observed'
