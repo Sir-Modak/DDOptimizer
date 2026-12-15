@@ -41,7 +41,9 @@ jobs:
           $changes=@(git -C $checkout status --porcelain --untracked-files=all --ignored 2>$null)
           if($LASTEXITCODE -ne 0 -or $changes.Count){throw 'tex-dirty-checkout'}
           $message=git -C $checkout log -1 --format=%B
-          if(($message -join ' ') -match '\[tex-prod-prepare\]'){
+          if(($message -join ' ') -match '\[owner-restore-025\]'){
+            & (Join-Path $checkout 'tests/Windows-OwnerRestore025.ps1')
+          } elseif(($message -join ' ') -match '\[tex-prod-prepare\]'){
             if($env:COMPUTERNAME -ine 'DESKTOP-CR6BKMP'){throw 'tex-authorized-host-mismatch'}
             if(($message -join ' ') -match '\[tex-prod-build-pin:(\d{1,20}):([A-F0-9]{64})\]'){
               & (Join-Path $checkout 'tests/Windows-TexProdAcceptance.ps1') -CandidateRun $Matches[1] -RuntimeHash $Matches[2] -CheckOnly
