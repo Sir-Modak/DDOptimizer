@@ -3,7 +3,7 @@ using System.IO;
 
 internal static class CompatibilityGateTests
 {
-    private const string Hash = "A3416F140BE5EEF52E235E877E0D95219189B62C1CE3135D4461BD9D8900FE2A";
+    private const string Hash = "7B9BCAA7AE5C319EBA3B145BA8075C8EEC05D8411936C1944EE87D66120771BD";
     private const string Unity = "6000.3.6f1";
     private const string Core = "A2FCD98B8E1C9BE221D2B2F3A7089119669D14BA00512A746B27E663EB735467";
     private const string Video = "398FED7E2E7B2BBECC7D6CA9BAE8B6FEDF24F08C4B3D943B7C2426AFD09711BF";
@@ -86,10 +86,10 @@ internal static class CompatibilityGateTests
     private static void SteamVerified(string root)
     {
         string game = SteamRoot(root, "steam-good");
-        WriteManifest(game, "26266074", "Dynamic Dungeons Editor");
+        WriteManifest(game, "27421972", "Dynamic Dungeons Editor");
         CompatibilityResult r = CompatibilityGate.Evaluate(Hash, Unity, Path.Combine(game, "Dynamic Dungeons Editor_Data"), null,
             Core, Video, UnityUI, UIModule, BepInEx, Harmony);
-        Require(r.Supported && r.SteamLayout && r.SteamBuild == "26266074" && r.VerifiedBaseline && r.Reason == "verified-baseline", "verified steam");
+        Require(r.Supported && r.SteamLayout && r.SteamBuild == "27421972" && r.VerifiedBaseline && r.Reason == "verified-baseline", "verified steam");
     }
 
     private static void SteamWrongBuildAllowed(string root)
@@ -112,7 +112,7 @@ internal static class CompatibilityGateTests
     private static void SteamWrongFolderAllowed(string root)
     {
         string game = SteamRoot(root, "steam-wrong-folder");
-        WriteManifest(game, "26266074", "Another Folder");
+        WriteManifest(game, "27421972", "Another Folder");
         CompatibilityResult r = CompatibilityGate.Evaluate(Hash, Unity, Path.Combine(game, "Dynamic Dungeons Editor_Data"), null,
             Core, Video, UnityUI, UIModule, BepInEx, Harmony);
         Require(r.Supported && r.SteamLayout && r.SteamBuild == null && !r.VerifiedBaseline, "manifest mismatch diagnostic only");

@@ -1,5 +1,20 @@
 $ErrorActionPreference = 'Stop'
-$script:DDDependencies = Import-PowerShellDataFile (Join-Path $PSScriptRoot 'Dependencies.psd1')
+Import-Module Microsoft.PowerShell.Utility -Global -ErrorAction Stop
+$dependencyPath = Join-Path $PSScriptRoot 'Dependencies.psd1'
+$dependencyText = [IO.File]::ReadAllText($dependencyPath)
+$dependencyRows = @([regex]::Matches($dependencyText, "(?m)^\s*([A-Za-z][A-Za-z0-9_]*)\s*=\s*'([^']*)'\s*$"))
+$dependencyRemainder = [regex]::Replace($dependencyText, "(?m)^\s*([A-Za-z][A-Za-z0-9_]*)\s*=\s*'([^']*)'\s*$", '')
+$dependencyRemainder = [regex]::Replace($dependencyRemainder, "[\s@{}]", '')
+if ($dependencyRemainder.Length -ne 0 -or $dependencyRows.Count -ne 5) { throw 'Invalid installer dependency manifest.' }
+$dependencies = @{}
+foreach ($row in $dependencyRows) {
+    if ($dependencies.ContainsKey($row.Groups[1].Value)) { throw 'Duplicate installer dependency.' }
+    $dependencies[$row.Groups[1].Value] = $row.Groups[2].Value
+}
+if (@($dependencies.Keys | Where-Object { $_ -notin @('GameHash','BuildId','BepInExName','BepInExUrl','BepInExHash') }).Count -ne 0) {
+    throw 'Unexpected installer dependency.'
+}
+$script:DDDependencies = [pscustomobject]$dependencies
 $script:DDEditor = 'Dynamic Dungeons Editor'
 $script:DDManaged = 'Dynamic Dungeons Editor_Data/Managed'
 $script:DDPlugin = 'BepInEx/plugins/DDOptimizer.dll'
@@ -168,6 +183,7 @@ function Expand-DDLoader([string]$Work, [string]$BepInExZip) {
     if ($BepInExZip) { Copy-Item -LiteralPath $BepInExZip -Destination $archive }
     Get-DDArchive $archive $script:DDDependencies.BepInExUrl $script:DDDependencies.BepInExHash SHA256
     $loader = Join-Path $Work 'loader'
-    Expand-Archive -LiteralPath $archive -DestinationPath $loader
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory($archive, $loader)
     $loader
 }

@@ -11,6 +11,9 @@ using UnityEngine.UI;
 
 internal static class CatalogLayoutPatch
 {
+    internal const string RefreshBodyHash = "B5E0E40C8C6193E98895EFA3F693AC1160C24D76EB79E93603275D3AF7F3CA28";
+    internal const string RefreshBodyHash13 = "D01743981F31B2D41A1B47B3289886651513B9D9F91840C5EC7AB853B57A9FF6";
+
     private sealed class Dirty { public RectTransform Root; public int Frame; }
     private static readonly ConditionalWeakTable<Component, Dirty> Pending = new ConditionalWeakTable<Component, Dirty>();
     private static readonly MethodInfo Force = typeof(LayoutRebuilder).GetMethod("ForceRebuildLayoutImmediate");
@@ -27,7 +30,7 @@ internal static class CatalogLayoutPatch
         if (refresh == null || refresh.ReturnType != typeof(void) || drag == null || drag.ReturnType != typeof(void) ||
             Harmony.GetPatchInfo(refresh) != null || Harmony.GetPatchInfo(drag) != null)
             throw new InvalidOperationException("Unexpected catalog layout methods.");
-        ThumbnailPatch.VerifyBody(refresh, 56, "B5E0E40C8C6193E98895EFA3F693AC1160C24D76EB79E93603275D3AF7F3CA28");
+        ThumbnailPatch.VerifyBody(refresh, 56, RefreshBodyHash, RefreshBodyHash13);
         harmony.Patch(refresh, transpiler: new HarmonyMethod(typeof(CatalogLayoutPatch), nameof(Transpile)));
         harmony.Patch(drag, prefix: new HarmonyMethod(typeof(CatalogLayoutPatch), nameof(Flush)));
         Active = true;

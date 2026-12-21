@@ -23,7 +23,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Unity fixture compilation failed.' }
     $refs += "/reference:$unity"
     $refs += @('BepInEx.dll', '0Harmony.dll') | ForEach-Object { '/reference:' + (Join-Path $loader "BepInEx/core/$_") }
-    $sources = @('DDOptimizer.cs', 'ThumbnailPatch.cs', 'CatalogTexturePatch.cs', 'CatalogLayoutPatch.cs') |
+    $sources = @('ThumbnailPatch.cs', 'CatalogTexturePatch.cs', 'CatalogLayoutPatch.cs') |
         ForEach-Object { Join-Path $PSScriptRoot "../src/$_" }
     if (-not $LifecycleOnly) {
     $hashes = @(foreach ($copy in 1..2) {

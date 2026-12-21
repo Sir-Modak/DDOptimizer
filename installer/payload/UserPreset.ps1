@@ -1,10 +1,10 @@
-# GUI installer preset: DDOptimizer 0.2.5.
-$script:DDPresetPlugin='015B7D1BA8EFBFEF73D90D02BD6A0262DC64DB8829AAEAF53D58CE1F30BFDB22'
+# GUI installer preset: DDOptimizer 0.2.6.
+$script:DDPresetPlugin='D1B93087822C185A6F06688B5CEE620A39158008D8C243734D9DA74926F62E59'
 $script:DDPresetRelative='BepInEx/config/org.ddoptimizer.core.cfg'
 $script:DDPresetJournal='DDOptimizer-0.2-gui-preset'
 $script:DDPresetMonitor=$false
 $script:DDPresetPreviousPlugin='00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36'
-$script:DDPresetPreviousPlugins=@('B042F4A721003E0B42521E1D93576FDAB85B02B1A195C99D2B03457F1ABC4289',$script:DDPresetPreviousPlugin,'7ACC140845D4C52BA750E5ADFAA8A1590445780D175A4086D29CE5219A75B811')
+$script:DDPresetPreviousPlugins=@('015B7D1BA8EFBFEF73D90D02BD6A0262DC64DB8829AAEAF53D58CE1F30BFDB22','B042F4A721003E0B42521E1D93576FDAB85B02B1A195C99D2B03457F1ABC4289',$script:DDPresetPreviousPlugin,'7ACC140845D4C52BA750E5ADFAA8A1590445780D175A4086D29CE5219A75B811')
 function Get-DDPresetValues([bool]$Diagnostic) {
     $values=[ordered]@{
         General=[ordered]@{Enabled='true'}
@@ -109,7 +109,12 @@ function Get-DDPresetNativeBytes([byte[]]$Bytes,[string]$Core,[string]$Managed,[
         $inputPath=Join-Path $work 'input.cfg'
         $output=Join-Path $work 'native.cfg'
         Write-DDPresetNew $inputPath $Bytes
-        $result=@(& "$PSHOME/powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Test-PresetParser.ps1') -InputFile $inputPath -OutputFile $output -Core $Core -Managed $Managed -Mode $(if($Diagnostic){'Diagnostic'}else{'User'}) 2>&1)
+        $parser=(Join-Path $PSScriptRoot 'Test-PresetParser.ps1')
+        $quote={param($Value) "'" + $Value.Replace("'","''") + "'"}
+        $mode=if($Diagnostic){'Diagnostic'}else{'User'}
+        $command="& { Import-Module Microsoft.PowerShell.Utility -Global -Force -ErrorAction Stop; & $(& $quote $parser) -InputFile $(& $quote $inputPath) -OutputFile $(& $quote $output) -Core $(& $quote $Core) -Managed $(& $quote $Managed) -Mode $(& $quote $mode) }"
+        $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+        $result=@(& "$PSHOME/powershell.exe" -Version 5.1 -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $encoded 2>&1)
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $output -PathType Leaf)) {
             $code=@($result|ForEach-Object{([string]$_).Trim()}|Where-Object{$_ -cmatch '^preset-native-[a-zA-Z0-9_.-]{2,240}$'}|Select-Object -Last 1)
             throw ('preset-native-parser-failed'+$(if($code.Count){'-'+$code[0]}else{''}))

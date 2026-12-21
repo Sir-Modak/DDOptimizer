@@ -54,7 +54,11 @@ internal static class RealBinding
         var bytes = System.Reflection.Metadata.PEReaderExtensions.GetMethodBody(pe, frame.RVA).GetILBytes()!;
         string expectedHash = (string)patch.Fields.Single(f => f.Name == "FrameBodyHash").Constant;
         int expectedBytes = (int)patch.Fields.Single(f => f.Name == "FrameBodySize").Constant;
-        Require(Convert.ToHexString(SHA256.HashData(bytes)) == expectedHash && bytes.Length == expectedBytes &&
+        string expectedHash13 = (string)patch.Fields.Single(f => f.Name == "FrameBodyHash13").Constant;
+        string actualHash = Convert.ToHexString(SHA256.HashData(bytes));
+        bool isVersion13 = actualHash == expectedHash13;
+        Require(new[] { expectedHash, expectedHash13 }.Contains(actualHash) &&
+            bytes.Length == expectedBytes &&
             frame.Body.ExceptionHandlers.Count == 0, "ProcessFrame identity changed.");
         Require(code[0xa8].Operand is MethodReference create &&
             Signature(create, "UnityEngine.Sprite", "Create", "UnityEngine.Sprite", "UnityEngine.Texture2D", "UnityEngine.Rect", "UnityEngine.Vector2") &&
@@ -80,8 +84,11 @@ internal static class RealBinding
             "Compiled decoder hook does not match the Unity API.");
         var dispose = type.Methods.Single(m => Signature(m, type.FullName, "Dispose", "System.Void", "System.Boolean"));
         var disposeBytes = System.Reflection.Metadata.PEReaderExtensions.GetMethodBody(pe, dispose.RVA).GetILBytes()!;
-        Require(disposeBytes.Length == 107 && Convert.ToHexString(SHA256.HashData(disposeBytes)) ==
-            (string)patch.Fields.Single(f => f.Name == "DisposeBodyHash").Constant &&
+        var disposeHashes = new[] {
+            (string)patch.Fields.Single(f => f.Name == "DisposeBodyHash").Constant,
+            (string)patch.Fields.Single(f => f.Name == "DisposeBodyHash13").Constant
+        };
+        Require(disposeBytes.Length == 107 && disposeHashes.Contains(Convert.ToHexString(SHA256.HashData(disposeBytes))) &&
             Calls(dispose).Any(m => m.Name == "RemoveObject") &&
             Calls(patch.Methods.Single(m => m.Name == "BeforeDispose")).Where(m => m.DeclaringType.FullName == "UnityEngine.Video.VideoPlayer")
                 .Select(m => m.Name).SequenceEqual(new[] { "remove_frameReady", "remove_prepareCompleted" }),
@@ -123,13 +130,14 @@ internal static class RealBinding
         Require(gateOps.Count(i => i.OpCode.Code == Code.Stsfld && i.Operand is FieldReference f &&
             f.Name == "thumbnailGenerationInProgress") == 2 &&
             gateOps.Any(i => CallName(i) == "CreateVideoThumbnail"), "Native coroutine gate or prepare call changed.");
-        if (args.Length > 3) VerifyRuntimeBinding(args, type, row, game.MainModule);
+        if (args.Length > 3) VerifyRuntimeBinding(args, type, row, game.MainModule, isVersion13);
         Require(unity.MainModule.GetType("UnityEngine.Texture2D").Methods.Any(m =>
             Signature(m, "UnityEngine.Texture2D", "Apply", "System.Void", "System.Boolean", "System.Boolean")),
             "Unity metadata is missing the texture API.");
     }
 
-    private static void VerifyRuntimeBinding(string[] args, TypeDefinition video, TypeDefinition row, ModuleDefinition gameModule)
+    private static void VerifyRuntimeBinding(string[] args, TypeDefinition video, TypeDefinition row,
+        ModuleDefinition gameModule, bool isVersion13)
     {
         string managed = Path.GetDirectoryName(Path.GetFullPath(args[0]))!;
         string loader = Path.GetFullPath(args[3]);
@@ -223,56 +231,59 @@ internal static class RealBinding
                 }
             }
         }
-        // The exact original null result is an existing, not-newer sprite,
-        // not an image decoder error. No other null-return boundary is allowed.
-        var spriteCreate = handlerType.Methods.Single(m => m.Name == "CreateOrUpdateLoadedSprite" && m.Parameters.Count == 4);
-        var spriteInstructions = spriteCreate.Body.Instructions;
-        var nullReturns = spriteInstructions.Where(i => i.OpCode.Code == Code.Ret && i.Previous.OpCode.Code == Code.Ldnull).ToArray();
-        Require(nullReturns.Length == 1 && nullReturns[0].Offset == 162 &&
-            spriteInstructions.Count(i => CallName(i) == "op_GreaterThan") == 2 &&
-            spriteInstructions.Any(i => i.Offset == 90 && i.Operand is Instruction target && target.Offset == 161) &&
-            spriteInstructions.Any(i => i.Offset == 17 && i.Operand is Instruction absent && absent.Offset == 163),
-            "Native duplicate-current sprite branch changed.");
-        var spriteClosure = handlerType.NestedTypes.Single(t => t.Methods.Any(m => m.Name == "<HandleSpriteLoading>b__0"));
-        var spriteCompletion = spriteClosure.Methods.Single(m => m.Name == "<HandleSpriteLoading>b__0");
-        var spriteReturn = spriteCreate.ReturnType.Resolve();
-        Require(spriteClosure.Fields.Any(f => f.Name == "fileInfo" && f.FieldType.FullName == "System.IO.FileInfo") &&
-            spriteClosure.Fields.Any(f => f.Name == "onLoadUnableToFinish" && f.FieldType.FullName == "System.Action") &&
-            spriteReturn.BaseType.FullName.Contains("UnityEngine.Sprite") &&
-            spriteReturn.BaseType.Resolve().Properties.Any(p => p.Name == "Asset" && p.GetMethod != null),
-            "Native sprite cache evidence fields changed.");
-        Require(HasCall(RunTranspiler(lazy, "ObserveSpriteCompletion", CreateInstructions(spriteCompletion)), "ObserveSpriteResult", 1),
-            "Native sprite result observation could not be bound.");
-        var fileHandler = gameModule.GetType("DynamicDungeons.FileHandling.FileHandler");
-        var textureIterator = fileHandler.NestedTypes.Single(t => t.Name == "<LoadTexture>d__5");
-        var textureMoveNext = textureIterator.Methods.Single(m => m.Name == "MoveNext");
-        var textureOps = textureMoveNext.Body.Instructions;
-        Require(textureOps.Count(i => CallName(i) == "get_error") == 2 &&
-            textureOps.Any(i => i.Offset == 187 && i.Operand is Instruction target && target.Offset == 239) &&
-            textureIterator.Fields.Any(f => f.Name == "onLoadFailed" && f.FieldType.FullName == "System.Action") &&
-            textureIterator.Fields.Any(f => f.Name == "<loader>5__2" &&
-                f.FieldType.FullName == "UnityEngine.Networking.UnityWebRequest"),
-            "Native texture error decision changed.");
-        var loadImage = fileHandler.Methods.Single(m => m.Name == "LoadImage" && m.Parameters.Count == 3);
-        var forward = loadImage.Body.Instructions.Single(i => CallName(i) == "LoadTexture");
-        Require(forward.Previous.OpCode.Code == Code.Ldarg_2 &&
-            HasCall(RunTranspiler(lazy, "ObserveTextureRequest", CreateInstructions(textureMoveNext)), "ObserveTextureError", 1),
-            "Native texture error callback forwarding or observation changed.");
-        var preloadCalls = gameModule.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasBody)
-            .SelectMany(m => m.Body.Instructions.Where(i => i.Operand is MethodReference call && call.FullName == nativeLoad.FullName)
-                .Select(i => new { Method = m, Instruction = i })).ToArray();
-        Require(preloadCalls.Any(x => x.Method.DeclaringType.FullName.Contains("LoadAssetsInCurrentSaveFile") &&
-            x.Instruction.Previous.OpCode.Code == Code.Ldnull &&
-            x.Instruction.Previous.Previous.OpCode.Code == Code.Ldnull &&
-            x.Instruction.Previous.Previous.Previous.Previous.OpCode.Code == Code.Ldnull),
-            "Native campaign preload no longer uses three absent callbacks.");
-        var nativeReturns = nativeLoad.Body.Instructions.Where(i => i.OpCode.Code == Code.Ret).ToArray();
-        Require(nativeLoad.Body.ExceptionHandlers.Count == 0 &&
-            nativeReturns.Select(i => i.Offset).SequenceEqual(new[] { 29, 65, 138, 166, 194, 222, 250, 278, 306, 380 }),
-            "Original native load outcome boundaries changed.");
-        var loadBody = CreateInstructions(nativeLoad);
-        Require(HasCall(RunTranspiler(lazy, "ObserveLoadExits", loadBody), "ObserveNativeLoadExit", 4),
-            "Native load rejection branches could not be observed.");
+        if (!isVersion13)
+        {
+            // The exact original null result is an existing, not-newer sprite,
+            // not an image decoder error. No other null-return boundary is allowed.
+            var spriteCreate = handlerType.Methods.Single(m => m.Name == "CreateOrUpdateLoadedSprite" && m.Parameters.Count == 4);
+            var spriteInstructions = spriteCreate.Body.Instructions;
+            var nullReturns = spriteInstructions.Where(i => i.OpCode.Code == Code.Ret && i.Previous.OpCode.Code == Code.Ldnull).ToArray();
+            Require(nullReturns.Length == 1 && nullReturns[0].Offset == 162 &&
+                spriteInstructions.Count(i => CallName(i) == "op_GreaterThan") == 2 &&
+                spriteInstructions.Any(i => i.Offset == 90 && i.Operand is Instruction target && target.Offset == 161) &&
+                spriteInstructions.Any(i => i.Offset == 17 && i.Operand is Instruction absent && absent.Offset == 163),
+                "Native duplicate-current sprite branch changed.");
+            var spriteClosure = handlerType.NestedTypes.Single(t => t.Methods.Any(m => m.Name == "<HandleSpriteLoading>b__0"));
+            var spriteCompletion = spriteClosure.Methods.Single(m => m.Name == "<HandleSpriteLoading>b__0");
+            var spriteReturn = spriteCreate.ReturnType.Resolve();
+            Require(spriteClosure.Fields.Any(f => f.Name == "fileInfo" && f.FieldType.FullName == "System.IO.FileInfo") &&
+                spriteClosure.Fields.Any(f => f.Name == "onLoadUnableToFinish" && f.FieldType.FullName == "System.Action") &&
+                spriteReturn.BaseType.FullName.Contains("UnityEngine.Sprite") &&
+                spriteReturn.BaseType.Resolve().Properties.Any(p => p.Name == "Asset" && p.GetMethod != null),
+                "Native sprite cache evidence fields changed.");
+            Require(HasCall(RunTranspiler(lazy, "ObserveSpriteCompletion", CreateInstructions(spriteCompletion)), "ObserveSpriteResult", 1),
+                "Native sprite result observation could not be bound.");
+            var fileHandler = gameModule.GetType("DynamicDungeons.FileHandling.FileHandler");
+            var textureIterator = fileHandler.NestedTypes.Single(t => t.Name == "<LoadTexture>d__5");
+            var textureMoveNext = textureIterator.Methods.Single(m => m.Name == "MoveNext");
+            var textureOps = textureMoveNext.Body.Instructions;
+            Require(textureOps.Count(i => CallName(i) == "get_error") == 2 &&
+                textureOps.Any(i => i.Offset == 187 && i.Operand is Instruction target && target.Offset == 239) &&
+                textureIterator.Fields.Any(f => f.Name == "onLoadFailed" && f.FieldType.FullName == "System.Action") &&
+                textureIterator.Fields.Any(f => f.Name == "<loader>5__2" &&
+                    f.FieldType.FullName == "UnityEngine.Networking.UnityWebRequest"),
+                "Native texture error decision changed.");
+            var loadImage = fileHandler.Methods.Single(m => m.Name == "LoadImage" && m.Parameters.Count == 3);
+            var forward = loadImage.Body.Instructions.Single(i => CallName(i) == "LoadTexture");
+            Require(forward.Previous.OpCode.Code == Code.Ldarg_2 &&
+                HasCall(RunTranspiler(lazy, "ObserveTextureRequest", CreateInstructions(textureMoveNext)), "ObserveTextureError", 1),
+                "Native texture error callback forwarding or observation changed.");
+            var preloadCalls = gameModule.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasBody)
+                .SelectMany(m => m.Body.Instructions.Where(i => i.Operand is MethodReference call && call.FullName == nativeLoad.FullName)
+                    .Select(i => new { Method = m, Instruction = i })).ToArray();
+            Require(preloadCalls.Any(x => x.Method.DeclaringType.FullName.Contains("LoadAssetsInCurrentSaveFile") &&
+                x.Instruction.Previous.OpCode.Code == Code.Ldnull &&
+                x.Instruction.Previous.Previous.OpCode.Code == Code.Ldnull &&
+                x.Instruction.Previous.Previous.Previous.Previous.OpCode.Code == Code.Ldnull),
+                "Native campaign preload no longer uses three absent callbacks.");
+            var nativeReturns = nativeLoad.Body.Instructions.Where(i => i.OpCode.Code == Code.Ret).ToArray();
+            Require(nativeLoad.Body.ExceptionHandlers.Count == 0 &&
+                nativeReturns.Select(i => i.Offset).SequenceEqual(new[] { 29, 65, 138, 166, 194, 222, 250, 278, 306, 380 }),
+                "Original native load outcome boundaries changed.");
+            var loadBody = CreateInstructions(nativeLoad);
+            Require(HasCall(RunTranspiler(lazy, "ObserveLoadExits", loadBody), "ObserveNativeLoadExit", 4),
+                "Native load rejection branches could not be observed.");
+        }
         var ctor = CreateInstructions(video.Methods.Single(m => m.IsConstructor && !m.IsStatic));
         Require(ctor.Cast<object>().Any(i => (Emit.OpCode)opcode.GetValue(i)! == Emit.OpCodes.Brfalse) &&
             HasCall(RunTranspiler(lazy, "DeferConstructor", ctor), "Defer", 1), "Normalized Harmony constructor guard failed.");

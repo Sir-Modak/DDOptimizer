@@ -1,4 +1,5 @@
 $ErrorActionPreference = 'Stop'
+Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop
 $script:DDDependencies = Import-PowerShellDataFile (Join-Path $PSScriptRoot 'Dependencies.psd1')
 $script:DDEditor = 'Dynamic Dungeons Editor'
 $script:DDManaged = 'Dynamic Dungeons Editor_Data/Managed'

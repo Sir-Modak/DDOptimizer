@@ -8,7 +8,7 @@ $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '..\scripts\Deployment.ps1')
 $source=Find-DDInstallation ''
 $managedSource=Split-Path -Parent $source.Assembly
-$expectedGame='A3416F140BE5EEF52E235E877E0D95219189B62C1CE3135D4461BD9D8900FE2A'
+$expectedGame='7B9BCAA7AE5C319EBA3B145BA8075C8EEC05D8411936C1944EE87D66120771BD'
 $expectedBep='F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7'
 if((Get-FileHash -LiteralPath $source.Assembly -Algorithm SHA256).Hash -cne $expectedGame){throw 'matrix-source-game-hash'}
 if((Get-FileHash -LiteralPath $BepInExZip -Algorithm SHA256).Hash -cne $expectedBep){throw 'matrix-source-bepinex-hash'}
@@ -19,7 +19,7 @@ $script:roots=@()
 function New-MatrixFixture(
     [string]$Name,
     [bool]$Steam=$false,
-    [string]$Build='26266074',
+    [string]$Build='27421972',
     [string]$PortableSub='Portable DD\Dynamic Dungeons Editor',
     [bool]$WrongHash=$false,
     [bool]$MissingExe=$false,
@@ -120,12 +120,12 @@ try{
     Write-Host 'SCENARIO=steam-supported'; $f=New-MatrixFixture -Name 'steam-supported' -Steam $true
     Invoke-MatrixCase $f 0
 
-    Write-Host 'SCENARIO=nonsteam-supported'; $f=New-MatrixFixture -Name 'nonsteam-supported' -Steam $false -Build '26266074' -PortableSub 'Portable DD\Dynamic Dungeons Editor'
+    Write-Host 'SCENARIO=nonsteam-supported'; $f=New-MatrixFixture -Name 'nonsteam-supported' -Steam $false -Build '27421972' -PortableSub 'Portable DD\Dynamic Dungeons Editor'
     Invoke-MatrixCase $f 0
 
     Write-Host 'SCENARIO=nonsteam-unicode-spaces'
     $unicodeSub=('Portable '+[char]0x0414+[char]0x0414+' copy\Dynamic Dungeons Editor')
-    $f=New-MatrixFixture -Name 'nonsteam-unicode-spaces' -Steam $false -Build '26266074' -PortableSub $unicodeSub
+    $f=New-MatrixFixture -Name 'nonsteam-unicode-spaces' -Steam $false -Build '27421972' -PortableSub $unicodeSub
     Invoke-MatrixCase $f 0
 
     Write-Host 'SCENARIO=repeat-install-nonsteam'; $f=New-MatrixFixture -Name 'repeat-install-nonsteam' -Steam $false
@@ -134,7 +134,7 @@ try{
     Write-Host 'SCENARIO=steam-wrong-build-same-hash'; $f=New-MatrixFixture -Name 'steam-wrong-build-same-hash' -Steam $true -Build '99999999'
     Invoke-MatrixCase $f 0
 
-    Write-Host 'SCENARIO=steam-correct-build-wrong-hash'; $f=New-MatrixFixture -Name 'steam-correct-build-wrong-hash' -Steam $true -Build '26266074' -WrongHash $true
+    Write-Host 'SCENARIO=steam-correct-build-wrong-hash'; $f=New-MatrixFixture -Name 'steam-correct-build-wrong-hash' -Steam $true -Build '27421972' -WrongHash $true
     Invoke-MatrixCase $f 0
 
     Write-Host 'SCENARIO=nonsteam-wrong-hash'; $f=New-MatrixFixture -Name 'nonsteam-wrong-hash' -Steam $false -WrongHash $true

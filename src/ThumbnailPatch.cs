@@ -12,8 +12,10 @@ using UnityEngine.Video;
 internal static class ThumbnailPatch
 {
     internal const string FrameBodyHash = "1C461F4C826B6B9B36F02F03E9DF2ED36C5ACDD71A29551A0DA3BEF50BF16020";
+    internal const string FrameBodyHash13 = "8FC8692FACDF0CBE31155299453746C966365D7E3860F02819815FB740897797";
     internal const int FrameBodySize = 255;
     internal const string DisposeBodyHash = "792A034FC9243C2CC55C67C44C4D211973ACFCA09F382EC49459B24EA16EC10C";
+    internal const string DisposeBodyHash13 = "A0E74FC1F6AC5EFF1D5CF5D7E7AB0B593C304AA2C8D8A048AEE41BC4140E96AC";
 
     private static readonly MethodInfo CreateSprite = typeof(Sprite).GetMethod("Create", BindingFlags.Public | BindingFlags.Static,
         null, new[] { typeof(Texture2D), typeof(Rect), typeof(Vector2) }, null);
@@ -41,7 +43,7 @@ internal static class ThumbnailPatch
             CreateSprite == null || frame == null || frame.ReturnType != typeof(void) || Harmony.GetPatchInfo(frame) != null)
             throw new InvalidOperationException("Unexpected thumbnail method or existing patch.");
 
-        VerifyBody(frame, FrameBodySize, FrameBodyHash);
+        VerifyBody(frame, FrameBodySize, FrameBodyHash, FrameBodyHash13);
 
         directAllocation = allocateDirectly;
         trackLeases = trackThumbnails;
@@ -56,7 +58,7 @@ internal static class ThumbnailPatch
                 playerObject == null || playerObject.FieldType != typeof(GameObject) ||
                 disposed == null || disposed.FieldType != typeof(bool))
                 throw new InvalidOperationException("Unexpected thumbnail disposal method or existing patch.");
-            VerifyBody(dispose, 107, DisposeBodyHash);
+            VerifyBody(dispose, 107, DisposeBodyHash, DisposeBodyHash13);
             frameHandler = frame;
             harmony.Patch(dispose, prefix: new HarmonyMethod(typeof(ThumbnailPatch), nameof(BeforeDispose)));
         }
@@ -71,7 +73,7 @@ internal static class ThumbnailPatch
         decoderEnabled = releaseDecoder;
     }
 
-    internal static void VerifyBody(MethodInfo method, int length, string checksum)
+    internal static void VerifyBody(MethodInfo method, int length, params string[] checksums)
     {
         MethodBody body = method.GetMethodBody();
         byte[] code = body == null ? null : body.GetILAsByteArray();
@@ -80,7 +82,7 @@ internal static class ThumbnailPatch
         using (var sha = SHA256.Create())
         {
             string actual = BitConverter.ToString(sha.ComputeHash(code)).Replace("-", "");
-            if (!String.Equals(actual, checksum, StringComparison.Ordinal))
+            if (!checksums.Any(checksum => String.Equals(actual, checksum, StringComparison.Ordinal)))
                 throw new InvalidOperationException("Unsupported video thumbnail method body.");
         }
     }

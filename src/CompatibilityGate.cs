@@ -14,8 +14,8 @@ internal sealed class CompatibilityResult
 
 internal static class CompatibilityGate
 {
-    internal const string GameSHA256 = "A3416F140BE5EEF52E235E877E0D95219189B62C1CE3135D4461BD9D8900FE2A";
-    internal const string SteamBuild = "26266074";
+    internal const string GameSHA256 = "7B9BCAA7AE5C319EBA3B145BA8075C8EEC05D8411936C1944EE87D66120771BD";
+    internal const string SteamBuild = "27421972";
     internal const string UnityVersion = "6000.3.6f1";
     internal const string CoreModuleSHA256 = "A2FCD98B8E1C9BE221D2B2F3A7089119669D14BA00512A746B27E663EB735467";
     internal const string VideoModuleSHA256 = "398FED7E2E7B2BBECC7D6CA9BAE8B6FEDF24F08C4B3D943B7C2426AFD09711BF";

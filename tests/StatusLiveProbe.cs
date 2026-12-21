@@ -16,7 +16,7 @@ using UnityEngine;
 using UnityEngine.EventSystems;
 using UIMisc;
 
-[BepInPlugin("org.ddoptimizer.statuslive", "DDOptimizer 0.2.5 live acceptance probe", "0.2.5")]
+[BepInPlugin("org.ddoptimizer.statuslive", "DDOptimizer 0.2.6 live acceptance probe", "0.2.6")]
 [BepInDependency("org.ddoptimizer.core", BepInDependency.DependencyFlags.HardDependency)]
 internal sealed class StatusLiveProbe : BaseUnityPlugin
 {
@@ -295,7 +295,7 @@ internal sealed class StatusLiveProbe : BaseUnityPlugin
 
     private void AssertUserBadge()
     {
-        const string expected = "DDOptimizer 0.2.5 — РАБОТАЕТ (5/5)";
+        const string expected = "DDOptimizer 0.2.6 — РАБОТАЕТ (5/5)";
         if (!String.Equals(lastText, expected, StringComparison.Ordinal) ||
             lastText.IndexOf('\n') >= 0 || lastText.IndexOf('\r') >= 0)
             throw new InvalidOperationException("user-badge-contract");

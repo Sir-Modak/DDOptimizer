@@ -10,13 +10,13 @@ using BepInEx;
 using HarmonyLib;
 using UnityEngine;
 
-[assembly: AssemblyVersion("0.2.5.0")]
+[assembly: AssemblyVersion("0.2.6.0")]
 
 [BepInPlugin(Id, "DD Optimizer", Version)]
 public sealed class DDOptimizer : BaseUnityPlugin
 {
     internal const string Id = "org.ddoptimizer.core";
-    private const string Version = "0.2.5";
+    private const string Version = "0.2.6";
     private const string GameHash = CompatibilityGate.GameSHA256;
     private static DDOptimizer measurement;
     private Harmony harmony, layoutHarmony, lazyHarmony, importHarmony;
@@ -263,7 +263,7 @@ public sealed class DDOptimizer : BaseUnityPlugin
             if (!Path.IsPathRooted(local)) return;
             string fields = ",\"gameSHA256\":" + SessionMonitor.Text(gameHash) +
                 ",\"pluginSHA256\":" + SessionMonitor.Text(pluginHash) + ",\"version\":" + SessionMonitor.Text(Version) +
-                ",\"pinnedSteamBuild\":\"26266074\",\"gameHashMatched\":" + SessionMonitor.Bool(gameHash == GameHash) +
+                ",\"pinnedSteamBuild\":\"27421972\",\"gameHashMatched\":" + SessionMonitor.Bool(gameHash == GameHash) +
                 ",\"config\":{\"enabled\":true,\"monitor\":true,\"diagnostics\":" + SessionMonitor.Bool(report) +
                 ",\"cpuCopy\":" + SessionMonitor.Bool(previews) + ",\"decoder\":" + SessionMonitor.Bool(decoders) +
                 ",\"direct\":" + SessionMonitor.Bool(direct) + ",\"lazy\":" + SessionMonitor.Bool(lazy) +

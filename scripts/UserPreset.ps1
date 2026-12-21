@@ -103,7 +103,12 @@ function Get-DDPresetNativeBytes([byte[]]$Bytes,[string]$Core,[string]$Managed,[
         $inputPath=Join-Path $work 'input.cfg'
         $output=Join-Path $work 'native.cfg'
         Write-DDPresetNew $inputPath $Bytes
-        $result=@(& "$PSHOME/powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Test-PresetParser.ps1') -InputFile $inputPath -OutputFile $output -Core $Core -Managed $Managed -Mode $(if($Diagnostic){'Diagnostic'}else{'User'}) 2>&1)
+        $parser=(Join-Path $PSScriptRoot 'Test-PresetParser.ps1')
+        $quote={param($Value) "'" + $Value.Replace("'","''") + "'"}
+        $mode=if($Diagnostic){'Diagnostic'}else{'User'}
+        $command="& { Import-Module Microsoft.PowerShell.Utility -Global -Force -ErrorAction Stop; & $(& $quote $parser) -InputFile $(& $quote $inputPath) -OutputFile $(& $quote $output) -Core $(& $quote $Core) -Managed $(& $quote $Managed) -Mode $(& $quote $mode) }"
+        $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+        $result=@(& "$PSHOME/powershell.exe" -Version 5.1 -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $encoded 2>&1)
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $output -PathType Leaf)) {
             $code=@($result|ForEach-Object{([string]$_).Trim()}|Where-Object{$_ -cmatch '^preset-native-[a-zA-Z0-9_.-]{2,240}$'}|Select-Object -Last 1)
             throw ('preset-native-parser-failed'+$(if($code.Count){'-'+$code[0]}else{''}))

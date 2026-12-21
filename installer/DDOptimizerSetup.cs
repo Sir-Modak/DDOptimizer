@@ -16,25 +16,27 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("DDOptimizer Setup")]
 [assembly: AssemblyProduct("DDOptimizer")]
 [assembly: AssemblyCompany("DDOptimizer")]
-[assembly: AssemblyVersion("0.2.5.0")]
-[assembly: AssemblyFileVersion("0.2.5.0")]
+[assembly: AssemblyVersion("0.2.6.0")]
+[assembly: AssemblyFileVersion("0.2.6.0")]
 
 namespace DDOptimizerSetup
 {
     internal static class Constants
     {
-        internal const string Version = "0.2.5";
-        internal const string RuntimeVersion = "0.2.5";
+        internal const string Version = "0.2.6";
+        internal const string RuntimeVersion = "0.2.6";
         internal const string AppId = "1694430";
-        internal const string BuildId = "26266074";
-        internal const string GameHash = "A3416F140BE5EEF52E235E877E0D95219189B62C1CE3135D4461BD9D8900FE2A";
-        internal const string PluginHash = "015B7D1BA8EFBFEF73D90D02BD6A0262DC64DB8829AAEAF53D58CE1F30BFDB22";
+        internal const string BuildId = "27421972";
+        internal const string GameHash = "7B9BCAA7AE5C319EBA3B145BA8075C8EEC05D8411936C1944EE87D66120771BD";
+        internal const string PluginHash = "D1B93087822C185A6F06688B5CEE620A39158008D8C243734D9DA74926F62E59";
+        internal const string Accepted025PluginHash = "015B7D1BA8EFBFEF73D90D02BD6A0262DC64DB8829AAEAF53D58CE1F30BFDB22";
         internal const string Accepted021PluginHash = "B042F4A721003E0B42521E1D93576FDAB85B02B1A195C99D2B03457F1ABC4289";
         internal const string PreviousPluginHash = "00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36";
         internal const string Legacy021PluginHash = "7ACC140845D4C52BA750E5ADFAA8A1590445780D175A4086D29CE5219A75B811";
         internal static bool IsPreviousPluginHash(string hash)
         {
-            return String.Equals(hash, Accepted021PluginHash, StringComparison.OrdinalIgnoreCase) ||
+            return String.Equals(hash, Accepted025PluginHash, StringComparison.OrdinalIgnoreCase) ||
+                   String.Equals(hash, Accepted021PluginHash, StringComparison.OrdinalIgnoreCase) ||
                    String.Equals(hash, PreviousPluginHash, StringComparison.OrdinalIgnoreCase) ||
                    String.Equals(hash, Legacy021PluginHash, StringComparison.OrdinalIgnoreCase);
         }
@@ -372,28 +374,9 @@ namespace DDOptimizerSetup
 
     internal static class PowerShellRunner
     {
-        private static string Quote(string value)
+        private static string PowerShellLiteral(string value)
         {
-            if (value == null) return "\"\"";
-            StringBuilder sb = new StringBuilder();
-            sb.Append('"');
-            int slashes = 0;
-            foreach (char c in value)
-            {
-                if (c == '\\') { slashes++; continue; }
-                if (c == '"')
-                {
-                    sb.Append('\\', slashes * 2 + 1);
-                    sb.Append('"');
-                    slashes = 0;
-                    continue;
-                }
-                if (slashes > 0) { sb.Append('\\', slashes); slashes = 0; }
-                sb.Append(c);
-            }
-            if (slashes > 0) sb.Append('\\', slashes * 2);
-            sb.Append('"');
-            return sb.ToString();
+            return "'" + (value ?? "").Replace("'", "''") + "'";
         }
 
         internal static ProcessResult Run(string script, string gameRoot, string buildDirectory, string bepInExZip, string choice)
@@ -401,17 +384,24 @@ namespace DDOptimizerSetup
             string powershell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
             if (!File.Exists(powershell)) powershell = "powershell.exe";
 
-            StringBuilder args = new StringBuilder();
-            args.Append("-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ");
-            args.Append(Quote(script));
-            args.Append(" -GameRoot ").Append(Quote(gameRoot));
-            if (!String.IsNullOrEmpty(buildDirectory)) args.Append(" -BuildDirectory ").Append(Quote(buildDirectory));
-            if (!String.IsNullOrEmpty(bepInExZip)) args.Append(" -BepInExZip ").Append(Quote(bepInExZip));
-            if (!String.IsNullOrEmpty(choice)) args.Append(" -Choice ").Append(choice);
+            StringBuilder command = new StringBuilder();
+            command.Append("& { $ProgressPreference = 'SilentlyContinue'; " +
+                "Import-Module Microsoft.PowerShell.Utility -Global -Force -ErrorAction Stop; & ")
+                .Append(PowerShellLiteral(script))
+                .Append(" -GameRoot ").Append(PowerShellLiteral(gameRoot));
+            if (!String.IsNullOrEmpty(buildDirectory))
+                command.Append(" -BuildDirectory ").Append(PowerShellLiteral(buildDirectory));
+            if (!String.IsNullOrEmpty(bepInExZip))
+                command.Append(" -BepInExZip ").Append(PowerShellLiteral(bepInExZip));
+            if (!String.IsNullOrEmpty(choice))
+                command.Append(" -Choice ").Append(PowerShellLiteral(choice));
+            command.Append("; exit $LASTEXITCODE }");
+            string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(command.ToString()));
+            string args = "-Version 5.1 -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + encoded;
 
             ProcessStartInfo info = new ProcessStartInfo();
             info.FileName = powershell;
-            info.Arguments = args.ToString();
+            info.Arguments = args;
             info.WorkingDirectory = Path.GetDirectoryName(script);
             info.UseShellExecute = false;
             info.CreateNoWindow = true;
@@ -488,7 +478,7 @@ namespace DDOptimizerSetup
 
             using (RegistryKey key = Registry.CurrentUser.CreateSubKey(keyPath))
             {
-                key.SetValue("DisplayName", "DDOptimizer 0.2.5");
+                key.SetValue("DisplayName", "DDOptimizer 0.2.6");
                 key.SetValue("DisplayVersion", Constants.Version);
                 key.SetValue("Publisher", "DDOptimizer");
                 key.SetValue("InstallLocation", gameRoot);
@@ -621,7 +611,7 @@ namespace DDOptimizerSetup
                     return new OperationResult
                     {
                         Success = true,
-                        Summary = (useExistingInstallUpdatePath ? "DDOptimizer обновлён до 0.2.5; конфигурация сохранена." : "DDOptimizer 0.2.5 установлен.") + " Статус можно проверить в главном меню Dynamic Dungeons Editor." + (managerWarning ?? ""),
+                        Summary = (useExistingInstallUpdatePath ? "DDOptimizer обновлён до 0.2.6; конфигурация сохранена." : "DDOptimizer 0.2.6 установлен.") + " Статус можно проверить в главном меню Dynamic Dungeons Editor." + (managerWarning ?? ""),
                         Details = result.Output
                     };
                 }
@@ -838,7 +828,7 @@ namespace DDOptimizerSetup
             applyUpdateOnShown = autoApplyUpdate;
             cleanupAfterExit = cleanupDirectory;
             updateParentPid = parentPid;
-            Text = uninstallMode ? "DDOptimizer 0.2.5 — удаление" : "DDOptimizer 0.2.5 — установка";
+            Text = uninstallMode ? "DDOptimizer 0.2.6 — удаление" : "DDOptimizer 0.2.6 — установка";
             Font = new Font("Segoe UI", 9F);
             StartPosition = FormStartPosition.CenterScreen;
             MinimumSize = new Size(720, 535);
@@ -864,14 +854,14 @@ namespace DDOptimizerSetup
             Controls.Add(root);
 
             Label title = new Label();
-            title.Text = "DDOptimizer 0.2.5";
+            title.Text = "DDOptimizer 0.2.6";
             title.Font = new Font(Font.FontFamily, 18F, FontStyle.Bold);
             title.AutoSize = true;
             title.Margin = new Padding(0, 0, 0, 4);
             root.Controls.Add(title);
 
             Label intro = new Label();
-            intro.Text = "DDOptimizer 0.2.5. Steam-поиск используется только для удобства; при необходимости папку Dynamic Dungeons Editor можно выбрать вручную. " +
+            intro.Text = "DDOptimizer 0.2.6. Steam-поиск используется только для удобства; при необходимости папку Dynamic Dungeons Editor можно выбрать вручную. " +
                 "Установщик проверяет целостность DDOptimizer и совместимость перед применением изменений. Пакет автономный; проверка обновлений выполняется только по вашему запросу.";
             intro.AutoSize = true;
             intro.MaximumSize = new Size(720, 0);
@@ -1143,10 +1133,10 @@ namespace DDOptimizerSetup
             }
 
             status.Text = item.Installed
-                ? "DDOptimizer 0.2.5 установлен."
+                ? "DDOptimizer 0.2.6 установлен."
                 : item.PreviousInstalled
-                    ? "Найдена предыдущая версия DDOptimizer. Можно обновить до 0.2.5."
-                    : "Dynamic Dungeons Editor распознан. Можно установить DDOptimizer 0.2.5.";
+                    ? "Найдена предыдущая версия DDOptimizer. Можно обновить до 0.2.6."
+                    : "Dynamic Dungeons Editor распознан. Можно установить DDOptimizer 0.2.6.";
             status.ForeColor = item.PreviousInstalled ? Color.DarkOrange : Color.DarkGreen;
             install.Enabled = true;
             uninstall.Enabled = item.HasJournal || File.Exists(Path.Combine(item.Root, Constants.JournalName));
