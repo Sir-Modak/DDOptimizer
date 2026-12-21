@@ -6,12 +6,14 @@
 
 ## Актуальная версия
 
-**DDOptimizer 0.2.5**
+**DDOptimizer 0.2.6**
 
 Скачать готовый установщик:  
 https://github.com/Sir-Modak/DDOptimizer/releases/latest
 
-Кандидат 0.2.6 с совместимостью Dynamic Dungeons Editor 1.3 проходит дополнительную нагрузочную проверку и пока не опубликован как актуальный релиз.
+Версия 0.2.6 поддерживает Dynamic Dungeons Editor 1.3. Каждая оптимизация разрешается отдельно по структуре типов, IL и Unity API; Steam BuildID и полный hash DLL остаются диагностическим baseline, а не единственным условием установки.
+
+Релиз принят после полного reference workload: 845 catalog-элементов, две операции release/regeneration, static и animated сцены, 8 активных видео, camera/render checks и штатное завершение. Подробности проверки — в [acceptance report](https://github.com/Sir-Modak/DDOptimizer/blob/copilot/dd-1-3/docs/DDOPTIMIZER_0_2_6_ACCEPTANCE_RU.md).
 
 ## Что делает DDOptimizer
 
@@ -22,7 +24,7 @@ DDOptimizer включает пять адресных оптимизаций р
 ## Установка
 
 1. Закройте Dynamic Dungeons Editor.
-2. Скачайте `DDOptimizer-0.2.5-GUI-Setup.zip` из **Releases**.
+2. Скачайте `DDOptimizer-0.2.6-GUI-Setup.zip` из **Releases**.
 3. Распакуйте ZIP.
 4. Запустите `DDOptimizer-Setup.exe`.
 5. Установщик попробует найти Steam-копию DD автоматически. При необходимости выберите папку Dynamic Dungeons Editor вручную.
