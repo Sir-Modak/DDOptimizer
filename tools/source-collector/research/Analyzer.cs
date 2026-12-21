@@ -42,14 +42,16 @@ internal static class Analyzer
         using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (file.Length == 0 || file.Length > 96 * 1024 * 1024) throw new InvalidDataException("assembly-size");
         string hash = Convert.ToHexString(SHA256.HashData(file));
-        if (kind == SourceKind.Steam && hash != ResearchProgram.GameHash) throw new InvalidDataException("unsupported-assembly");
+        int steamBuild = 0;
+        if (kind == SourceKind.Steam && !ResearchProgram.TryGetSteamBuild(hash, out steamBuild))
+            throw new InvalidDataException("unsupported-assembly");
         file.Position = 0;
         using var pe = new PEReader(file, PEStreamOptions.LeaveOpen);
         file.Position = 0;
         // Deferred Cecil; no resolver, no load into the CLR, no symbols or dependency probing.
         using var assembly = AssemblyDefinition.ReadAssembly(file, new ReaderParameters { ReadSymbols = false });
         ModuleDefinition module = assembly.MainModule;
-        var source = new Source(kind, 1694430, 26266074, "6000.3.6f1",
+        var source = new Source(kind, 1694430, kind == SourceKind.Steam ? steamBuild : 26266074, "6000.3.6f1",
             kind == SourceKind.Steam ? "AMD64" : "unavailable", kind == SourceKind.Steam ? "Mono" : "fixture",
             hash, module.Mvid.ToString("D"), assembly.Name.Version.ToString());
         var methods = module.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasBody).Take(ScanLimit + 1).ToArray();

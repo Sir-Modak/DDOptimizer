@@ -25,6 +25,7 @@ internal sealed partial class EditorScenario : BaseUnityPlugin
     private bool quitRequested, watchFocus, expectedFocus, referenceMeasurement, p6Idle, p6Edit;
     private float p6NextPoll;
     private int focusEpoch;
+    private float nextCatalogProbe;
     private uint ownPid;
     private ReferenceWindowWatch p4Watch;
     private bool p4Measure;
@@ -201,9 +202,108 @@ internal sealed partial class EditorScenario : BaseUnityPlugin
         }
     }
 
-    private static DragableLoadedFile Row(string path) =>
-        UnityEngine.Object.FindObjectsByType<DragableLoadedFile>(FindObjectsInactive.Include, FindObjectsSortMode.None)
-        .FirstOrDefault(row => row.LoadedFile != null && row.LoadedFile.Path == path);
+    private static DragableLoadedFile[] Rows(string path)
+    {
+        string expected;
+        try { expected = Path.GetFullPath(path); }
+        catch (ArgumentException) { return Array.Empty<DragableLoadedFile>(); }
+        return UnityEngine.Object.FindObjectsByType<DragableLoadedFile>(FindObjectsInactive.Include, FindObjectsSortMode.None)
+            .Where(row =>
+            {
+                if (row.LoadedFile == null || string.IsNullOrEmpty(row.LoadedFile.Path)) return false;
+                try { return string.Equals(Path.GetFullPath(row.LoadedFile.Path), expected, StringComparison.OrdinalIgnoreCase); }
+                catch (ArgumentException) { return false; }
+            }).ToArray();
+    }
+
+    private static DragableLoadedFile Row(string path)
+    {
+        var rows = Rows(path);
+        return rows.FirstOrDefault(row => row.isActiveAndEnabled && row.gameObject.activeInHierarchy) ?? rows.FirstOrDefault();
+    }
+
+    private static DynamicDungeons.FileHandling.UI.CollapsibleHeader CatalogHeader(DragableLoadedFile row)
+    {
+        if (row == null || row.LoadedFile == null) return null;
+        var panel = row.GetComponentInParent<DynamicDungeons.FileHandling.UI.LoadedFilesPanel>(true);
+        if (panel == null) return null;
+        var headers = panel.GetType().GetField("tagToCollapsibleHeader", Members);
+        var dictionary = headers == null ? null : headers.GetValue(panel) as IDictionary;
+        return dictionary == null || !dictionary.Contains(row.LoadedFile.Tag) ? null :
+            dictionary[row.LoadedFile.Tag] as DynamicDungeons.FileHandling.UI.CollapsibleHeader;
+    }
+
+    private void CatalogProbe(string id, DragableLoadedFile row, ScrollRect viewport)
+    {
+        if (Time.realtimeSinceStartup < nextCatalogProbe) return;
+        nextCatalogProbe = Time.realtimeSinceStartup + 1f;
+        try
+        {
+            var optimizer = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == "DDOptimizer");
+            Type texturePatch = optimizer == null ? null : optimizer.GetType("CatalogTexturePatch", false);
+            Type thumbnailPatch = optimizer == null ? null : optimizer.GetType("ThumbnailPatch", false);
+            Func<Type, string, string> read = (type, name) =>
+            {
+                if (type == null) return "missing";
+                var property = type.GetProperty(name, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                if (property == null) return "missing";
+                object value = property.GetValue(null, null);
+                return value == null ? "null" : Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture);
+            };
+            LoadedVideoUrl video = row == null ? null : row.LoadedFile as LoadedVideoUrl;
+            var matchingRows = row == null || row.LoadedFile == null ? Array.Empty<DragableLoadedFile>() : Rows(row.LoadedFile.Path);
+            bool generated = Generated(row);
+            bool visible = row != null && viewport != null && Visible(row, viewport);
+            object previewState = null;
+            if (texturePatch != null && video != null)
+            {
+                var assets = texturePatch.GetField("Assets", BindingFlags.Static | BindingFlags.NonPublic);
+                var weak = assets == null ? null : assets.GetValue(null);
+                if (weak != null)
+                {
+                    object[] args = { video, null };
+                    if ((bool)weak.GetType().GetMethod("TryGetValue").Invoke(weak, args)) previewState = args[1];
+                }
+            }
+            string stateText = "missing";
+            if (previewState != null)
+            {
+                Type stateType = previewState.GetType();
+                Func<string, string> field = name =>
+                {
+                    object value = stateType.GetField(name, Members)?.GetValue(previewState);
+                    return value == null ? "0" : value is bool ? ((bool)value ? "1" : "0") :
+                        Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture);
+                };
+                stateText = "deferred=" + field("Deferred") + ";waiting=" + field("Waiting") +
+                    ";escaped=" + field("Escaped") + ";catalog=" + field("HasCatalogBinding") +
+                    ";owned=" + field("Owned") + ";decoder=" + field("Decoder");
+            }
+            IntPtr foreground = GetForegroundWindow();
+            uint foregroundPid = 0;
+            if (foreground != IntPtr.Zero) GetWindowThreadProcessId(foreground, out foregroundPid);
+            string line =
+                $"\"utc\":\"{DateTime.UtcNow:O}\",\"id\":\"{id}\",\"focused\":{Application.isFocused.ToString().ToLowerInvariant()}," +
+                $"\"nativeFocus\":{NativeFocusAgrees().ToString().ToLowerInvariant()},\"focusPid\":{foregroundPid},\"epoch\":{focusEpoch}," +
+                $"\"row\":\"{(row == null ? "none" : "found")}\",\"rowActive\":{(row != null && row.isActiveAndEnabled ? 1 : 0)}," +
+                $"\"rowMatches\":{matchingRows.Length},\"activeMatches\":{matchingRows.Count(candidate => candidate.isActiveAndEnabled && candidate.gameObject.activeInHierarchy)}," +
+                $"\"visible\":{(visible ? 1 : 0)},\"generated\":{(generated ? 1 : 0)},\"video\":\"{(video == null ? "none" : "found")}\"," +
+                $"\"prefab\":{(video != null && video.GetType().GetField("videoPlayerPrefab", Members)?.GetValue(video) != null ? 1 : 0)}," +
+                $"\"textureActive\":\"{read(texturePatch, "Active")}\",\"textureFailure\":\"{read(texturePatch, "Failure")}\"," +
+                $"\"installStage\":\"{read(texturePatch, "InstallStage")}\",\"deferred\":\"{read(texturePatch, "DeferredCount")}\"," +
+                $"\"started\":\"{read(texturePatch, "Started")}\",\"completed\":\"{read(texturePatch, "Completed")}\"," +
+                $"\"pending\":\"{read(texturePatch, "Pending")}\",\"waiting\":\"{read(texturePatch, "Waiting")}\"," +
+                $"\"cancelled\":\"{read(texturePatch, "Cancelled")}\",\"failed\":\"{read(texturePatch, "Failed")}\"," +
+                $"\"evicted\":\"{read(texturePatch, "Evicted")}\",\"cpu\":\"{read(thumbnailPatch, "IsEnabled")}\"," +
+                $"\"decoder\":\"{read(thumbnailPatch, "DecoderEnabled")}\",\"state\":\"{stateText}\"";
+            File.AppendAllText(Path.Combine(root, "catalog-probe.jsonl"), "{" + line + "}" + Environment.NewLine,
+                new UTF8Encoding(false));
+        }
+        catch (Exception ex)
+        {
+            try { Write("catalog-probe-error", ex.GetType().Name); } catch { }
+        }
+    }
 
     private static bool Generated(DragableLoadedFile row) => row?.LoadedFile is LoadedVideoUrl video &&
         Thumbnail.GetValue(video) is Sprite sprite && sprite != null && sprite != (Sprite)Placeholder.GetValue(video);

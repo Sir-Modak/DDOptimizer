@@ -24,7 +24,7 @@ internal static class RealBinding
         {
             var cause = ex.GetBaseException();
             Console.Error.WriteLine("Fixture failed: " + cause.GetType().Name +
-                (cause is InvalidDataException ? " " + cause.Message : ""));
+                (cause is InvalidDataException || cause is InvalidOperationException ? " " + cause.Message : ""));
             return 1;
         }
     }
@@ -276,14 +276,16 @@ internal static class RealBinding
                 x.Instruction.Previous.Previous.OpCode.Code == Code.Ldnull &&
                 x.Instruction.Previous.Previous.Previous.Previous.OpCode.Code == Code.Ldnull),
                 "Native campaign preload no longer uses three absent callbacks.");
-            var nativeReturns = nativeLoad.Body.Instructions.Where(i => i.OpCode.Code == Code.Ret).ToArray();
-            Require(nativeLoad.Body.ExceptionHandlers.Count == 0 &&
-                nativeReturns.Select(i => i.Offset).SequenceEqual(new[] { 29, 65, 138, 166, 194, 222, 250, 278, 306, 380 }),
-                "Original native load outcome boundaries changed.");
-            var loadBody = CreateInstructions(nativeLoad);
-            Require(HasCall(RunTranspiler(lazy, "ObserveLoadExits", loadBody), "ObserveNativeLoadExit", 4),
-                "Native load rejection branches could not be observed.");
         }
+        var nativeReturns = nativeLoad.Body.Instructions.Where(i => i.OpCode.Code == Code.Ret).ToArray();
+        Require(nativeLoad.Body.ExceptionHandlers.Count == 0 &&
+            nativeReturns.Select(i => i.Offset).SequenceEqual(isVersion13
+                ? new[] { 69, 110, 116, 153, 159, 204, 325, 381, 437, 493, 549, 605, 661, 735 }
+                : new[] { 29, 65, 138, 166, 194, 222, 250, 278, 306, 380 }),
+            "Original native load outcome boundaries changed.");
+        var loadBody = CreateInstructions(nativeLoad);
+        Require(HasCall(RunTranspiler(lazy, "ObserveLoadExits", loadBody), "ObserveNativeLoadExit", isVersion13 ? 7 : 4),
+            "Native load rejection branches could not be observed.");
         var ctor = CreateInstructions(video.Methods.Single(m => m.IsConstructor && !m.IsStatic));
         Require(ctor.Cast<object>().Any(i => (Emit.OpCode)opcode.GetValue(i)! == Emit.OpCodes.Brfalse) &&
             HasCall(RunTranspiler(lazy, "DeferConstructor", ctor), "Defer", 1), "Normalized Harmony constructor guard failed.");

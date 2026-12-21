@@ -14,6 +14,7 @@ param(
     [ValidateRange(0, 16)][int]$DisplayCount,
     [ValidateRange(0, 86400)][double]$ImportSeconds,
     [ValidateSet('Thumbnail', 'FPS', 'Combined')][string]$Profile = 'Thumbnail',
+    [switch]$ControlMode,
     [string]$GameRoot,
     [string]$ConfirmationFile,
     [string]$AutomationDirectory,
@@ -445,10 +446,10 @@ try {
         if ($ReferenceSHA256 -cnotmatch '^[A-F0-9]{64}$' -or $ReferenceWorkloadSHA256 -cnotmatch '^[A-F0-9]{64}$' -or
             $sceneSamples.static.Count -ne 12 -or $sceneSamples.animated.Count -ne 12 -or ($p4 -and $sceneSamples.recovery.Count -ne 12) -or
             @($names | Where-Object { -not $steps.Contains($_) }).Count) { $issues.Add('reference-window-incomplete') }
-        if ($Phase -eq 'B' -and @($cycleEvidence | Where-Object { -not $_.Released -or -not $_.GeneratedOnReturn }).Count) {
+        if ($Phase -eq 'B' -and -not $ControlMode -and @($cycleEvidence | Where-Object { -not $_.Released -or -not $_.GeneratedOnReturn }).Count) {
             $issues.Add('reference-eviction-not-confirmed')
         }
-        if (-not $p4 -and $Phase -eq 'B' -and (!$featureValidation -or @($featureValidation.Values | Where-Object { -not $_.Valid }).Count)) {
+        if (-not $ControlMode -and -not $p4 -and $Phase -eq 'B' -and (!$featureValidation -or @($featureValidation.Values | Where-Object { -not $_.Valid }).Count)) {
             $issues.Add('reference-feature-not-verified')
         }
     }
@@ -519,7 +520,7 @@ try {
     if ($referenceRun) { $notTested = @('manual-drag','reimport','scene-alpha-compositing','webp-compatibility') }
     if ($catalogRun -and $scope -ne 'catalog-scroll') { $notTested += @('catalog-scroll','thumbnail-eviction','thumbnail-regeneration') }
     $report = [ordered]@{
-        Schema = 3; PerformanceVersion = if ($p4) { 1 } else { 0 }; Phase = $Phase; Run = $Run; Scenario = $Scenario; Profile = $Profile; ImportComplete = (-not $catalogRun -and $null -ne $confirmed)
+        Schema = 3; PerformanceVersion = if ($p4) { 1 } else { 0 }; Phase = $Phase; Run = $Run; Scenario = $Scenario; Profile = $Profile; OptimizerControl = [bool]$ControlMode; ImportComplete = (-not $catalogRun -and $null -ne $confirmed)
         SteamBuildId = $installation.BuildId; GameSHA256 = $installation.GameHash; Loader = $loader; PluginSHA256 = $pluginHash
         EditorPid = $editorPid; ProcessStartUtc = $processStart.ToString('O'); BeginUtc = $begin.ToString('O'); EndUtc = $end.ToString('O')
         LogicalProcessors = [Environment]::ProcessorCount; VSync = $VSync; TargetFPS = $TargetFPS

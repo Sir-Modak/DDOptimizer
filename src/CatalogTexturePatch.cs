@@ -11,6 +11,7 @@ using UnityEngine.UI;
 
 internal static class CatalogTexturePatch
 {
+    internal const string LoadBodyHash13 = "888D7E43632697D471ECA0BC9ADBD301B889E61311132E20EC896DF04DA5B840";
     public sealed class Import
     {
         private readonly string path;
@@ -329,6 +330,9 @@ internal static class CatalogTexturePatch
 
     private static void InstallImportObserver(Harmony harmony, MethodBase load)
     {
+        MethodBody loadBody = load.GetMethodBody();
+        if (loadBody != null && loadBody.GetILAsByteArray().Length == 736)
+            ThumbnailPatch.VerifyBody((MethodInfo)load, 736, LoadBodyHash13);
         var action = load.GetParameters()[1].ParameterType;
         // Exact seven-argument internal dispatches; the three-argument GameObject
         // overload has a different purpose and is deliberately not hooked.
@@ -607,23 +611,37 @@ internal static class CatalogTexturePatch
             m.Name.EndsWith("Loading", StringComparison.Ordinal)).ToArray();
         string[] names = { "HandleAudioLoading", "HandleSpriteLoading", "HandleVideoLoading",
             "HandleGameObjectLoading", "HandleAnimationLoading", "HandleObjLoading" };
-        if (exits.Length != 10 || calls.Length != names.Length ||
-            !calls.Select(i => ((MethodInfo)i.operand).Name).SequenceEqual(names) ||
-            calls.Where((i, index) => list.IndexOf(i) + 1 != list.IndexOf(exits[index + 3])).Any())
+        if (calls.Length != names.Length || !calls.Select(i => ((MethodInfo)i.operand).Name).SequenceEqual(names))
             throw new InvalidOperationException("Native load dispatch boundaries changed.");
-        int[] rejection = { 0, 1, 2, 9 };
-        foreach (int index in rejection)
+        int[] reason;
+        bool legacy;
+        if (exits.Length == 10)
         {
+            legacy = true;
+            if (calls.Where((i, index) => list.IndexOf(i) + 1 != list.IndexOf(exits[index + 3])).Any())
+                throw new InvalidOperationException("Native load dispatch boundaries changed.");
+            reason = new[] { 0, 1, 2, 9 };
+        }
+        else if (exits.Length == 14)
+        {
+            legacy = false;
+            if (calls.Where((i, index) => list.IndexOf(i) + 1 != list.IndexOf(exits[index + 7])).Any())
+                throw new InvalidOperationException("Native load dispatch boundaries changed.");
+            // 1.3 split AppleDouble, missing-path and callback-null branches.
+            reason = new[] { 0, 2, 2, 1, 1, -1, 2, -1, -1, -1, -1, -1, -1, 9 };
+        }
+        else throw new InvalidOperationException("Native load dispatch boundaries changed.");
+        for (int index = 0; index < reason.Length; index++)
+        {
+            if (reason[index] < 0) continue;
             var ret = exits[index];
             int at = list.IndexOf(ret);
-            if (at == 0 || ret.labels.Count == 0 || ret.blocks.Count != 0 || list[at - 1].opcode != OpCodes.Callvirt ||
-                !(list[at - 1].operand is MethodInfo invoke) || invoke.Name != "Invoke" ||
-                !invoke.DeclaringType.Name.StartsWith("Action", StringComparison.Ordinal))
+            if (at == 0 || (legacy && ret.labels.Count == 0) || ret.blocks.Count != 0)
                 throw new InvalidOperationException("Native load rejection boundary changed.");
-            var reason = new CodeInstruction(OpCodes.Ldc_I4, index);
-            reason.labels.AddRange(ret.labels);
+            var observed = new CodeInstruction(OpCodes.Ldc_I4, reason[index]);
+            observed.labels.AddRange(ret.labels);
             ret.labels.Clear();
-            list.Insert(at, reason);
+            list.Insert(at, observed);
             list.Insert(at + 1, new CodeInstruction(OpCodes.Call,
                 typeof(CatalogTexturePatch).GetMethod(nameof(ObserveNativeLoadExit))));
         }

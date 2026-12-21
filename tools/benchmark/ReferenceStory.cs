@@ -931,8 +931,18 @@ internal sealed partial class EditorScenario
             foreach (var frame in Wait("benchmark-catalog-rows", () =>
             {
                 for (int i = 0; i < targets.Length; i++) rows[i] = Row(targets[i].Path);
-                return rows.All(row => row != null && CatalogViewport(row.GetComponentInParent<ScrollRect>(true)));
+                return rows.All(row => row != null);
             })) yield return frame;
+            foreach (var row in rows)
+            {
+                var header = CatalogHeader(row);
+                if (header == null) throw new InvalidOperationException("benchmark-catalog-header");
+                header.SetExpanded(true);
+            }
+            Canvas.ForceUpdateCanvases();
+            foreach (var frame in Wait("benchmark-catalog-activated", () =>
+                rows.All(row => row.isActiveAndEnabled && CatalogViewport(row.GetComponentInParent<ScrollRect>(true))), 45f))
+                yield return frame;
             var viewport = rows[0].GetComponentInParent<ScrollRect>();
             if (rows.Any(row => row.GetComponentInParent<ScrollRect>() != viewport))
                 throw new InvalidOperationException("benchmark-catalog-different-panels");
@@ -940,9 +950,14 @@ internal sealed partial class EditorScenario
             try
             {
                 ScrollTo(rows[0], viewport);
-                foreach (var frame in Wait("benchmark-catalog-first", () => Visible(rows[0], viewport) && Generated(rows[0]), 90f))
+                foreach (var frame in Wait("benchmark-catalog-first", () =>
+                {
+                    CatalogProbe("first", rows[0], viewport);
+                    return Visible(rows[0], viewport) && Generated(rows[0]);
+                }, 90f))
                     yield return frame;
                 string manifest = Manifest(storage);
+                CatalogProbe("catalog-ready", rows[0], viewport);
                 Write("catalog-manifest", manifest);
                 Write("catalog-scope", "catalog-scroll");
                 using (var sha = SHA256.Create())
@@ -971,6 +986,7 @@ internal sealed partial class EditorScenario
                     if (!OwnsCampaign(storage) || (ordinary ? !OrdinaryAssetOffscreen(rows[0]) : Visible(rows[0], viewport)))
                         throw new InvalidOperationException("benchmark-scroll-visibility");
                     bool released = !Generated(rows[0]);
+                    CatalogProbe("offscreen-" + i, rows[0], viewport);
                     Step("offscreen-" + i);
                     if (ordinary)
                     {
@@ -983,6 +999,7 @@ internal sealed partial class EditorScenario
                             Generated(rows[0]), 65f)) yield return frame;
                     }
                     Write("cycle-" + i, released ? "1 1 1" : "1 0 1");
+                    CatalogProbe("return-" + i, rows[0], viewport);
                     Step("scroll-return-" + i);
                 }
                 foreach(var frame in ResidualSnapshot(storage,"catalog-after","static"))yield return frame;
@@ -1005,6 +1022,7 @@ internal sealed partial class EditorScenario
                 focusEpoch == catalogFocusEpoch && catalogFocused == Application.isFocused ? "1" : "0") +
                 " " + (catalogFocused ? "1" : "0"));
             if (p4Measure) { catalogWatch.Complete(); Step("catalog-end"); }
+            CatalogProbe("catalog-end", rows[0], viewport);
             }
             foreach (var frame in MeasureReferenceWindow("static")) yield return frame;
             foreach(var frame in ResidualSnapshot(storage,"static-initial","static"))yield return frame;

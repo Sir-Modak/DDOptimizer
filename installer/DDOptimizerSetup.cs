@@ -28,14 +28,16 @@ namespace DDOptimizerSetup
         internal const string AppId = "1694430";
         internal const string BuildId = "27421972";
         internal const string GameHash = "7B9BCAA7AE5C319EBA3B145BA8075C8EEC05D8411936C1944EE87D66120771BD";
-        internal const string PluginHash = "D1B93087822C185A6F06688B5CEE620A39158008D8C243734D9DA74926F62E59";
+        internal const string PluginHash = "2E41D3C77C05570A7A4845C85D7DC0D3836A4F2E8E7B8E2F9AE31E43CFF2420B";
+        internal const string Draft026PluginHash = "D1B93087822C185A6F06688B5CEE620A39158008D8C243734D9DA74926F62E59";
         internal const string Accepted025PluginHash = "015B7D1BA8EFBFEF73D90D02BD6A0262DC64DB8829AAEAF53D58CE1F30BFDB22";
         internal const string Accepted021PluginHash = "B042F4A721003E0B42521E1D93576FDAB85B02B1A195C99D2B03457F1ABC4289";
         internal const string PreviousPluginHash = "00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36";
         internal const string Legacy021PluginHash = "7ACC140845D4C52BA750E5ADFAA8A1590445780D175A4086D29CE5219A75B811";
         internal static bool IsPreviousPluginHash(string hash)
         {
-            return String.Equals(hash, Accepted025PluginHash, StringComparison.OrdinalIgnoreCase) ||
+            return String.Equals(hash, Draft026PluginHash, StringComparison.OrdinalIgnoreCase) ||
+                   String.Equals(hash, Accepted025PluginHash, StringComparison.OrdinalIgnoreCase) ||
                    String.Equals(hash, Accepted021PluginHash, StringComparison.OrdinalIgnoreCase) ||
                    String.Equals(hash, PreviousPluginHash, StringComparison.OrdinalIgnoreCase) ||
                    String.Equals(hash, Legacy021PluginHash, StringComparison.OrdinalIgnoreCase);
@@ -100,7 +102,10 @@ namespace DDOptimizerSetup
                 {
                     string target = Path.Combine(root, item.Relative);
                     Directory.CreateDirectory(Path.GetDirectoryName(target));
-                    using (Stream input = assembly.GetManifestResourceStream(item.Resource))
+                    Stream input = assembly.GetManifestResourceStream(item.Resource);
+                    if (input == null && item.Resource == "DDOptimizer.Payload.TestPresetParser.ps1")
+                        input = assembly.GetManifestResourceStream("DDOptimizer.Payload.Test-PresetParser.ps1");
+                    using (input)
                     {
                         if (input == null) throw new InvalidDataException("В установщике отсутствует ресурс: " + item.Resource);
                         using (FileStream output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))

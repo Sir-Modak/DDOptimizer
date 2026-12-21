@@ -78,11 +78,12 @@ internal static class ReportFile
         if (!bytes.AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(report, Options)))
             throw new InvalidDataException("report-not-canonical");
         Check(report.Schema == 1 && report.Source.Kind == expected && report.Source.AppId == 1694430);
-        Check(report.Source.Unity == "6000.3.6f1" && report.Source.BuildId == 26266074);
+        Check(report.Source.Unity == "6000.3.6f1");
         Hash(report.Source.GameSHA256);
         if (expected == SourceKind.Steam)
-            Check(report.Source.GameSHA256 == ResearchProgram.GameHash && report.Source.Architecture == "AMD64" && report.Source.Runtime == "Mono");
-        else Check(report.Source.Architecture == "unavailable" && report.Source.Runtime == "fixture");
+            Check(ResearchProgram.TryGetSteamBuild(report.Source.GameSHA256, out int build) &&
+                report.Source.BuildId == build && report.Source.Architecture == "AMD64" && report.Source.Runtime == "Mono");
+        else Check(report.Source.BuildId == 26266074 && report.Source.Architecture == "unavailable" && report.Source.Runtime == "fixture");
         Check(Guid.TryParseExact(report.Source.ModuleId, "D", out _) &&
             Version.TryParse(report.Source.AssemblyVersion, out _) && report.Source.AssemblyVersion.Length <= 24);
         Check(report.DetailsOmittedForSize >= 0 && report.Methods.Length <= Analyzer.MaxMethods && report.Selections.Length <= 6 && report.NamedTargets.Length <= 24);

@@ -7,6 +7,18 @@ namespace DDResearch;
 internal static class ResearchProgram
 {
     internal const string GameHash = "A3416F140BE5EEF52E235E877E0D95219189B62C1CE3135D4461BD9D8900FE2A";
+    internal const string GameHash13 = "7B9BCAA7AE5C319EBA3B145BA8075C8EEC05D8411936C1944EE87D66120771BD";
+
+    internal static bool TryGetSteamBuild(string hash, out int build)
+    {
+        switch (hash)
+        {
+            case GameHash: build = 26266074; return true;
+            case GameHash13: build = 27421972; return true;
+            default: build = 0; return false;
+        }
+    }
+
     internal static int Main(string[] args)
     {
         try

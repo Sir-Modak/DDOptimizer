@@ -8,6 +8,7 @@ $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '../tools/benchmark/ReferencePlan.ps1')
 . (Join-Path $PSScriptRoot '../tools/benchmark/LaunchEvidence.ps1')
 . (Join-Path $PSScriptRoot '../tools/benchmark/MonitorProtocol.ps1')
+. (Join-Path $PSScriptRoot '../installer/payload/UserPreset.ps1')
 $repo=Split-Path -Parent $PSScriptRoot
 $pluginHash='00569D1ED89F9DB2C38A5BC32FA80730980558D75FE4BF85B29231BEC30D3A36'
 $adapterHash=$null
@@ -107,12 +108,15 @@ try{
     $r.RecoveryBefore='clear'
     $cfg=Get-DDSafePath $root 'BepInEx/config/org.ddoptimizer.core.cfg'
     $cfgHash=Get-DDHash $cfg
+    $cfgBytes=[IO.File]::ReadAllBytes($cfg)
     $section='';$values=@{}
     foreach($line in [IO.File]::ReadLines($cfg)){
         if($line -cmatch '^\s*\[([A-Za-z]+)\]\s*$'){$section=$Matches[1];continue}
         if($line -cmatch '^\s*([A-Za-z]+)\s*=\s*(true|false|-?\d{1,8})\s*$'){$values[$section+'/'+$Matches[1]]=$Matches[2]}
     }
-    foreach($key in @('General/Enabled','SessionMonitor/Enabled','Thumbnails/ExperimentalReleaseCpuCopy','Thumbnails/ExperimentalReleasePooledDecoder','Thumbnails/ExperimentalDirectAllocation','Catalog/ExperimentalDeferredLayout','Catalog/ExperimentalLazyVideoThumbnails')){if($values[$key] -ne 'true'){throw 'reference-preset-conflict'}}
+    foreach($key in @('General/Enabled','Thumbnails/ExperimentalReleaseCpuCopy','Thumbnails/ExperimentalReleasePooledDecoder','Thumbnails/ExperimentalDirectAllocation','Catalog/ExperimentalDeferredLayout','Catalog/ExperimentalLazyVideoThumbnails')){if($values[$key] -ne 'true'){throw 'reference-preset-conflict'}}
+    if($values['SessionMonitor/Enabled'] -notin @('true','false')){throw 'reference-monitor-preset-conflict'}
+    $r.SessionMonitorEnabled=($values['SessionMonitor/Enabled'] -eq 'true')
     if($values['Diagnostics/Enabled'] -ne 'false' -or $values['Performance/MaxFPS'] -ne '0' -or $values['Performance/OverrideVSync'] -ne 'false'){throw 'reference-preset-conflict'}
     $r.Stage='fixed-reference'
     $reference=Read-DDReferencePlan $repo $installation
@@ -185,7 +189,7 @@ try{
     }finally{$lock.Dispose()}
     if(-not $Edit){
     $r.Stage='arm-existing-sampler'
-    $params=@{GameRoot=$root;Run=1;Scenario='reference-ab';Profile='Thumbnail';VSync=1;TargetFPS=-1;OutputDirectory=$PackageDirectory;AutomationDirectory=$arm;ScenarioHash=$adapterHash;SameWorkloadConfirmed=$true;ReferenceSHA256=$storyHash;ReferenceWorkloadSHA256=$workloadHash}
+    $params=@{GameRoot=$root;Run=1;Scenario='reference-ab';Profile='Thumbnail';VSync=1;TargetFPS=-1;OutputDirectory=$PackageDirectory;AutomationDirectory=$arm;ScenarioHash=$adapterHash;SameWorkloadConfirmed=$true;ReferenceSHA256=$storyHash;ReferenceWorkloadSHA256=$workloadHash;ControlMode=[bool]$Control}
     $job=Start-Job -ArgumentList (Join-Path $repo 'tools/benchmark/Benchmark.ps1'),$params -ScriptBlock {
         param($benchmark,$options)
         try{& $benchmark @options -Phase B}
@@ -275,7 +279,8 @@ try{
         $r.WindowSamples=@{Static=@($b.StaticSamples).Count;Animated=@($b.AnimatedSamples).Count;Recovery=@($b.RecoverySamples).Count;Catalog=@($b.CatalogSamples).Count}
         if($b.PluginSHA256 -cne $pluginHash -or $b.EditorPid -ne $ownedPid -or $b.ReferenceSHA256 -cne $storyHash -or $b.ReferenceWorkloadSHA256 -cne $workloadHash -or $b.ValidationStatus -cne 'valid'){$r.Issues+=@('benchmark-invalid')}
     }else{$r.Issues+=@('benchmark-report-missing')}
-    foreach($n in 1..2){if($r.Signals['cycle-'+$n] -cne '1 1 1'){$r.Issues+=@('catalog-cycle-'+$n)}}
+    $expectedCycle=if($Control){'1 0 1'}else{'1 1 1'}
+    foreach($n in 1..2){if($r.Signals['cycle-'+$n] -cne $expectedCycle){$r.Issues+=@('catalog-cycle-'+$n)}}
     if($r.Signals['catalog-viewport'] -cnotmatch '^[A-F0-9]{64} 3$' -or $r.Signals['catalog-scope'] -cne 'catalog-scroll' -or $r.Signals['catalog-manifest'] -cne $r.Signals['smoke-manifest']){$r.Issues+=@('catalog-manifest')}
     foreach($n in @('catalog','static','animated','recovery')){
         $view=$r.Signals['smoke-view-'+$n]
@@ -321,12 +326,16 @@ try{
             Update-DDLaunchObservation $observation $arm $token $launch $installation $session
             Save-DDLaunchObservation $observation $launch (Join-Path $PackageDirectory 'launch.json') $idle $request
             $r.Exited=$observation.Exited;$r.ExitCode=$observation.ExitCode
-            $ev=if($ownedPid){Get-DDOwnedMonitor $ownedPid $launch $pluginHash}else{$null}
-            $r.Monitor=Test-DDMonitorObservation $ev $true
+            if($r.SessionMonitorEnabled){
+                $ev=if($ownedPid){Get-DDOwnedMonitor $ownedPid $launch $pluginHash}else{$null}
+                $r.Monitor=Test-DDMonitorObservation $ev $true
+            }else{
+                $r.Monitor=[ordered]@{Status='disabled-by-release-config';Issues=@()}
+            }
             $cleanupSafe=$observation.Exited -and -not $observation.ForeignObserved -and -not $observation.IdentityUnknown
             if(-not $cleanupSafe -or -not $r.CloseAccepted -or $r.ExitCode -ne 0){$r.Issues+=@('normal-close-unverified')}
             # Existing monitor is contextual in edit mode, not a repeated acceptance gate.
-            if(-not $Edit -and $r.Monitor.Status -cne 'valid'){$r.Issues+=@('monitor-invalid')}
+            if(-not $Edit -and $r.SessionMonitorEnabled -and $r.Monitor.Status -cne 'valid'){$r.Issues+=@('monitor-invalid')}
         }catch{$r.Issues+=@('final-evidence-unavailable')}
         finally{if($observation.Handle){$observation.Handle.Dispose()}}
     }else{$cleanupSafe=-not $r.Requested}
@@ -335,7 +344,10 @@ try{
             Assert-ReferenceInstall $adapterInstalled
             Assert-ReferenceRecoveryClear
             $r.RecoveryAfter='clear';$scopeHealthy=$true
-            $r.ConfigUnchanged=($cfgHash -and (Get-DDHash $cfg) -ceq $cfgHash)
+            $cfgAfter=[IO.File]::ReadAllBytes($cfg)
+            $r.ConfigRuntimeHeaderRewrite=($cfgHash -and (Get-DDHash $cfg) -cne $cfgHash -and
+                (Test-DDPresetRuntimeEquivalent $cfgBytes $cfgAfter))
+            $r.ConfigUnchanged=($cfgHash -and ((Get-DDHash $cfg) -ceq $cfgHash -or $r.ConfigRuntimeHeaderRewrite))
             $r.RuntimeUnchanged=(Get-DDHash (Get-DDSafePath $root $script:DDPlugin)) -ceq $pluginHash
             if($sourceStory){
                 $after=Read-DDReferencePlan $repo $installation
@@ -356,6 +368,25 @@ try{
         }catch{}
     }elseif(-not $adapterInstalled){$r.AdapterRemoved=$true}
     if($arm){
+        $probe=Join-Path $arm 'catalog-probe.jsonl'
+        if(Test-Path -LiteralPath $probe -PathType Leaf){
+            try{
+                $probeItem=Get-Item -LiteralPath $probe -Force
+                if($probeItem.Length -gt 262144 -or ($probeItem.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'reference-probe-size'}
+                $probeLines=@([IO.File]::ReadAllLines($probe))
+                if($probeLines.Count -gt 2048){throw 'reference-probe-lines'}
+                foreach($line in $probeLines){
+                    $entry=$line|ConvertFrom-Json
+                    $expected=@('utc','id','focused','nativeFocus','focusPid','epoch','row','rowActive','rowMatches','activeMatches','visible','generated','video','prefab',
+                        'textureActive','textureFailure','installStage','deferred','started','completed','pending','waiting','cancelled','failed',
+                        'evicted','cpu','decoder','state')
+                    if(@($entry.PSObject.Properties.Name|Where-Object {$_ -notin $expected}).Count -or
+                       @($expected|Where-Object {-not $entry.PSObject.Properties[$_]}).Count){throw 'reference-probe-schema'}
+                }
+                [IO.File]::Copy($probe,(Join-Path $PackageDirectory 'catalog-probe.jsonl'),$false)
+                $r.CatalogProbeSamples=$probeLines.Count
+            }catch{$r.Issues+=@('catalog-probe-unavailable')}
+        }
         # Revoke the edit permit if exit/ownership is unconfirmed; never delete a
         # loaded adapter or native recovery directory. Keep owned scratch on failure.
         if($Edit -and -not $cleanupSafe){
